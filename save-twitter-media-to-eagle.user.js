@@ -2,7 +2,7 @@
 // @name         Save Twitter/X Media to Eagle
 // @name:zh-CN   Twitter/X 媒体收藏到 Eagle
 // @namespace    https://github.com/Frostleaf0929/Eagle-media-collector
-// @version      3.6.8
+// @version      3.6.9
 // @description  Add an Eagle button to the tweet action bar: one click saves the original video/images into Eagle. Visual settings panel, custom filename template with sequence numbers, optional categorize dialog, jump-to-Eagle links.
 // @description:zh-CN  在推文操作栏加 Eagle 按钮，一键把原视频/原图存进 Eagle；可视化设置面板、自定义文件名与序号、可选分类面板、可跳转 Eagle
 // @author       Frostleaf0929
@@ -817,10 +817,12 @@
     else log("来源链接缺失：未识别到当前帖子的状态链接");
     if (extra && extra.folderId) payload.folderId = extra.folderId;
     if (extra && extra.tags && extra.tags.length) payload.tags = extra.tags;
-    // Direct clicks used to send no annotation at all. Save the tweet text as
-    // the Eagle note; an explicit note typed in the category panel is kept,
-    // and the Grok translation is appended when the option is enabled.
-    const annotation = art ? annotationTextOf(art, extra && extra.annotation) : ((extra && extra.annotation) || "");
+    // The category panel prefills the note with the auto text (the Grok
+    // translation when active) and lets the user edit it, so its value is
+    // final. Direct clicks have no panel and use the automatic note.
+    let annotation = "";
+    if (extra && typeof extra.annotation === "string") annotation = extra.annotation;
+    else if (art) annotation = annotationTextOf(art, "");
     if (annotation) payload.annotation = annotation;
     return apiPost("/api/item/addFromURL", payload);
   }
@@ -1437,61 +1439,61 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
 
 /* Tag editor: selected tags live inside the input box; the pool below is secondary. */
 .eagle-tag-input{
-  display:flex; flex-wrap:wrap; align-items:center; gap:4px; box-sizing:border-box;
-  min-height:32px; padding:4px 6px; border:1px solid #dcdcdc; border-radius:9px;
+  display:flex; flex-wrap:wrap; align-items:center; gap:3px; box-sizing:border-box;
+  min-height:28px; padding:3px 5px; border:1px solid #dcdcdc; border-radius:9px;
   background:#fff; color:#1a1a1a; cursor:text;
 }
 .eagle-tag-input-field{
-  flex:1 1 80px; min-width:80px; border:0; outline:0; background:transparent;
-  color:inherit; font:12px/18px inherit; padding:2px;
+  flex:1 1 70px; min-width:70px; border:0; outline:0; background:transparent;
+  color:inherit; font:11px/16px inherit; padding:1px;
 }
 .eagle-tag-input-field::placeholder{ color:#8a8a8a; }
 .eagle-tag-chip{
-  display:inline-flex; align-items:center; gap:4px; border-radius:999px; padding:2px 5px 2px 8px;
-  font:11px/16px inherit; cursor:pointer; border:1px solid #3B9BFF;
+  display:inline-flex; align-items:center; gap:3px; border-radius:999px; padding:1px 4px 1px 6px;
+  font:10px/14px inherit; cursor:pointer; border:1px solid #3B9BFF;
   background:#e8f3ff; color:#1b6fc7;
 }
 .eagle-tag-chip.suggested{
-  padding:2px 8px; background:transparent; border-color:#d5e3f5; color:#3B6FB5;
+  padding:1px 6px; background:transparent; border-color:#e2e2e2; color:#8a8a8a; font-weight:400;
 }
-.eagle-tag-chip.suggested.in-set{ background:#e8f3ff; border-color:#3B9BFF; color:#1b6fc7; }
+.eagle-tag-chip.suggested.in-set{ background:transparent; border-color:#b8b8b8; color:#1a1a1a; font-weight:700; }
 .eagle-tag-chip.suggested.manage{ border-style:dashed; }
 .eagle-tag-chip.suggested.delete-selected{ background:#ffe8e8; border-color:#f4212e; color:#c41d29; }
-.eagle-tag-empty{ font-size:11px; line-height:16px; color:#8a8a8a; }
+.eagle-tag-empty{ font-size:10px; line-height:14px; color:#8a8a8a; }
 .eagle-tag-chip .eagle-tag-x{
   display:inline-flex; align-items:center; justify-content:center;
-  width:14px; height:14px; border-radius:50%; background:#cfe3fb; color:#1b6fc7;
-  font-size:10px; line-height:1;
+  width:12px; height:12px; border-radius:50%; background:#cfe3fb; color:#1b6fc7;
+  font-size:9px; line-height:1;
 }
 .eagle-tag-pool{ margin:-6px 0 12px; }
 .eagle-tag-pool-head{
   display:flex; align-items:center; justify-content:space-between; gap:8px;
-  margin-bottom:4px; font-size:11px; line-height:16px; color:#8a8a8a;
+  margin-bottom:3px; font-size:10px; line-height:14px; color:#8a8a8a;
 }
 .eagle-tag-pool-title{ color:#8a8a8a; }
-.eagle-tag-pool-actions{ display:flex; align-items:center; gap:5px; }
+.eagle-tag-pool-actions{ display:flex; align-items:center; gap:4px; }
 .eagle-tag-pool-box{
-  display:flex; flex-wrap:wrap; gap:4px; box-sizing:border-box;
-  min-height:30px; max-height:160px; overflow:auto; padding:5px;
+  display:flex; flex-wrap:wrap; gap:3px; box-sizing:border-box;
+  min-height:26px; max-height:140px; overflow:auto; padding:4px;
   border:1px dashed #dcdcdc; border-radius:9px;
 }
 .eagle-tag-icon-btn{
-  display:inline-flex; align-items:center; gap:3px; border:1px solid #dcdcdc; border-radius:999px;
-  background:transparent; color:#8a8a8a; padding:2px 7px; font:11px/16px inherit; cursor:pointer;
+  display:inline-flex; align-items:center; gap:2px; border:1px solid #dcdcdc; border-radius:999px;
+  background:transparent; color:#8a8a8a; padding:1px 6px; font:10px/14px inherit; cursor:pointer;
 }
-.eagle-tag-icon-btn svg{ width:11px; height:11px; display:block; }
+.eagle-tag-icon-btn svg{ width:10px; height:10px; display:block; }
 .eagle-tag-icon-btn:hover{ color:#1d9bf0; border-color:#1d9bf0; }
 .eagle-tag-delete-btn{
   border:1px solid #f4212e; border-radius:999px; background:transparent; color:#d21f2b;
-  padding:2px 8px; font:11px/16px inherit; cursor:pointer;
+  padding:1px 6px; font:10px/14px inherit; cursor:pointer;
 }
 .eagle-tag-delete-btn.armed{ background:#f4212e; color:#fff; }
 .eagle-tag-delete-btn:disabled{ opacity:.45; cursor:default; }
 .eagle-panel.eagle-theme-dark .eagle-tag-input{ background:#000; border-color:#3e4449; color:#e7e9ea; }
 .eagle-panel.eagle-theme-dark .eagle-tag-input-field::placeholder{ color:#8b98a5; }
 .eagle-panel.eagle-theme-dark .eagle-tag-chip{ background:#0f2c44; border-color:#1d9bf0; color:#8ecdf8; }
-.eagle-panel.eagle-theme-dark .eagle-tag-chip.suggested{ background:transparent; border-color:#3e4449; color:#8b98a5; }
-.eagle-panel.eagle-theme-dark .eagle-tag-chip.suggested.in-set{ background:#0f2c44; border-color:#1d9bf0; color:#8ecdf8; }
+.eagle-panel.eagle-theme-dark .eagle-tag-chip.suggested{ background:transparent; border-color:#3e4449; color:#8b98a5; font-weight:400; }
+.eagle-panel.eagle-theme-dark .eagle-tag-chip.suggested.in-set{ background:transparent; border-color:#8b98a5; color:#e7e9ea; font-weight:700; }
 .eagle-panel.eagle-theme-dark .eagle-tag-chip.suggested.delete-selected{ background:#3a1418; border-color:#f4212e; color:#ff9aa2; }
 .eagle-panel.eagle-theme-dark .eagle-tag-chip .eagle-tag-x{ background:#123a5a; color:#8ecdf8; }
 .eagle-panel.eagle-theme-dark .eagle-tag-pool-head,
@@ -2832,10 +2834,8 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
         if (tagManageMode) {
           const chosen = tagDeleteSet.has(n);
           cls += " manage" + (chosen ? " delete-selected" : "");
-          label = (chosen ? "✓ " : "") + n;
         } else if (inSet) {
           cls += " in-set";
-          label = "✓ " + n;
         }
         const c = el("button", cls, escapeHtml(label));
         c.type = "button";
@@ -2913,6 +2913,10 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     anno.style.fontFamily = "inherit";
     anno.style.minHeight = "50px";
     anno.placeholder = "添加备注（可选）";
+    // Preview the automatic note (translation when X is showing one) so the
+    // save panel shows exactly what will be stored; the user can still edit it.
+    const autoNote = article ? tweetTextOf(article) : "";
+    if (autoNote) anno.value = autoNote;
     card.appendChild(mkField("备注", anno));
 
     body.appendChild(card);
