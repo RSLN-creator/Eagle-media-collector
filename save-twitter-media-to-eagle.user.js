@@ -2,7 +2,7 @@
 // @name         Save Twitter/X Media to Eagle
 // @name:zh-CN   Twitter/X 媒体收藏到 Eagle
 // @namespace    https://github.com/Frostleaf0929/Eagle-media-collector
-// @version      3.6.6
+// @version      3.6.7
 // @description  Add an Eagle button to the tweet action bar: one click saves the original video/images into Eagle. Visual settings panel, custom filename template with sequence numbers, optional categorize dialog, jump-to-Eagle links.
 // @description:zh-CN  在推文操作栏加 Eagle 按钮，一键把原视频/原图存进 Eagle；可视化设置面板、自定义文件名与序号、可选分类面板、可跳转 Eagle
 // @author       Frostleaf0929
@@ -68,6 +68,9 @@
     likeOnSave: false,
     // When enabled, clicking a green (already saved) button is ignored.
     preventResave: true,
+    // {full-text} uses the original GraphQL text when X shows a translation,
+    // and the Grok translation is added to the Eagle annotation automatically.
+    originalAndTranslation: true,
     // Panel appearance. Independent from the browser/X theme; default light.
     darkMode: false,
     nameTemplate: DEFAULT_TEMPLATE,
@@ -600,10 +603,18 @@
     } catch (e) { return ""; }
   }
 
-  // Eagle annotation matches the text X currently displays: the Grok
-  // translation when active, otherwise the original tweet text.
-  function annotationTextOf(article) {
-    return tweetTextOf(article);
+  // Eagle annotation: when the user opted in, append the Grok translation
+  // (the text X is currently showing) to any note typed in the panel. When
+  // disabled / not translated, keep the previous behaviour (user note wins,
+  // otherwise the displayed tweet text).
+  function annotationTextOf(article, userNote) {
+    const note = String(userNote || "").trim();
+    const auto = (getCfg("originalAndTranslation") && article && isOfficiallyTranslated(article))
+      ? (tweetTextOf(article) || "") : "";
+    if (note && auto) return note + "\n\n" + auto;
+    if (auto) return auto;
+    if (note) return note;
+    return article ? tweetTextOf(article) : "";
   }
 
   /* Derive a GIF's mp4 URL directly from its poster.
@@ -805,9 +816,9 @@
     if (extra && extra.folderId) payload.folderId = extra.folderId;
     if (extra && extra.tags && extra.tags.length) payload.tags = extra.tags;
     // Direct clicks used to send no annotation at all. Save the tweet text as
-    // the Eagle note; an explicit note typed in the category panel still wins.
-    // If X is displaying a Grok translation, the translation goes in the note.
-    const annotation = (extra && extra.annotation) || (art ? annotationTextOf(art) : "");
+    // the Eagle note; an explicit note typed in the category panel is kept,
+    // and the Grok translation is appended when the option is enabled.
+    const annotation = art ? annotationTextOf(art, extra && extra.annotation) : ((extra && extra.annotation) || "");
     if (annotation) payload.annotation = annotation;
     return apiPost("/api/item/addFromURL", payload);
   }
@@ -862,9 +873,10 @@
         const timeEl = ownQuery(article, "time[datetime]");
         if (timeEl) meta["date-time"] = fmtDateTime(new Date(timeEl.getAttribute("datetime")));
         // When X is showing Grok's translation, the DOM text is the translation.
-        // Use the original GraphQL text for the title in that case only.
+        // Use the original GraphQL text for the title in that case.
         const domText = tweetTextOf(article);
-        const origText = isOfficiallyTranslated(article) ? originalTweetText(article, meta["status-id"]) : "";
+        const origText = (getCfg("originalAndTranslation") && isOfficiallyTranslated(article))
+          ? originalTweetText(article, meta["status-id"]) : "";
         meta["full-text"] = origText || domText;
         if (authorBox && authorBox.textContent) {
           let s = "";
@@ -1421,29 +1433,71 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
 .eagle-panel.eagle-theme-dark .eagle-select-option:hover,
 .eagle-panel.eagle-theme-dark .eagle-select-option.on{ background:#16181c; color:#1d9bf0; }
 
-/* Selected tags and suggestion tags are separate, clearly styled areas. */
-.eagle-tag-box{
-  display:flex; flex-wrap:wrap; gap:6px; min-height:34px; padding:6px;
-  border:1px dashed #dcdcdc; border-radius:9px; box-sizing:border-box;
+/* Tag editor: selected tags live inside the input box; the pool below is secondary. */
+.eagle-tag-input{
+  display:flex; flex-wrap:wrap; align-items:center; gap:4px; box-sizing:border-box;
+  min-height:32px; padding:4px 6px; border:1px solid #dcdcdc; border-radius:9px;
+  background:#fff; color:#1a1a1a; cursor:text;
 }
+.eagle-tag-input-field{
+  flex:1 1 80px; min-width:80px; border:0; outline:0; background:transparent;
+  color:inherit; font:12px/18px inherit; padding:2px;
+}
+.eagle-tag-input-field::placeholder{ color:#8a8a8a; }
 .eagle-tag-chip{
-  display:inline-flex; align-items:center; gap:6px; border-radius:999px; padding:3px 6px 3px 10px;
-  font:12px/18px inherit; cursor:pointer; border:1px solid #3B9BFF;
+  display:inline-flex; align-items:center; gap:4px; border-radius:999px; padding:2px 5px 2px 8px;
+  font:11px/16px inherit; cursor:pointer; border:1px solid #3B9BFF;
   background:#e8f3ff; color:#1b6fc7;
 }
 .eagle-tag-chip.suggested{
-  padding:4px 12px; background:transparent; border-color:#d5e3f5; color:#3B6FB5;
+  padding:2px 8px; background:transparent; border-color:#d5e3f5; color:#3B6FB5;
 }
-.eagle-tag-empty{ font-size:12px; line-height:18px; color:#8a8a8a; }
+.eagle-tag-chip.suggested.in-set{ background:#e8f3ff; border-color:#3B9BFF; color:#1b6fc7; }
+.eagle-tag-chip.suggested.manage{ border-style:dashed; }
+.eagle-tag-chip.suggested.delete-selected{ background:#ffe8e8; border-color:#f4212e; color:#c41d29; }
+.eagle-tag-empty{ font-size:11px; line-height:16px; color:#8a8a8a; }
 .eagle-tag-chip .eagle-tag-x{
   display:inline-flex; align-items:center; justify-content:center;
-  width:16px; height:16px; border-radius:50%; background:#cfe3fb; color:#1b6fc7;
-  font-size:11px; line-height:1;
+  width:14px; height:14px; border-radius:50%; background:#cfe3fb; color:#1b6fc7;
+  font-size:10px; line-height:1;
 }
-.eagle-panel.eagle-theme-dark .eagle-tag-box{ border-color:#3e4449; }
+.eagle-tag-pool{ margin:-6px 0 12px; }
+.eagle-tag-pool-head{
+  display:flex; align-items:center; justify-content:space-between; gap:8px;
+  margin-bottom:4px; font-size:11px; line-height:16px; color:#8a8a8a;
+}
+.eagle-tag-pool-title{ color:#8a8a8a; }
+.eagle-tag-pool-actions{ display:flex; align-items:center; gap:5px; }
+.eagle-tag-pool-box{
+  display:flex; flex-wrap:wrap; gap:4px; box-sizing:border-box;
+  min-height:30px; max-height:160px; overflow:auto; padding:5px;
+  border:1px dashed #dcdcdc; border-radius:9px;
+}
+.eagle-tag-icon-btn{
+  display:inline-flex; align-items:center; gap:3px; border:1px solid #dcdcdc; border-radius:999px;
+  background:transparent; color:#8a8a8a; padding:2px 7px; font:11px/16px inherit; cursor:pointer;
+}
+.eagle-tag-icon-btn svg{ width:11px; height:11px; display:block; }
+.eagle-tag-icon-btn:hover{ color:#1d9bf0; border-color:#1d9bf0; }
+.eagle-tag-delete-btn{
+  border:1px solid #f4212e; border-radius:999px; background:transparent; color:#d21f2b;
+  padding:2px 8px; font:11px/16px inherit; cursor:pointer;
+}
+.eagle-tag-delete-btn.armed{ background:#f4212e; color:#fff; }
+.eagle-tag-delete-btn:disabled{ opacity:.45; cursor:default; }
+.eagle-panel.eagle-theme-dark .eagle-tag-input{ background:#000; border-color:#3e4449; color:#e7e9ea; }
+.eagle-panel.eagle-theme-dark .eagle-tag-input-field::placeholder{ color:#8b98a5; }
 .eagle-panel.eagle-theme-dark .eagle-tag-chip{ background:#0f2c44; border-color:#1d9bf0; color:#8ecdf8; }
 .eagle-panel.eagle-theme-dark .eagle-tag-chip.suggested{ background:transparent; border-color:#3e4449; color:#8b98a5; }
+.eagle-panel.eagle-theme-dark .eagle-tag-chip.suggested.in-set{ background:#0f2c44; border-color:#1d9bf0; color:#8ecdf8; }
+.eagle-panel.eagle-theme-dark .eagle-tag-chip.suggested.delete-selected{ background:#3a1418; border-color:#f4212e; color:#ff9aa2; }
 .eagle-panel.eagle-theme-dark .eagle-tag-chip .eagle-tag-x{ background:#123a5a; color:#8ecdf8; }
+.eagle-panel.eagle-theme-dark .eagle-tag-pool-head,
+.eagle-panel.eagle-theme-dark .eagle-tag-pool-title{ color:#8b98a5; }
+.eagle-panel.eagle-theme-dark .eagle-tag-pool-box{ border-color:#3e4449; }
+.eagle-panel.eagle-theme-dark .eagle-tag-icon-btn{ color:#8b98a5; border-color:#3e4449; }
+.eagle-panel.eagle-theme-dark .eagle-tag-icon-btn:hover{ color:#1d9bf0; border-color:#1d9bf0; }
+.eagle-panel.eagle-theme-dark .eagle-tag-delete-btn{ color:#ff8a93; border-color:#f4212e; }
 `;
 
   function injectCSS() {
@@ -1474,6 +1528,11 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
   const GEAR_SVG = `
 <svg viewBox="0 0 24 24" fill="currentColor" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
   <path d="m13.46 1.75.3.45c.82 1.24 1.19 1.65 1.55 1.81.32.15.82.17 2.24-.15l.54-.13 2.17 2.17-.12.54c-.33 1.43-.3 1.92-.16 2.25.17.36.57.72 1.82 1.55l.45.3v2.92l-.45.3c-1.25.83-1.65 1.2-1.82 1.55-.14.33-.17.82.16 2.25l.12.54-2.17 2.17-.54-.13c-1.42-.32-1.92-.3-2.24-.15-.36.16-.73.57-1.56 1.81l-.3.45h-2.91l-.3-.45c-.83-1.24-1.2-1.65-1.56-1.81-.32-.15-.82-.17-2.24.15l-.54.13-2.17-2.17.12-.54c.33-1.43.3-1.92.16-2.25-.17-.36-.57-.72-1.82-1.55l-.44-.3v-2.92l.44-.3c1.25-.83 1.65-1.2 1.82-1.55.14-.33.17-.82-.16-2.25l-.12-.54L5.9 3.73l.54.13c1.42.32 1.92.3 2.24.15.36-.16.73-.57 1.56-1.81l.3-.45zm-1.86 2c-.63.93-1.25 1.7-2.09 2.08-.87.4-1.84.33-2.98.1l-.61.6c.23 1.14.3 2.11-.1 2.99-.38.84-1.14 1.45-2.07 2.09v.78c.93.64 1.7 1.25 2.08 2.1.4.87.32 1.84.09 2.97l.61.61c1.14-.23 2.1-.3 2.98.1.84.38 1.46 1.15 2.1 2.08h.78c.63-.93 1.25-1.7 2.09-2.08.88-.4 1.84-.33 2.98-.1l.61-.6c-.23-1.14-.3-2.11.1-2.99.38-.84 1.15-1.45 2.08-2.09v-.78c-.93-.64-1.7-1.25-2.09-2.1-.4-.87-.32-1.84-.09-2.97l-.61-.62c-1.14.24-2.1.31-2.98-.09-.84-.38-1.46-1.15-2.1-2.08zM14 12a2 2 0 1 0-4 0 2 2 0 0 0 4 0m2 0a4 4 0 1 1-8 0 4 4 0 0 1 8 0"/>
+</svg>`;
+
+  const TRASH_SVG = `
+<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/>
 </svg>`;
 
   const BTN_TITLE = "保存到 Eagle";
@@ -1704,29 +1763,6 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     } catch (e) { return null; }
   }
 
-  // X's SVG boxes are identical for every native icon, but the visible glyphs
-  // are not. Match our visible glyph to the native Share glyph so the detail
-  // page (where the share glyph is slightly smaller) does not look oversized.
-  function fitIconToNative(wrap, shareRef) {
-    try {
-      const btn = wrap.querySelector(".eagle-bar-btn");
-      if (!btn) return;
-      const nr = glyphClientRect(shareRef);
-      const er = glyphClientRect(btn);
-      if (!nr || !er) return;
-      const n = Math.max(nr.width, nr.height);
-      const e = Math.max(er.width, er.height);
-      if (!(n > 0 && e > 0)) return;
-      const cur = parseFloat(wrap.style.getPropertyValue("--eagle-icon")) || 0;
-      if (!(cur > 0)) return;
-      const next = cur * (n / e);
-      const clamped = Math.max(cur * 0.75, Math.min(cur * 1.05, next));
-      if (Math.abs(clamped - cur) > 0.15) {
-        wrap.style.setProperty("--eagle-icon", (Math.round(clamped * 100) / 100) + "px");
-      }
-    } catch (e) {}
-  }
-
   function findNativeVisualGap(shareRef, point) {
     try {
       if (!point || !point.parent) return 0;
@@ -1928,7 +1964,6 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     const m = readNativeButtonMetrics(shareRef, point);
     if (!(m.slotW > 0 && m.slotH > 0 && m.ring > 0 && m.icon > 0)) return;
     applyButtonMetrics(wrap, m);
-    fitIconToNative(wrap, shareRef);
     alignButtonSpacing(wrap, shareRef, point, m);
   }
 
@@ -2025,7 +2060,6 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
       wrap._eagleShare = shareRef;
       wrap._eagleAnchor = point.anchor;
       observeBarParent(point.parent);
-      fitIconToNative(wrap, shareRef);
       alignButtonSpacing(wrap, shareRef, point, m);
     } else {
       try { bar.appendChild(wrap); } catch (e) { return; }
@@ -2461,6 +2495,8 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
       "自动带上上次保存的文件夹；标签不会自动选中，只按使用次数排序。");
     addSwitch(card3, "autoOpen", "保存后打开 Eagle", "完成后跳转到 Eagle 中对应条目。");
     addSwitch(card3, "likeOnSave", "保存时同时点赞", "保存被接受后，同时喜欢当前帖子。");
+    addSwitch(card3, "originalAndTranslation", "原文与翻译",
+      "{full-text} 使用原文；Eagle 注释（备注）自动加上翻译后的文本（X 显示翻译时）。");
     body.appendChild(card3);
 
     panel.appendChild(body);
@@ -2563,6 +2599,67 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     return out;
   }
 
+  // Eagle's public API has no "delete tag" endpoint. To remove a tag we strip
+  // it from every item that uses it (item/update), which is what Eagle's own
+  // tag deletion ultimately does to item data. Items are updated one by one.
+  async function collectItemsForTags(tags) {
+    const wanted = new Set(tags);
+    const map = new Map();
+    const add = (arr) => {
+      for (const it of arr || []) if (it && it.id) map.set(it.id, it);
+    };
+    let fetchAll = false;
+    for (const tag of tags) {
+      if (String(tag).includes(",")) { fetchAll = true; break; }
+      for (let offset = 0, guard = 0; guard < 100; guard++, offset += 1000) {
+        const res = await apiGet("/api/item/list?limit=1000&offset=" + offset + "&tags=" + encodeURIComponent(tag));
+        const arr = (res && res.data) || [];
+        add(arr);
+        if (arr.length < 1000) break;
+      }
+    }
+    if (fetchAll) {
+      map.clear();
+      for (let offset = 0, guard = 0; guard < 200; guard++, offset += 1000) {
+        const res = await apiGet("/api/item/list?limit=1000&offset=" + offset);
+        const arr = (res && res.data) || [];
+        add(arr);
+        if (arr.length < 1000) break;
+      }
+    }
+    const out = [];
+    for (const it of map.values()) {
+      const its = Array.isArray(it.tags) ? it.tags : [];
+      if (its.some((t) => wanted.has(t))) out.push(it);
+    }
+    return out;
+  }
+
+  async function deleteTagsFromEagle(tags, onProgress) {
+    const items = await collectItemsForTags(tags);
+    const wanted = new Set(tags);
+    let updated = 0, failed = 0;
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      const oldTags = Array.isArray(it.tags) ? it.tags : [];
+      const newTags = oldTags.filter((t) => !wanted.has(t));
+      if (newTags.length === oldTags.length) continue;
+      try {
+        await apiPost("/api/item/update", { id: it.id, tags: newTags });
+        updated++;
+      } catch (e) { failed++; }
+      if (onProgress) {
+        try { onProgress(i + 1, items.length, updated, failed); } catch (e) {}
+      }
+    }
+    // item/update alone does not always rebuild Eagle's tag list. A no-op v2
+    // tag update forces TagManager.calculateTags() (same name => no rename).
+    try {
+      if (tags.length) await apiPost("/api/v2/tag/update", { originalName: tags[0], name: tags[0] });
+    } catch (e) {}
+    return { total: items.length, updated, failed };
+  }
+
   function openCategoryPanel(targets, article, onConfirm) {
     closeEaglePanels();
 
@@ -2651,25 +2748,56 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     };
     document.addEventListener("click", onDocClick);
 
-    const tagInput = el("input", "eagle-tpl");
+    const tagInput = el("input", "eagle-tag-input-field");
     tagInput.type = "text";
-    tagInput.style.fontFamily = "inherit";
-    tagInput.style.minHeight = "0";
     tagInput.placeholder = "输入标签后回车";
-    card.appendChild(mkField("标签", tagInput));
+    const tagBox = el("div", "eagle-tag-input");
+    tagBox.appendChild(tagInput);
+    tagBox.addEventListener("click", (ev) => {
+      if (ev.target === tagBox) tagInput.focus();
+    });
+    card.appendChild(mkField("标签", tagBox));
+
+    const poolWrap = el("div", "eagle-tag-pool");
+    const poolHead = el("div", "eagle-tag-pool-head");
+    const poolBox = el("div", "eagle-tag-pool-box");
+    poolWrap.appendChild(poolHead);
+    poolWrap.appendChild(poolBox);
+    card.appendChild(poolWrap);
 
     const remember = !!getCfg("rememberFolder");
     // Tags are NEVER auto-selected from the previous save. Only folder is
-    // remembered; tag usage counts are used to order the suggestion list.
+    // remembered; tag usage counts are used to order the pool.
     const tagSet = new Set();
     let suggestedTags = [];
-    const selectedBox = el("div", "eagle-tag-box");
-    const suggestBox = el("div", "eagle-tag-box");
-    card.appendChild(mkField("已选标签", selectedBox));
-    card.appendChild(mkField("常用标签", suggestBox));
-    function renderChips() {
-      selectedBox.innerHTML = "";
-      if (!tagSet.size) selectedBox.appendChild(el("span", "eagle-tag-empty", "尚未选择标签"));
+    let tagManageMode = false;
+    let tagDeleteArmed = false;
+    const tagDeleteSet = new Set();
+    let deletingTags = false;
+    let selectedChipNodes = [];
+
+    function sortedTagNames(tags) {
+      const usage = getCfg("tagUsage") || {};
+      const stats = new Map();
+      for (const t of tags || []) {
+        const name = t && t.name;
+        if (!name) continue;
+        stats.set(name, {
+          usage: Number(usage[name]) || 0,
+          imageCount: Number(t.imageCount) || 0,
+        });
+      }
+      return Array.from(stats.keys()).sort((a, b) => {
+        const A = stats.get(a), B = stats.get(b);
+        if (B.usage !== A.usage) return B.usage - A.usage;
+        if (B.imageCount !== A.imageCount) return B.imageCount - A.imageCount;
+        return a.localeCompare(b);
+      });
+    }
+
+    function renderSelectedTags() {
+      for (const n of selectedChipNodes) n.remove();
+      selectedChipNodes = [];
       for (const t of tagSet) {
         const c = el("button", "eagle-tag-chip");
         c.type = "button";
@@ -2677,26 +2805,160 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
         c.setAttribute("aria-label", "移除标签 " + t);
         c.appendChild(el("span", null, escapeHtml(t)));
         c.appendChild(el("span", "eagle-tag-x", "✕"));
-        c.addEventListener("click", () => { tagSet.delete(t); renderChips(); });
-        selectedBox.appendChild(c);
-      }
-      suggestBox.innerHTML = "";
-      for (const n of suggestedTags) {
-        if (tagSet.has(n)) continue;
-        const c = el("button", "eagle-tag-chip suggested", "+ " + escapeHtml(n));
-        c.type = "button";
-        c.title = "点击添加标签";
-        c.addEventListener("click", () => { tagSet.add(n); renderChips(); });
-        suggestBox.appendChild(c);
+        c.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          tagSet.delete(t);
+          renderSelectedTags();
+          renderTagPool();
+        });
+        tagBox.insertBefore(c, tagInput);
+        selectedChipNodes.push(c);
       }
     }
-    renderChips();
+
+    function renderPoolHeader() {
+      poolHead.innerHTML = "";
+      const title = el("span", "eagle-tag-pool-title", tagManageMode ? "选择要删除的标签" : "所有标签");
+      poolHead.appendChild(title);
+      const actions = el("div", "eagle-tag-pool-actions");
+      if (!tagManageMode) {
+        const manage = el("button", "eagle-tag-icon-btn", TRASH_SVG + "<span>管理</span>");
+        manage.type = "button";
+        manage.title = "管理标签（删除）";
+        manage.setAttribute("aria-label", "管理标签");
+        manage.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          tagManageMode = true;
+          tagDeleteSet.clear();
+          tagDeleteArmed = false;
+          renderPoolHeader();
+          renderTagPool();
+        });
+        actions.appendChild(manage);
+      } else {
+        const del = el("button", "eagle-tag-delete-btn" + (tagDeleteArmed ? " armed" : ""),
+          tagDeleteArmed ? "确认删除 " + tagDeleteSet.size + " 个（不可撤销）" : "删除所选 (" + tagDeleteSet.size + ")");
+        del.type = "button";
+        del.disabled = tagDeleteSet.size === 0 || deletingTags;
+        del.addEventListener("click", async (ev) => {
+          ev.stopPropagation();
+          if (deletingTags || tagDeleteSet.size === 0) return;
+          if (!tagDeleteArmed) {
+            tagDeleteArmed = true;
+            renderPoolHeader();
+            return;
+          }
+          await performTagDelete(Array.from(tagDeleteSet));
+        });
+        actions.appendChild(del);
+        const cancel = el("button", "eagle-tag-icon-btn", "取消");
+        cancel.type = "button";
+        cancel.disabled = deletingTags;
+        cancel.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          if (deletingTags) return;
+          tagManageMode = false;
+          tagDeleteSet.clear();
+          tagDeleteArmed = false;
+          renderPoolHeader();
+          renderTagPool();
+        });
+        actions.appendChild(cancel);
+      }
+      poolHead.appendChild(actions);
+    }
+
+    function renderTagPool() {
+      poolBox.innerHTML = "";
+      if (!suggestedTags.length) {
+        poolBox.appendChild(el("span", "eagle-tag-empty", "暂无标签"));
+        return;
+      }
+      for (const n of suggestedTags) {
+        const inSet = tagSet.has(n);
+        let cls = "eagle-tag-chip suggested";
+        let label = n;
+        if (tagManageMode) {
+          const chosen = tagDeleteSet.has(n);
+          cls += " manage" + (chosen ? " delete-selected" : "");
+          label = (chosen ? "✓ " : "") + n;
+        } else if (inSet) {
+          cls += " in-set";
+          label = "✓ " + n;
+        }
+        const c = el("button", cls, escapeHtml(label));
+        c.type = "button";
+        c.title = tagManageMode ? "点击选择是否删除" : (inSet ? "已选择的标签" : "点击添加标签");
+        c.setAttribute("aria-pressed", tagManageMode ? (tagDeleteSet.has(n) ? "true" : "false") : (inSet ? "true" : "false"));
+        c.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          if (tagManageMode) {
+            if (tagDeleteSet.has(n)) tagDeleteSet.delete(n); else tagDeleteSet.add(n);
+            tagDeleteArmed = false;
+            renderPoolHeader();
+            renderTagPool();
+          } else {
+            tagSet.add(n);
+            renderSelectedTags();
+            renderTagPool();
+          }
+        });
+        poolBox.appendChild(c);
+      }
+    }
+
+    async function performTagDelete(tags) {
+      if (deletingTags || !tags.length) return;
+      deletingTags = true;
+      tagDeleteArmed = false;
+      renderPoolHeader();
+      renderTagPool();
+      hint.textContent = "正在删除标签…";
+      try {
+        const result = await deleteTagsFromEagle(tags, (done, total, updated, failed) => {
+          hint.textContent = "正在删除标签… " + done + "/" + total + (failed ? "（失败 " + failed + "）" : "");
+        });
+        for (const t of tags) tagSet.delete(t);
+        try {
+          const usage = Object.assign({}, getCfg("tagUsage") || {});
+          for (const t of tags) delete usage[t];
+          setCfg("tagUsage", usage);
+        } catch (e) {}
+        tagsCache = null;
+        await sleep(300);
+        const fresh = await getTags();
+        suggestedTags = sortedTagNames(fresh);
+        deletingTags = false;
+        tagManageMode = false;
+        tagDeleteSet.clear();
+        renderPoolHeader();
+        renderTagPool();
+        renderSelectedTags();
+        if (result.failed) hint.textContent = "删除完成：更新 " + result.updated + " 项，失败 " + result.failed + " 项";
+        else if (result.updated) hint.textContent = "已从 " + result.updated + " 个条目中移除 " + tags.length + " 个标签";
+        else hint.textContent = "没有条目使用这些标签";
+      } catch (e) {
+        deletingTags = false;
+        renderPoolHeader();
+        renderTagPool();
+        hint.textContent = "删除标签失败：" + (e && e.message ? e.message : String(e));
+      }
+    }
+
+    renderPoolHeader();
+    renderTagPool();
+    renderSelectedTags();
     tagInput.addEventListener("keydown", (e) => {
       if (e.isComposing || e.keyCode === 229) return;
       if (e.key === "Enter") {
         e.preventDefault();
         const v = tagInput.value.trim().replace(/,$/, "");
-        if (v) { tagSet.add(v); tagInput.value = ""; renderChips(); }
+        if (v) {
+          tagSet.add(v);
+          tagInput.value = "";
+          renderSelectedTags();
+          renderTagPool();
+        }
       }
     });
 
@@ -2737,24 +2999,13 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
       setFolderOptions(flat);
       hint.textContent = flat.length ? flat.length + " 个文件夹" : "未读取到文件夹";
       getTags().then((tags) => {
-        const usage = getCfg("tagUsage") || {};
-        const all = new Map();
-        for (const t of tags || []) {
-          const n = (t && t.name) || "";
-          if (n) all.set(n, Number(usage[n]) || 0);
-        }
-        for (const n of Object.keys(usage)) {
-          if (n && !all.has(n)) all.set(n, Number(usage[n]) || 0);
-        }
-        suggestedTags = Array.from(all.keys()).sort((a, b) => {
-          const d = all.get(b) - all.get(a);
-          return d !== 0 ? d : a.localeCompare(b);
-        }).slice(0, 24);
-        renderChips();
+        suggestedTags = sortedTagNames(tags);
+        renderTagPool();
       });
     });
 
     function close() {
+      if (deletingTags) return;
       mask.remove();
       document.removeEventListener("keydown", onKey, true);
       document.removeEventListener("click", onDocClick);
@@ -2767,6 +3018,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     cancel.addEventListener("click", close);
 
     ok.addEventListener("click", async () => {
+      if (deletingTags) return;
       const extra = {
         folderId: folderValue,
         tags: Array.from(tagSet),
@@ -3066,6 +3318,11 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     getAsk: () => getCfg("askCategory"),
     cfg: () => Object.fromEntries(Object.keys(DEFAULTS).map((k) => [k, getCfg(k)])),
     openSettings: () => openSettingsPanel(document.querySelector("article")),
+    openCategory: (a) => {
+      const art = a || document.querySelector("article");
+      const media = collectMedia(art);
+      return openCategoryPanel(media.targets, art, async () => {});
+    },
     // Test hook: shorten confirmation timeouts to avoid 45 second waits.
     setConfirmTimeout: (ms, intervalMs) => {
       if (ms) CONFIRM_TIMEOUT_MS = ms;
