@@ -2652,6 +2652,17 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
         try { onProgress(i + 1, items.length, updated, failed); } catch (e) {}
       }
     }
+    // Also remove the tag from Eagle tag groups (official v2 API).
+    try {
+      const tagSet2 = new Set(tags);
+      const groupRes = await apiGet("/api/v2/tagGroup/get");
+      const groups = groupRes && groupRes.data && Array.isArray(groupRes.data.data) ? groupRes.data.data : [];
+      for (const g of groups) {
+        if (!g || !g.id || !Array.isArray(g.tags)) continue;
+        const hit = g.tags.filter((t) => tagSet2.has(t));
+        if (hit.length) await apiPost("/api/v2/tagGroup/removeTags", { groupId: g.id, tags: hit });
+      }
+    } catch (e) {}
     // item/update alone does not always rebuild Eagle's tag list. A no-op v2
     // tag update forces TagManager.calculateTags() (same name => no rename).
     try {
