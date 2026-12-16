@@ -2,7 +2,7 @@
 // @name         Save Twitter/X Media to Eagle
 // @name:zh-CN   Twitter/X 媒体收藏到 Eagle
 // @namespace    https://github.com/Frostleaf0929/Eagle-media-collector
-// @version      3.6.7
+// @version      3.6.8
 // @description  Add an Eagle button to the tweet action bar: one click saves the original video/images into Eagle. Visual settings panel, custom filename template with sequence numbers, optional categorize dialog, jump-to-Eagle links.
 // @description:zh-CN  在推文操作栏加 Eagle 按钮，一键把原视频/原图存进 Eagle；可视化设置面板、自定义文件名与序号、可选分类面板、可跳转 Eagle
 // @author       Frostleaf0929
@@ -78,6 +78,8 @@
     lastTags: "",
     // Frequency map {tagName: count}; used to sort tag suggestions, never auto-select.
     tagUsage: {},
+    // Tags removed from the script's own pool only (never touches Eagle data).
+    hiddenTags: [],
   };
 
   function getCfg(k) {
@@ -2540,7 +2542,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
 
     resetBtn.addEventListener("click", () => {
       for (const k of Object.keys(DEFAULTS)) {
-        if (k !== "lastFolderId" && k !== "lastTags" && k !== "tagUsage") setCfg(k, DEFAULTS[k]);
+        if (k !== "lastFolderId" && k !== "lastTags" && k !== "tagUsage" && k !== "hiddenTags") setCfg(k, DEFAULTS[k]);
       }
       tpl.value = DEFAULT_TEMPLATE;
       for (const [key, inp] of Object.entries(switchMap)) inp.checked = !!getCfg(key);
@@ -2597,78 +2599,6 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
       if (f.children && f.children.length) out.push(...flattenFolders(f.children, depth + 1));
     }
     return out;
-  }
-
-  // Eagle's public API has no "delete tag" endpoint. To remove a tag we strip
-  // it from every item that uses it (item/update), which is what Eagle's own
-  // tag deletion ultimately does to item data. Items are updated one by one.
-  async function collectItemsForTags(tags) {
-    const wanted = new Set(tags);
-    const map = new Map();
-    const add = (arr) => {
-      for (const it of arr || []) if (it && it.id) map.set(it.id, it);
-    };
-    let fetchAll = false;
-    for (const tag of tags) {
-      if (String(tag).includes(",")) { fetchAll = true; break; }
-      for (let offset = 0, guard = 0; guard < 100; guard++, offset += 1000) {
-        const res = await apiGet("/api/item/list?limit=1000&offset=" + offset + "&tags=" + encodeURIComponent(tag));
-        const arr = (res && res.data) || [];
-        add(arr);
-        if (arr.length < 1000) break;
-      }
-    }
-    if (fetchAll) {
-      map.clear();
-      for (let offset = 0, guard = 0; guard < 200; guard++, offset += 1000) {
-        const res = await apiGet("/api/item/list?limit=1000&offset=" + offset);
-        const arr = (res && res.data) || [];
-        add(arr);
-        if (arr.length < 1000) break;
-      }
-    }
-    const out = [];
-    for (const it of map.values()) {
-      const its = Array.isArray(it.tags) ? it.tags : [];
-      if (its.some((t) => wanted.has(t))) out.push(it);
-    }
-    return out;
-  }
-
-  async function deleteTagsFromEagle(tags, onProgress) {
-    const items = await collectItemsForTags(tags);
-    const wanted = new Set(tags);
-    let updated = 0, failed = 0;
-    for (let i = 0; i < items.length; i++) {
-      const it = items[i];
-      const oldTags = Array.isArray(it.tags) ? it.tags : [];
-      const newTags = oldTags.filter((t) => !wanted.has(t));
-      if (newTags.length === oldTags.length) continue;
-      try {
-        await apiPost("/api/item/update", { id: it.id, tags: newTags });
-        updated++;
-      } catch (e) { failed++; }
-      if (onProgress) {
-        try { onProgress(i + 1, items.length, updated, failed); } catch (e) {}
-      }
-    }
-    // Also remove the tag from Eagle tag groups (official v2 API).
-    try {
-      const tagSet2 = new Set(tags);
-      const groupRes = await apiGet("/api/v2/tagGroup/get");
-      const groups = groupRes && groupRes.data && Array.isArray(groupRes.data.data) ? groupRes.data.data : [];
-      for (const g of groups) {
-        if (!g || !g.id || !Array.isArray(g.tags)) continue;
-        const hit = g.tags.filter((t) => tagSet2.has(t));
-        if (hit.length) await apiPost("/api/v2/tagGroup/removeTags", { groupId: g.id, tags: hit });
-      }
-    } catch (e) {}
-    // item/update alone does not always rebuild Eagle's tag list. A no-op v2
-    // tag update forces TagManager.calculateTags() (same name => no rename).
-    try {
-      if (tags.length) await apiPost("/api/v2/tag/update", { originalName: tags[0], name: tags[0] });
-    } catch (e) {}
-    return { total: items.length, updated, failed };
   }
 
   function openCategoryPanel(targets, article, onConfirm) {
@@ -2781,18 +2711,19 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     // remembered; tag usage counts are used to order the pool.
     const tagSet = new Set();
     let suggestedTags = [];
+    let tagPoolSource = [];
     let tagManageMode = false;
     let tagDeleteArmed = false;
     const tagDeleteSet = new Set();
-    let deletingTags = false;
     let selectedChipNodes = [];
 
     function sortedTagNames(tags) {
       const usage = getCfg("tagUsage") || {};
+      const hidden = new Set(Array.isArray(getCfg("hiddenTags")) ? getCfg("hiddenTags") : []);
       const stats = new Map();
       for (const t of tags || []) {
         const name = t && t.name;
-        if (!name) continue;
+        if (!name || hidden.has(name)) continue;
         stats.set(name, {
           usage: Number(usage[name]) || 0,
           imageCount: Number(t.imageCount) || 0,
@@ -2829,13 +2760,24 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
 
     function renderPoolHeader() {
       poolHead.innerHTML = "";
-      const title = el("span", "eagle-tag-pool-title", tagManageMode ? "选择要删除的标签" : "所有标签");
+      const title = el("span", "eagle-tag-pool-title", tagManageMode ? "选择要删除的标签（仅脚本内）" : "所有标签");
       poolHead.appendChild(title);
       const actions = el("div", "eagle-tag-pool-actions");
       if (!tagManageMode) {
+        const hiddenCount = Array.isArray(getCfg("hiddenTags")) ? getCfg("hiddenTags").length : 0;
+        if (hiddenCount > 0) {
+          const restore = el("button", "eagle-tag-icon-btn", "恢复隐藏 (" + hiddenCount + ")");
+          restore.type = "button";
+          restore.title = "恢复被脚本隐藏的标签（不影响 Eagle）";
+          restore.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            restoreHiddenTags();
+          });
+          actions.appendChild(restore);
+        }
         const manage = el("button", "eagle-tag-icon-btn", TRASH_SVG + "<span>管理</span>");
         manage.type = "button";
-        manage.title = "管理标签（删除）";
+        manage.title = "管理标签（仅从脚本标签列表删除）";
         manage.setAttribute("aria-label", "管理标签");
         manage.addEventListener("click", (ev) => {
           ev.stopPropagation();
@@ -2848,26 +2790,24 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
         actions.appendChild(manage);
       } else {
         const del = el("button", "eagle-tag-delete-btn" + (tagDeleteArmed ? " armed" : ""),
-          tagDeleteArmed ? "确认删除 " + tagDeleteSet.size + " 个（不可撤销）" : "删除所选 (" + tagDeleteSet.size + ")");
+          tagDeleteArmed ? "确认删除 " + tagDeleteSet.size + " 个（不影响 Eagle）" : "删除所选 (" + tagDeleteSet.size + ")");
         del.type = "button";
-        del.disabled = tagDeleteSet.size === 0 || deletingTags;
-        del.addEventListener("click", async (ev) => {
+        del.disabled = tagDeleteSet.size === 0;
+        del.addEventListener("click", (ev) => {
           ev.stopPropagation();
-          if (deletingTags || tagDeleteSet.size === 0) return;
+          if (tagDeleteSet.size === 0) return;
           if (!tagDeleteArmed) {
             tagDeleteArmed = true;
             renderPoolHeader();
             return;
           }
-          await performTagDelete(Array.from(tagDeleteSet));
+          hideTags(Array.from(tagDeleteSet));
         });
         actions.appendChild(del);
         const cancel = el("button", "eagle-tag-icon-btn", "取消");
         cancel.type = "button";
-        cancel.disabled = deletingTags;
         cancel.addEventListener("click", (ev) => {
           ev.stopPropagation();
-          if (deletingTags) return;
           tagManageMode = false;
           tagDeleteSet.clear();
           tagDeleteArmed = false;
@@ -2918,42 +2858,37 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
       }
     }
 
-    async function performTagDelete(tags) {
-      if (deletingTags || !tags.length) return;
-      deletingTags = true;
+    function hideTags(tags) {
+      if (!tags.length) return;
+      const current = Array.isArray(getCfg("hiddenTags")) ? getCfg("hiddenTags").slice() : [];
+      const hidden = new Set(current);
+      for (const t of tags) hidden.add(t);
+      setCfg("hiddenTags", Array.from(hidden));
+      for (const t of tags) tagSet.delete(t);
+      try {
+        const usage = Object.assign({}, getCfg("tagUsage") || {});
+        for (const t of tags) delete usage[t];
+        setCfg("tagUsage", usage);
+      } catch (e) {}
+      suggestedTags = sortedTagNames(tagPoolSource);
+      tagManageMode = false;
+      tagDeleteSet.clear();
       tagDeleteArmed = false;
       renderPoolHeader();
       renderTagPool();
-      hint.textContent = "正在删除标签…";
-      try {
-        const result = await deleteTagsFromEagle(tags, (done, total, updated, failed) => {
-          hint.textContent = "正在删除标签… " + done + "/" + total + (failed ? "（失败 " + failed + "）" : "");
-        });
-        for (const t of tags) tagSet.delete(t);
-        try {
-          const usage = Object.assign({}, getCfg("tagUsage") || {});
-          for (const t of tags) delete usage[t];
-          setCfg("tagUsage", usage);
-        } catch (e) {}
-        tagsCache = null;
-        await sleep(300);
-        const fresh = await getTags();
-        suggestedTags = sortedTagNames(fresh);
-        deletingTags = false;
-        tagManageMode = false;
-        tagDeleteSet.clear();
-        renderPoolHeader();
-        renderTagPool();
-        renderSelectedTags();
-        if (result.failed) hint.textContent = "删除完成：更新 " + result.updated + " 项，失败 " + result.failed + " 项";
-        else if (result.updated) hint.textContent = "已从 " + result.updated + " 个条目中移除 " + tags.length + " 个标签";
-        else hint.textContent = "没有条目使用这些标签";
-      } catch (e) {
-        deletingTags = false;
-        renderPoolHeader();
-        renderTagPool();
-        hint.textContent = "删除标签失败：" + (e && e.message ? e.message : String(e));
-      }
+      renderSelectedTags();
+      hint.textContent = "已从脚本标签列表删除 " + tags.length + " 个标签（不影响 Eagle）";
+    }
+
+    function restoreHiddenTags() {
+      setCfg("hiddenTags", []);
+      suggestedTags = sortedTagNames(tagPoolSource);
+      tagManageMode = false;
+      tagDeleteSet.clear();
+      tagDeleteArmed = false;
+      renderPoolHeader();
+      renderTagPool();
+      hint.textContent = "已恢复被脚本隐藏的标签";
     }
 
     renderPoolHeader();
@@ -3010,13 +2945,14 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
       setFolderOptions(flat);
       hint.textContent = flat.length ? flat.length + " 个文件夹" : "未读取到文件夹";
       getTags().then((tags) => {
-        suggestedTags = sortedTagNames(tags);
+        tagPoolSource = Array.isArray(tags) ? tags : [];
+        suggestedTags = sortedTagNames(tagPoolSource);
+        renderPoolHeader();
         renderTagPool();
       });
     });
 
     function close() {
-      if (deletingTags) return;
       mask.remove();
       document.removeEventListener("keydown", onKey, true);
       document.removeEventListener("click", onDocClick);
@@ -3029,7 +2965,6 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     cancel.addEventListener("click", close);
 
     ok.addEventListener("click", async () => {
-      if (deletingTags) return;
       const extra = {
         folderId: folderValue,
         tags: Array.from(tagSet),
