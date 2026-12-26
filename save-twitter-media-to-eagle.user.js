@@ -2,7 +2,7 @@
 // @name         Save Twitter/X Media to Eagle
 // @name:zh-CN   Twitter/X 媒体收藏到 Eagle
 // @namespace    https://github.com/Frostleaf0929/Eagle-media-collector
-// @version      3.6.9.5
+// @version      3.6.9.6
 // @description  Add an Eagle button to the tweet action bar: one click saves the original video/images into Eagle. Visual settings panel, custom filename template with sequence numbers, optional categorize dialog, jump-to-Eagle links.
 // @description:zh-CN  在推文操作栏加 Eagle 按钮，一键把原视频/原图存进 Eagle；可视化设置面板、自定义文件名与序号、可选分类面板、可跳转 Eagle
 // @author       Frostleaf0929
@@ -1350,30 +1350,40 @@
     return "";
   }
 
+  function targetFileNameFor(article, target, index, total) {
+    return targetFileName(buildName(article, target.url), index, total);
+  }
+
   function unsavedTargets(article, media) {
     const { targets, pending } = media;
     const items = Array.from(library.status.get(getStatusInfo(article)?.id)?.values() || [])
       .filter((it) => !it.url.endsWith(COLLAGE_LINK_HASH));
-    // Official drag saves can have a different title. Count distinct titles
-    // per media type; duplicate names must not make one saved item look like two.
+    const unmatched = [];
+    const matchedTypes = new Set();
+    for (let index = 0; index < targets.length; index++) {
+      const target = targets[index];
+      const key = mediaKey(target.url);
+      const name = normalizeNameKey(targetFileNameFor(article, target, index, targets.length));
+      const inItems = !!(key && (savedIds.has(key) || library.mediaItems.has(key)));
+      const byItemName = items.some((it) => normalizeNameKey(it.name) === name && itemMediaType(it) === target.type);
+      const legacy = library.nameItems.get(name);
+      const legacyMatch = !!(legacy && !statusIdOfUrl(legacy.url) && !mediaKey(legacy.url) &&
+        (!legacy.ext || itemMediaType(legacy) === target.type));
+      const singleUntypedMatch = !pending && targets.length === 1 && items.some((it) => !it.ext);
+      if (inItems || byItemName || legacyMatch || singleUntypedMatch) matchedTypes.add(target.type);
+      else unmatched.push(target);
+    }
+    // Official drag saves can use arbitrary titles. Use a type-level fallback
+    // only when no item for that type matched an individual target; otherwise
+    // one saved image with an alternate title could hide another missing image.
     const savedTypes = new Set();
     for (const type of ["image", "video"]) {
+      if (matchedTypes.has(type)) continue;
       const expected = targets.filter((target) => target.type === type).length + (type === "video" ? pending : 0);
       const names = new Set(items.filter((it) => itemMediaType(it) === type).map((it) => normalizeNameKey(it.name)).filter(Boolean));
       if (expected && names.size >= expected) savedTypes.add(type);
     }
-    return targets.filter((target, index) => {
-      const key = mediaKey(target.url);
-      if (key && (savedIds.has(key) || library.mediaItems.has(key))) return false;
-      if (savedTypes.has(target.type)) return false;
-      if (!pending && targets.length === 1 && items.some((it) => !it.ext)) return false;
-      const name = normalizeNameKey(targetFileName(buildName(article, target.url), index, targets.length));
-      if (items.some((it) => normalizeNameKey(it.name) === name && itemMediaType(it) === target.type)) return false;
-      const legacy = library.nameItems.get(name);
-      const legacyMatch = legacy && !statusIdOfUrl(legacy.url) && !mediaKey(legacy.url) &&
-        (!legacy.ext || itemMediaType(legacy) === target.type);
-      return !legacyMatch;
-    });
+    return unmatched.filter((target) => !savedTypes.has(target.type));
   }
 
   function isArticleSaved(article, media) {
@@ -2018,7 +2028,6 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     savePreviewOwner = anchor && anchor.nodeType === 1 ? anchor : null;
     const models = previewModels(article, targets);
     const thumbs = el("div", "eagle-sp-thumbs");
-    if (models.length > 1) thumbs.classList.add("deck");
     for (const model of models.slice(0, 3)) {
       const thumb = el("div", "eagle-sp-thumb" + (models.length === 1 ? " single" : ""));
       if (model.thumb) {
@@ -4512,7 +4521,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
   }
 
   function boot() {
-    log("脚本已加载 v3.6.9.5");
+    log("脚本已加载 v3.6.9.6");
     injectCSS();
     loadLibraryIndex();
     runMediaScan();
