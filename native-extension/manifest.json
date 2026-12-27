@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Eagle X Collector — Native Preview",
-  "version": "4.0.14",
-  "description": "Save selected X posts and original media to the local Eagle desktop app; capture exact browser screenshots.",
+  "version": "4.0.15",
+  "description": "Save X posts, original media and browser screenshots to local Eagle. Hides promoted posts by default; switch off in settings.",
   "browser_specific_settings": {
     "gecko": {
       "id": "eagle-x-collector-native-preview@rsln-creator.invalid",
@@ -36,6 +36,7 @@
     "scripts": [
       "policy.js",
       "archive-lock.js",
+      "migration.js",
       "background.js"
     ]
   },
@@ -89,5 +90,16 @@
   "optional_host_permissions": [
     "<all_urls>"
   ],
-  "incognito": "not_allowed"
+  "incognito": "not_allowed",
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "frame.html"
+      ],
+      "matches": [
+        "https://x.com/*",
+        "https://twitter.com/*"
+      ]
+    }
+  ]
 }

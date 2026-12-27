@@ -7,7 +7,7 @@ ROOT=pathlib.Path(__file__).resolve().parent.parent
 EDGE=pathlib.Path(sys.argv[1])
 tmp=pathlib.Path(tempfile.mkdtemp(prefix="eagle-edge-fixture-",dir=ROOT.parent))
 sent=[];rows=[];hits=[];folderTree=[{"id":"root","name":"Fixture root","children":[]}];folderCreates=[];folderLock=threading.Lock()
-if os.environ.get("EAGLE_EDGE_PRIVATE_ONLY"):folderTree[0]["name"]="LOCAL_FOLDER_ONLY_E42"
+if os.environ.get("EAGLE_EDGE_PRIVATE_ONLY") or os.environ.get("EAGLE_EDGE_EMBEDDED_ONLY"):folderTree[0]["name"]="LOCAL_FOLDER_ONLY_E42"
 VIDEO=re.search(r'^VIDEO_FIXTURE="([^"]+)"', (ROOT/"native-extension/test-native-gecko.py").read_text(encoding="utf8"),re.M).group(1)
 def media_url(post,i):return "https://pbs.twimg.com/media/EdgeFixture"+post+str(i)+".png"
 def gif_url(post,i):return "https://video.twimg.com/tweet_video/EdgeGif"+post+str(i)+".mp4"
@@ -103,6 +103,7 @@ else:
  if "<all_urls>" not in manifest["host_permissions"]:manifest["host_permissions"].append("<all_urls>")
  manifest.pop("optional_host_permissions",None)
 for script in manifest["content_scripts"]:script["matches"]=["http://127.0.0.1/*"]
+for resource in manifest.get("web_accessible_resources",[]):resource["matches"]=["http://127.0.0.1/*"]
 (addon/"manifest.json").write_text(json.dumps(manifest),encoding="utf8")
 for f in ("policy.js","collector.js"):
  path=addon/f;code=path.read_text(encoding="utf8").replace('const FIXTURE_ORIGIN = "";',f'const FIXTURE_ORIGIN = "{origin}";').replace('http://localhost:41595',origin)
@@ -118,6 +119,10 @@ old='const res=await fetch(req.url,{'
 new=r'const fixture=req.binary&&req.url.match(/EdgeFixture(\d{3})([1-4])\.png(?:\?|$)/);const destination=fixture?"'+origin+'/original?post="+fixture[1]+"&i="+fixture[2]:req.url;const res=await fetch(destination,{'
 assert code.count(old)==1;code=code.replace(old,new).replace('res.url!==req.url','res.url!==destination')
 code=code.replace('const raw=String(error?.message||"");','const raw=String(error?.message||"");globalThis.fixtureCaptureFailure=raw;')
+if os.environ.get("EAGLE_EDGE_EMBEDDED_ONLY"):
+ code='globalThis.fixturePrivateTrace=[];\n'+code
+ for a,b in [('record.closed=true;nativeFrameRequests.delete','fixturePrivateTrace.push(["finish",accepted,unavailable,record.mode]);record.closed=true;nativeFrameRequests.delete'),('check.resolve(msg.ok===true&&','fixturePrivateTrace.push(["checked",msg.ok,msg.frameId,msg.documentId,f?.frameId,f?.documentId]);check.resolve(msg.ok===true&&'),('const changes=nativeFrameChanges(record.mode,msg.changes);','const changes=nativeFrameChanges(record.mode,msg.changes);fixturePrivateTrace.push(["complete",msg.changes,changes]);'),('if(Object.keys(changes).length)await EagleBrowser.storage.local.set(changes);','fixturePrivateTrace.push(["storage",changes]);if(Object.keys(changes).length)await EagleBrowser.storage.local.set(changes);')]:
+  assert a in code,a;code=code.replace(a,b,1)
 bg.write_text(code,encoding="utf8")
 capture_file=addon/"edge-capture.js";capture_code=capture_file.read_text(encoding="utf8").replace("const size=EaglePolicy.pngDimensions(full);","const size=EaglePolicy.pngDimensions(full);globalThis.fixtureCaptureGeometry={size,capture};")
 capture_file.write_text(capture_code,encoding="utf8")
@@ -150,6 +155,56 @@ with sync_playwright() as playwright:
   def snapshot_state(s,timeout=20):
    page.wait_for_function("s=>document.querySelector('.eagle-native-toast')?.dataset.previewState===s",arg=s,timeout=timeout*1000)
   def click(sel):page.locator(sel).click(timeout=8000)
+  if os.environ.get("EAGLE_EDGE_OCCLUSION_PRECISION_ONLY"):
+   def run(kind,expected):
+    nav('101');page.evaluate("""kind=>{const a=document.querySelector('#card');a.style.marginTop='100.390625px';const r=a.getBoundingClientRect(),e=document.createElement('div');e.id='tiny-obstruction';e.style.cssText='position:fixed;z-index:9999;pointer-events:none;background:rgb(255,0,255);left:'+(r.left+50)+'px;top:50px;width:200px;height:'+(kind==='outside'?50.640625:105)+'px';if(kind==='empty')e.style.clipPath='inset(0 100% 0 0)';document.body.append(e)}""",kind)
+    g=page.evaluate("({card:document.querySelector('#card').getBoundingClientRect().toJSON(),overlay:document.querySelector('#tiny-obstruction').getBoundingClientRect().toJSON(),dpr:devicePixelRatio})");old=len(sent);click('#card .eagle-native-snapshot')
+    if expected:
+     page.wait_for_function("document.querySelector('.eagle-native-toast')?.dataset.nativeState==='receipt'",timeout=15000);assert len(sent)==old+1
+     im=Image.open(io.BytesIO(base64.b64decode(sent[-1]['url'].split(',',1)[1]))).convert('RGB');assert (255,0,255) not in {c for _,c in im.getcolors(im.width*im.height)}
+    else:
+     page.wait_for_function("document.querySelector('.eagle-native-toast')?.dataset.nativeState==='error'",timeout=15000);assert len(sent)==old;msg=page.locator('.eagle-native-diagnostic').text_content();assert '08' in msg,msg
+    print('EDGE precision overlay',kind,expected,g,flush=True)
+   run('outside',True);run('empty',True);run('overlap',False);raise SystemExit(0)
+  if os.environ.get("EAGLE_EDGE_EMBEDDED_ONLY"):
+   nav("101");same=page.url;before=len(ctx.pages);click("#card .eagle-gear")
+   page.locator('.eagle-private-host').wait_for(timeout=5000)
+   frame=next((f for f in page.frames if f.url.endswith('/frame.html')),None)
+   if not frame:page.wait_for_timeout(500);frame=next((f for f in page.frames if f.url.endswith('/frame.html')),None)
+   assert frame,[(f.url) for f in page.frames]
+   print("EMBED frame",frame.evaluate("({href:location.href,ready:typeof EagleFrame,active:typeof EagleFrame!=='undefined'&&EagleFrame.active()})"),flush=True)
+   frame.locator('.eagle-settings').wait_for(timeout=9000)
+   assert frame.locator('[data-eagle-setting=hidePromoted]').is_checked(), 'fresh disclosed ad default must be ON'
+   assert page.url==same and len(ctx.pages)==before and not page.locator('.eagle-settings').count()
+   frame.locator('[data-section="organize"] summary').click();frame.locator('[data-eagle-setting="authorFolderEnabled"]').locator('xpath=..').click()
+   frame.locator('.eagle-root-requirement').wait_for();frame.locator('.eagle-panel-foot .eagle-btn.primary').click();assert frame.locator('.eagle-settings').count()
+   frame.locator('[data-eagle-setting=authorRootId] option',has_text='LOCAL_FOLDER_ONLY_E42').wait_for(state='attached');frame.locator('[data-eagle-setting=authorRootId]').select_option('root')
+   frame.locator('[data-eagle-setting="askCategory"]').locator('xpath=..').click()
+   frame.locator('.eagle-panel-foot .eagle-btn.primary').click();page.locator('.eagle-private-host').wait_for(state='detached',timeout=7000)
+   assert page.url==same and len(ctx.pages)==before
+   result=worker.evaluate("chrome.storage.local.get(['authorFolderEnabled','authorRootId','askCategory'])");print("FRAME TRACE",worker.evaluate("globalThis.fixturePrivateTrace"),flush=True);assert result=={'authorFolderEnabled':True,'authorRootId':'root','askCategory':True},result
+   print("PASS actual Edge same page settings root and Done committed, no private DOM",result,flush=True)
+   # No valid nonce or local read before a real trusted gear click. The host
+   # can fetch/open only the empty static shell, not the privileged panel.
+   old=len(sent);old_hits=len(hits);frameurl='chrome-extension://'+ext+'/frame.html'
+   page.evaluate("""url=>{let f=document.createElement('iframe');f.id='hostile';f.src=url;document.body.append(f);f.onload=()=>{try{f.contentWindow.postMessage({kind:'eagle-private-frame-bootstrap',nonce:'00000000-0000-0000-0000-000000000000'},new URL(url).origin)}catch{}};document.querySelector('#card .eagle-gear').click()}""",frameurl)
+   page.wait_for_timeout(500);h=next(f for f in page.frames if f.url==frameurl);assert not h.locator('.eagle-settings,.eagle-cat-mask').count()
+   assert page.evaluate("document.querySelector('#hostile').contentDocument===null") and not page.locator('.eagle-private-host').count()
+   assert not any(path in ('/api/folder/list','/api/tag/list') for path,q in hits[old_hits:]) and len(sent)==old
+   page.evaluate("document.querySelector('#hostile').remove()")
+   # The private draft must not commit when a host removes/changes the modal.
+   click('#card .eagle-gear');page.locator('.eagle-private-host').wait_for();page.wait_for_timeout(250);frame=next(f for f in page.frames if f.url==frameurl);frame.locator('.eagle-settings').wait_for()
+   frame.locator('[data-section="organize"] summary').click();frame.locator('[data-eagle-setting="authorFolderEnabled"]').locator('xpath=..').click()
+   page.evaluate("document.querySelector('.eagle-private-host').remove()");page.wait_for_timeout(400)
+   assert worker.evaluate("chrome.storage.local.get(['authorFolderEnabled'])")=={'authorFolderEnabled':True}
+   print("PASS Edge hostile shell denied read, synthetic gear ignored, host removal revokes draft",flush=True)
+   # Actual category on same X tab with real mock receipt; no local names or tags in host DOM.
+   click(direct);page.locator('.eagle-private-host').wait_for();page.wait_for_timeout(250);cat=next(f for f in page.frames if f.url==frameurl);cat.locator('#eagle-cat-mask').wait_for(timeout=8000)
+   cat.locator('.eagle-select-btn').click();cat.get_by_text('LOCAL_FOLDER_ONLY_E42',exact=True).click();cat.locator('.eagle-tag-input-field').fill('LOCAL_MANUAL_TAG_E42');cat.locator('.eagle-tag-input-field').press('Enter')
+   cat.locator('.eagle-panel-foot .eagle-btn.primary').click();page.locator('.eagle-private-host').wait_for(state='detached',timeout=7000);state('confirmed',20)
+   assert len(sent)==old+1 and sent[-1]['folderId']=='root' and 'LOCAL_MANUAL_TAG_E42' in sent[-1]['tags']
+   assert page.url==same and len(ctx.pages)==before and not any(k in page.content() for k in ('LOCAL_FOLDER_ONLY_E42','LOCAL_MANUAL_TAG_E42','eagle-private-frame-bootstrap'))
+   print("PASS Edge same-tab category exact mock receipt and private folder/tag excluded from host",flush=True);raise SystemExit(0)
   if os.environ.get("EAGLE_EDGE_PROFILE_ONLY"):
    page.goto(origin+"/fixture");page.bring_to_front();page.wait_for_function("document.querySelectorAll('.eagle-native-snapshot').length>=12",timeout=15000)
    def capture(id):

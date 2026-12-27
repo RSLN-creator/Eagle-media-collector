@@ -1,7 +1,8 @@
 /* ISOLATED world. The script is never injected as page code. */
 "use strict";
 const EagleAdapter = (() => {
-  const storage = Object.create(null), menu = new Map();
+  const storage = Object.create(null), menu = new Map(),draft=Object.create(null);
+  const framed=typeof EagleFrame!=="undefined"&&EagleFrame.active();
   const pending = [];
   let pendingSize=0, consume=null, started=false;
   window.addEventListener("message",e=>{
@@ -14,9 +15,9 @@ const EagleAdapter = (() => {
     while(pending.length&&(pendingSize+text.length>32*1024*1024||pending.length>=16))pendingSize-=pending.shift().text.length;
     pending.push({text,kind});pendingSize+=text.length;
   });
-  const ready = browser.storage.local.get(null).then(values => {for(const [key,value] of Object.entries(values))storage[key]=value;started=true;});
+  const ready = (framed?Promise.resolve(EagleFrame.values()):browser.storage.local.get(null)).then(values => {for(const [key,value] of Object.entries(values))storage[key]=value;started=true;});
   browser.storage.onChanged.addListener((changes,area)=>{
-    if(area!=="local")return;
+    if(framed||area!=="local")return;
     for(const [key,change] of Object.entries(changes)){
       if(change.newValue===undefined)delete storage[key];else storage[key]=change.newValue;
     }
@@ -25,6 +26,7 @@ const EagleAdapter = (() => {
   function set(key,value) {
     if(!started)throw Error("Collector storage not ready");
     storage[key]=value;
+    if(framed){draft[key]=value;return;}
     browser.storage.local.set({[key]:value}).catch(()=>console.warn("[Eagle] settings write failed"));
   }
   function subscribe(fn){
@@ -125,5 +127,5 @@ const EagleAdapter = (() => {
     }
   }
   for(const type of ["click","contextmenu","keydown","input","change","submit","pointerdown","pointerup"])document.addEventListener(type,guard,true);
-  return Object.freeze({ready,get,set,request,subscribe,menu,lock});
+  return Object.freeze({ready,get,set,frameChanges:()=>({...draft}),request,subscribe,menu,lock});
 })();

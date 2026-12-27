@@ -1,13 +1,13 @@
 # Reproduce the unsigned Firefox/Zen package
 
-The source bundle is a curated snapshot of the precise extension build inputs, not repository history. It contains the original canonical MIT userscript, MIT license, native extension components, manifest, styles, scripts, options and private settings pages. No credentials, user content, library data, binaries, or generated dist directory are included.
+The source bundle is a curated snapshot of the precise extension build inputs, not repository history. It contains the original canonical MIT userscript, MIT license, native extension components, manifest, styles, scripts, options, private settings pages, and the inert frame shell. No credentials, user content, library data, binaries, or generated dist directory are included.
 
 Build tested on Windows 11 with Node.js 24.24.0 and Python 3.14.4; no npm package installation or third-party runtime/build dependency needed. These scripts only use Node's fs/path and Python's standard library. A compatible current Node 24 and Python 3 environment on Linux/macOS should work as well; reviewer may use their normal current supported Node/Python.
 
 From the extracted source root:
 
 1. `node native-extension/build.cjs` generates the Firefox standard extension files at `native-extension/dist/`.
-2. `python3 native-extension/package.py Eagle-X-Collector-4.0.14-Zen.zip` creates the deterministic unsigned ZIP containing those files.
+2. `python3 native-extension/package.py Eagle-X-Collector-4.0.15-Zen.zip` creates the deterministic unsigned ZIP containing those files.
 3. Optional: `web-ext lint --source-dir native-extension/dist` (official Mozilla web-ext 10.10.0; local lint only).
 4. The same standard extension is built for Edge with `--edge`. There is only one package per browser; broader direct-capture permission is always optional.
 

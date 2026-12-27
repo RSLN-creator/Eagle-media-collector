@@ -1,13 +1,71 @@
-  // Run this UI only on a non-web-accessible extension-origin tab. Keep
-  // local Eagle folder names, tags, template values and user notes away from
-  // the X document entirely. The originating collector retains actual media
-  // and submits once only after a trusted confirmation in the private tab.
-  function nativePrivatePage(){
-    return location.href.split("#")[0]===browser.runtime.getURL("private.html");
+  // Render only inside a bound extension-origin modal or private fallback
+  // tab. Keep Eagle folders/tags/template/note values out of the X DOM. The
+  // originating collector retains media and submits after trusted confirmation.
+  function nativeFramedPage(){return typeof EagleFrame!=="undefined"&&EagleFrame.active()&&location.href===browser.runtime.getURL("frame.html");}
+  function nativePrivatePage(){return nativeFramedPage()||location.href.split("#")[0]===browser.runtime.getURL("private.html");}
+  let nativeFrameSource=null;const nativeFrameFallback=new Map();
+  function nativeOpenEmbeddedPrivate(mode,category=null){
+    if(nativeFrameSource||!EaglePolicy.directCapturePage(location.href))return Promise.resolve({unavailable:true});
+    return new Promise(resolve=>{
+      let port,dialog,frame,observer,interval,timer,loaded=false,ended=false,authenticated=false;const page=location.href;
+      const frameURL=browser.runtime.getURL("frame.html"),u=new URL(frameURL),origin=u.protocol+"//"+u.host;
+      const source={};nativeFrameSource=source;
+      const end=(result={})=>{if(ended)return;ended=true;clearTimeout(timer);clearInterval(interval);observer?.disconnect();
+        try{dialog?.close();dialog?.remove();}catch{}try{port?.disconnect();}catch{}if(nativeFrameSource===source)nativeFrameSource=null;resolve(result);};
+      const safe=()=>{
+        if(!dialog?.isConnected||dialog.parentElement!==document.body||!dialog.open||!dialog.matches(":modal")||!frame?.isConnected||frame.src!==frameURL||location.href!==page||document.visibilityState!=="visible")return false;
+        const r=dialog.getBoundingClientRect(),b=frame.getBoundingClientRect(),w=document.documentElement.clientWidth,h=document.documentElement.clientHeight;
+        const visible=node=>{const c=getComputedStyle(node);return c.visibility==="visible"&&Number(c.opacity)===1&&c.display!=="none"&&c.pointerEvents!=="none"&&c.transform==="none"&&c.filter==="none"&&(!c.clipPath||c.clipPath==="none")&&(!c.maskImage||c.maskImage==="none");};
+        if(!visible(dialog)||!visible(frame)||!visible(document.body)||!visible(document.documentElement)||r.left>1||r.top>1||r.right<w-1||r.bottom<h-1||Math.abs(r.left-b.left)>1||Math.abs(r.top-b.top)>1||Math.abs(r.right-b.right)>1||Math.abs(r.bottom-b.bottom)>1)return false;
+        return [.05,.5,.95].every(x=>[.05,.5,.95].every(y=>{const hit=document.elementFromPoint(w*x,h*y);return hit===dialog||dialog.contains(hit);}));
+      };
+      const mount=nonce=>{
+        if(ended||dialog||location.href!==page)return end({unavailable:true});
+        closeEaglePanels();nativeClearOwnOverlays();dialog=document.createElement("dialog");dialog.setAttribute("aria-label",mode==="settings"?"收藏设置":"保存前选择目录");dialog.className="eagle-private-host";
+        const rules={position:"fixed",inset:"0",margin:"0",padding:"0",border:"0",width:"100vw",height:"100dvh",maxWidth:"none",maxHeight:"none",background:"transparent",overflow:"hidden",overscrollBehavior:"contain",boxSizing:"border-box",opacity:"1",transform:"none",filter:"none",pointerEvents:"auto"};
+        for(const [key,value] of Object.entries(rules))dialog.style.setProperty(key.replace(/[A-Z]/g,v=>"-"+v.toLowerCase()),value,"important");
+        const shield=document.createElement("div");shield.style.cssText="width:100%;height:100%;margin:0;padding:0;border:0;overflow:hidden";dialog.append(shield);
+        const shadow=shield.attachShadow({mode:"closed"});frame=document.createElement("iframe");frame.title=mode==="settings"?"Eagle 收藏设置":"Eagle 保存选择";frame.style.cssText="display:block;width:100%;height:100%;border:0;background:transparent;overscroll-behavior:contain";frame.src=frameURL;
+        frame.addEventListener("load",()=>{if(loaded||!safe())return end({unavailable:!authenticated});loaded=true;try{frame.contentWindow.postMessage({kind:"eagle-private-frame-bootstrap",nonce},origin);}catch{end({unavailable:true});}});
+        shadow.append(frame);dialog.addEventListener("close",()=>end());dialog.addEventListener("cancel",()=>end());
+        document.body.append(dialog);try{dialog.showModal();}catch{return end({unavailable:true});}
+        // Guard the host itself; the private child DOM is cross-origin. A
+        // browser-native modal provides top-layer/inert/focus semantics.
+        observer=new MutationObserver(()=>{if(!safe())end({unavailable:!authenticated});});observer.observe(document.body,{childList:true});observer.observe(dialog,{attributes:true,childList:true,subtree:true});
+        interval=setInterval(()=>{if(!safe())end({unavailable:!authenticated});},250);
+        timer=setTimeout(()=>{if(!authenticated)end({unavailable:true});},3500);
+      };
+      try{port=browser.runtime.connect({name:"eagle-private-source-v1"});
+        port.onDisconnect.addListener(()=>end({unavailable:!authenticated}));
+        port.onMessage.addListener(msg=>{
+          if(msg?.kind==="mount")return mount(msg.nonce);
+          if(msg?.kind==="check"){
+            const ok=safe();let frameId,documentId;
+            if(ok){try{frameId=browser.runtime.getFrameId?.(frame);documentId=browser.runtime.getDocumentId?.(frame);}catch{}}
+            try{port.postMessage({kind:"checked",request:msg.request,ok,frameId,documentId});}catch{end();}return;
+          }
+          if(msg?.kind==="ready"){authenticated=true;clearTimeout(timer);try{frame.focus();}catch{}return;}
+          if(msg?.kind==="closed")return end({choice:msg.choice||null,accepted:msg.accepted===true,unavailable:!authenticated&&msg.unavailable===true});
+        });
+        port.postMessage({kind:"open",mode,category});
+      }catch{end({unavailable:true});}
+    });
+  }
+  async function nativePrivateDialog(mode,payload=null){
+    const fallback=()=>browser.runtime.sendMessage(mode==="settings"?{kind:"native-private-settings"}:{kind:"native-private-category",payload});
+    if(!EaglePolicy.directCapturePage(location.href))return fallback();
+    if(Date.now()<(nativeFrameFallback.get(mode)||0)){nativeFrameFallback.delete(mode);return fallback();}
+    const result=await nativeOpenEmbeddedPrivate(mode,payload);
+    if(result.unavailable){
+      nativeFrameFallback.set(mode,Date.now()+15000);
+      const message=mode==="settings"?actionText("小窗被页面阻止；再次点击可打开安全设置页。","The page blocked the panel. Click again for private settings."):actionText("目录小窗被页面阻止；再次保存打开安全选择页。","The page blocked the folder panel. Click Save again for private selection.");
+      nativeToast(message,{failed:true});if(nativeToastEl?.isConnected)nativeShowDiagnostic(nativeToastEl);return null;
+    }
+    return result.choice;
   }
   function nativeOpenPrivateSettings(){
     if(nativePrivatePage()){nativePrivateSettingsPanel(null);return;}
-    browser.runtime.sendMessage({kind:"native-private-settings"}).catch(()=>{});
+    nativePrivateDialog("settings").catch(()=>{});
   }
   function nativeOpenPrivateCategory(targets,article,onConfirm,previewName,snapshot){
     const postId=article&&getStatusInfo(article)?.id;
@@ -21,7 +79,7 @@
       author:author?{display:String(author.display||""),handle:String(author.handle||"")}:null,
       mixedSources:targets.length>1&&targets.some(t=>t.sourceStatus),
       authorFolderEnabled:!!(snapshot?.authorFolderEnabled??getCfg("authorFolderEnabled"))};
-    browser.runtime.sendMessage({kind:"native-private-category",payload}).then(choice=>{
+    nativePrivateDialog("category",payload).then(choice=>{
       if(!choice)return;
       if(article&&(!article.isConnected||getStatusInfo(article)?.id!==postId)){
         nativeReportPrivateError("Original post changed before private category confirmation; media not submitted");return;
@@ -31,13 +89,21 @@
   }
   let nativePrivateCategoryToken=null,nativePrivateCategoryConfirmed=false;
   function nativeClosePrivateCategory(){
-    if(!nativePrivateCategoryToken||nativePrivateCategoryConfirmed)return;
+    if(nativePrivateCategoryConfirmed)return;
+    if(nativeFramedPage()){EagleFrame.cancel();return;}
+    if(!nativePrivateCategoryToken)return;
     browser.runtime.sendMessage({kind:"native-private-cancel",token:nativePrivateCategoryToken}).catch(()=>{});
   }
   async function nativeBootPrivatePage(){
     injectCSS();
     const status=document.querySelector("#native-private-status");
     try{
+      if(nativeFramedPage()){
+        if(EagleFrame.mode()==="settings"){nativePrivateSettingsPanel(null);return;}
+        const request=EagleFrame.category();if(!request)throw Error("No active private selection");
+        const placeholders=Array.from({length:request.count},()=>({type:"image",url:"",sourceStatus:request.mixedSources?{}:null}));
+        nativePrivateCategoryPanel(placeholders,null,async choice=>{await EagleFrame.complete(choice,EagleAdapter.frameChanges());},request.previewName,{annotation:request.annotation,authorProfile:request.author,authorFolderEnabled:request.authorFolderEnabled});return;
+      }
       if(location.hash==="#settings"){nativePrivateSettingsPanel(null);return;}
       const match=location.hash.match(/^#category-([a-f0-9-]{36})$/i);
       if(!match)throw Error("No active private save selection");
@@ -50,4 +116,12 @@
         if(!accepted&&status)status.textContent="Selection expired; nothing was newly submitted.";
       },request.previewName,{annotation:request.annotation,authorProfile:request.author,authorFolderEnabled:request.authorFolderEnabled});
     }catch(error){if(status)status.textContent=String(error?.message||error);}
+  }
+
+  async function nativeFinishSettings(commit){
+    if(nativeFramedPage()){
+      if(!commit){EagleFrame.cancel();return true;}
+      return EagleFrame.complete(null,EagleAdapter.frameChanges());
+    }
+    await browser.runtime.sendMessage({kind:"native-private-close"}).catch(()=>false);return true;
   }

@@ -5,7 +5,7 @@ function get(url,extra={}){return P.request({method:"GET",url,...extra})}
 function post(path,payload){return P.request({method:"POST",url:"http://localhost:41595"+path,data:JSON.stringify(payload)})}
 test("native permission scope and request allowlist",()=>{
   const manifest=JSON.parse(fs.readFileSync(path.join(ext,"manifest.json"),"utf8"));
-  assert.equal(manifest.version,"4.0.14");
+  assert.equal(manifest.version,"4.0.15");
   assert.equal(manifest.manifest_version,3);
   assert.equal(manifest.browser_specific_settings.gecko.strict_min_version,"142.0");
   assert.ok(manifest.permissions.includes("activeTab"));
@@ -314,11 +314,11 @@ test("native verification preserves precise guard refusal and only retries same-
   vm.createContext(ctx);vm.runInContext(body+"\nthis.verify=nativeVerificationIssue;this.remeasure=nativeRemeasure;",ctx);
   assert.equal(ctx.verify(selection,capture).error,"原帖被裁切");assert.equal(ctx.verify(selection,capture).retryable,undefined);
   ctx.nativeGeometry=()=>capture;assert.equal(ctx.verify(selection,capture),null);
-  assert.equal(ctx.verify({...selection,expires:0},capture).code,"identity");
-  assert.equal(ctx.verify({...selection,article:{isConnected:false}},capture).code,"identity");
-  assert.equal(ctx.verify({...selection,clickEpoch:2},capture).code,"identity");
+  assert.equal(ctx.verify({...selection,expires:0},capture).code,"expired");
+  assert.equal(ctx.verify({...selection,article:{isConnected:false}},capture).code,"recycled");
+  assert.equal(ctx.verify({...selection,clickEpoch:2},capture).code,"library-changed");
   assert.equal(ctx.verify(selection,{...capture,scale:2}).code,"request");
-  ctx.nativeStatus=()=>({url:"https://x.com/a/status/2"});assert.equal(ctx.verify(selection,capture).code,"identity");ctx.nativeStatus=()=>({url});
+  ctx.nativeStatus=()=>({url:"https://x.com/a/status/2"});assert.equal(ctx.verify(selection,capture).code,"identity-changed");ctx.nativeStatus=()=>({url});
   ctx.nativeGeometry=()=>({...capture,scale:2});assert.equal(ctx.verify(selection,capture).code,"viewport");
   ctx.nativeGeometry=()=>({...capture,viewport:{scrollY:4}});assert.equal(ctx.verify(selection,capture).code,"viewport");
   const next={...capture,rect:{...capture.rect,y:5}};ctx.nativeGeometry=()=>next;
@@ -353,12 +353,12 @@ test("signing manifest declares actual local-app data and forbids private window
  const m=JSON.parse(fs.readFileSync(path.join(ext,"manifest.json"),"utf8"));
  assert.equal(m.incognito,"not_allowed");assert.equal(m.browser_specific_settings.gecko.strict_min_version,"142.0");
  assert.deepEqual(m.browser_specific_settings.gecko.data_collection_permissions.required,["websiteContent","personalCommunications","browsingActivity","personallyIdentifyingInfo","websiteActivity"]);
- assert.equal(m.web_accessible_resources,undefined);assert.ok(!m.host_permissions.includes("<all_urls>"));
+ assert.deepEqual(m.web_accessible_resources,[{resources:["frame.html"],matches:["https://x.com/*","https://twitter.com/*"]}]);assert.match(m.description,/Hides promoted posts by default/);assert.ok(!m.host_permissions.includes("<all_urls>"));
 });
 test("private one-shot category is bound to exact extension tab, closes or expires without a second choice",async()=>{
  const vm=require("node:vm"),source=fs.readFileSync(path.join(ext,"native-private-broker.js"),"utf8"),urls=[],closed=[];
  const ctx={crypto:require("node:crypto").webcrypto,setTimeout:()=>1,clearTimeout:()=>{},
-  browser:{runtime:{id:"own",getURL:p=>"moz-extension://unit/"+p},tabs:{onRemoved:{addListener(){}},create:async o=>(urls.push(o.url),{id:10}),remove:async id=>closed.push(id)}}};
+  browser:{runtime:{id:"own",getURL:p=>"moz-extension://unit/"+p},tabs:{onRemoved:{addListener(){}},onUpdated:{addListener(){}},update:async()=>{},create:async o=>(urls.push(o.url),{id:10}),remove:async id=>closed.push(id)}}};
  vm.createContext(ctx);vm.runInContext(source+"\nthis.launch=nativeLaunchPrivate;this.message=nativePrivateMessage;this.requests=nativePrivateRequests;",ctx);
  const p={count:2,previewName:"name",annotation:"note",author:null,mixedSources:true,authorFolderEnabled:true};
  const pending=ctx.launch(p,{tab:{id:3}});await new Promise(r=>setImmediate(r));
@@ -368,10 +368,26 @@ test("private one-shot category is bound to exact extension tab, closes or expir
  assert.equal((await ctx.message({kind:"native-private-get",token},valid)).annotation,"note");
  const choice={folderId:"folder",autoAuthorFolder:false,tags:["tag"],annotation:"edited",name:"named"};
  assert.equal(await ctx.message({kind:"native-private-confirm",token,choice},valid),true);
- assert.deepEqual(await pending,choice);assert.deepEqual(closed,[10]);
+ assert.deepEqual(await pending,choice);await new Promise(r=>setImmediate(r));assert.deepEqual(closed,[10]);
  assert.equal(await ctx.message({kind:"native-private-confirm",token,choice},valid),false);
  assert.equal(ctx.requests.size,0);
 });
+test("embedded private capability is one-shot, frame/document-bound, scoped and revoked",async()=>{
+ const vm=require("node:vm"),source=fs.readFileSync(path.join(ext,"native-private-broker.js"),"utf8"),stored={},events=[];
+ const event=()=>{const handlers=[];return {addListener(fn){handlers.push(fn)},fire(arg){return Promise.all(handlers.map(fn=>fn(arg)))}}};
+ const own="moz-extension://unit/frame.html",sourceSender={id:"own",frameId:0,documentId:"top",url:"https://x.com/a",tab:{id:3}},frameSender={id:"own",frameId:7,documentId:"child",url:own,tab:{id:3}};
+ const port=(sender)=>({sender,onMessage:event(),onDisconnect:event(),out:[],closed:false,postMessage(m){this.out.push(m);if(m.kind==="check")queueMicrotask(()=>this.onMessage.fire({kind:"checked",request:m.request,ok:true,frameId:7,documentId:"child"}));},disconnect(){if(this.closed)return;this.closed=true;this.onDisconnect.fire();}});
+ const ctx={crypto:require("node:crypto").webcrypto,URL,EaglePolicy:P,EagleMigration:M,contentSender:s=>s.id==="own"&&s.frameId===0&&P.directCapturePage(s.url),activeUnchanged:async()=>true,setTimeout:()=>1,clearTimeout(){},browser:{runtime:{id:"own",getURL:p=>"moz-extension://unit/"+p},tabs:{onRemoved:event(),onUpdated:event()},storage:{local:{get:async keys=>Object.fromEntries(keys.filter(k=>Object.hasOwn(stored,k)).map(k=>[k,stored[k]])),set:async o=>Object.assign(stored,o)}}}};
+ vm.createContext(ctx);vm.runInContext(source+"\nthis.source=nativeFrameSourceAttach;this.frame=nativeFrameAttach;this.allowed=nativeAuthorizedFrame;this.changes=nativeFrameChanges;",ctx);
+ const sourcePort=port(sourceSender);ctx.source(sourcePort);await sourcePort.onMessage.fire({kind:"open",mode:"settings",category:null});const nonce=sourcePort.out.find(m=>m.kind==="mount").nonce;
+ const hostile=port({...frameSender,frameId:8,documentId:"arbitrary"});ctx.frame(hostile);await hostile.onMessage.fire({kind:"claim",nonce:"forged",origin:"https://x.com"});assert.equal(hostile.closed,true);assert.equal(ctx.allowed(hostile.sender),false);
+ stored.assetReceipts=["PRIVATE-RECEIPT"];const f=port(frameSender);ctx.frame(f);await f.onMessage.fire({kind:"claim",nonce,origin:"https://x.com"});assert.equal(ctx.allowed(frameSender),true);assert.equal(ctx.allowed({...frameSender,documentId:"reloaded"}),false);assert.equal(f.out.find(m=>m.kind==="grant").values.assetReceipts,undefined);
+ const replay=port({...frameSender,frameId:9});ctx.frame(replay);await replay.onMessage.fire({kind:"claim",nonce,origin:"https://x.com"});assert.equal(replay.closed,true);
+ assert.equal(ctx.changes("settings",{assetReceipts:[]}),null);assert.equal(ctx.changes("category",{authorFolderEnabled:false}),null);
+ await f.onMessage.fire({kind:"complete",choice:null,changes:{authorFolderEnabled:true,authorRootId:"root"}});assert.equal(stored.authorRootId,"root");assert.equal(ctx.allowed(frameSender),false);
+ await f.onMessage.fire({kind:"complete",choice:null,changes:{authorRootId:"other"}});assert.equal(stored.authorRootId,"root");
+});
+
 test("detached latest notice pulses only real terminal status and never clobbers a newer operation",()=>{
  const vm=require("node:vm"),s=fs.readFileSync(path.join(ext,"native-preview.js"),"utf8");
  const fn=s.slice(s.indexOf("  let nativePreviewArticle"),s.indexOf("  const nativeMediaAttempts"));
@@ -423,5 +439,16 @@ test("every actual permission failure repeats two paths but ordinary failure and
  assert.equal(hints.length,2);assert.equal(toasts.length,2);
  for(const t of toasts){assert.equal(t.opts.permission,true);assert.match(t.text,/右键/);assert.match(t.text,/扩展选项/);assert.doesNotMatch(t.text,/Alt\+Shift\+S/);}
  for(const reason of ["archive","baseline","geometry","capture","submit"])await ctx.listener({kind:"native-error",token:null,reason},sender);
- assert.equal(hints.length,2);assert.ok(toasts.slice(2).every(t=>!t.opts.permission));
+ assert.equal(hints.length,7);assert.ok(toasts.slice(2).every(t=>!t.opts.permission&&/^\d{2} · /.test(t.text)&&!/右键|扩展选项/.test(t.text)));
+  const expected={"geometry-drift":"01","recycled":"03","identity-changed":"04","page-changed":"05","expired":"06","viewport":"07","occluded":"08","library-changed":"14"};for(const [reason,code] of Object.entries(expected)){await ctx.listener({kind:"native-error",token:null,reason},sender);assert.ok(toasts.at(-1).text.startsWith(code+" · "));}
+});
+
+test("capture overlay region uses real inward Edge pixels, conservative Gecko device-pixel bounds and provably empty inset only",()=>{
+ const vm=require("node:vm"),source=fs.readFileSync(path.join(ext,"native-snapshot.js"),"utf8"),a=source.indexOf("  function nativeCapturedBounds("),b=source.indexOf("  function nativeExternalOverlay(",a);const ctx={scrollX:0,scrollY:0};vm.createContext(ctx);vm.runInContext(source.slice(a,b)+"\nthis.bounds=nativeCapturedBounds;this.zero=nativeZeroClip;",ctx);
+ assert.deepEqual({...ctx.bounds({rect:{x:21,y:101,width:100,height:100},scale:1})},{left:21,top:101,right:121,bottom:201});
+ assert.equal(ctx.bounds({rect:{x:21,y:101,width:100,height:100},scale:1.25,viewport:{scrollX:0,scrollY:0}}).top,101.6);
+ assert.equal(ctx.bounds({rect:{x:21,y:101,width:100,height:100},scale:1.25}).top,100.8);
+ assert.equal(ctx.zero({clipPath:"inset(0px 100% 0px 0px)",filter:"none"}),true);
+ for(const clipPath of ["inset(0px 99% 0px 0px)","inset(0px 100% 0px 0px round 2px)","polygon(0 0, 0 0, 0 0)","inset(0px 100px 0px 0px)"]){assert.equal(ctx.zero({clipPath}),false);}
+ assert.equal(ctx.zero({clipPath:"inset(0px 100% 0px 0px)",filter:"blur(4px)"}),false);
 });

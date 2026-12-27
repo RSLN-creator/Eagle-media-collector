@@ -47,7 +47,9 @@ browser.runtime.onInstalled.addListener(()=>initMenus().catch(()=>{}));
 // The sender must be our isolated, top-level content script on an explicitly
 // granted host. A page postMessage cannot reach this port.
 browser.runtime.onConnect.addListener(port=>{
-  const sender=port.sender,privateUI=nativePrivateSender(sender);
+  if(port.name==="eagle-private-source-v1")return nativeFrameSourceAttach(port);
+  if(port.name==="eagle-private-frame-v1")return nativeFrameAttach(port);
+  const sender=port.sender,privateUI=nativePrivateSender(sender)||nativeAuthorizedFrame(sender);
   if(!contentSender(sender)&&!privateUI){port.disconnect();return;}
   if(port.name==="eagle-archive-lock-v1"&&!privateUI){archiveLocks.attach(port);return;}
   if(port.name!=="eagle-api-v1"){port.disconnect();return;}
@@ -75,6 +77,7 @@ browser.runtime.onConnect.addListener(port=>{
   };
   port.onMessage.addListener(async message=>{
     if(closed)return;
+    if(nativeFrameSender(sender)&&!nativeAuthorizedFrame(sender)){port.disconnect();return;}
     if(privateUI&&(message?.method!=="GET"||!["/api/folder/list","/api/tag/list"].some(path=>message.url===EaglePolicy.API_ORIGIN+path))){
       send({kind:"error",code:"private-read-only"});return;
     }
@@ -163,7 +166,7 @@ async function badge(tabId,text,title){
 async function notify(tab,text,token=null,reasonOverride=null,stage="generic"){
   // Only a coarse, fixed code may cross into the X page. The full reason,
   // including any private folder/path from a failed import, stays in chrome.
-  const reason=reasonOverride||(/Eagle 库已切换|Eagle library changed/i.test(text)?"library-changed":
+  const reason=(reasonOverride&&reasonOverride!=="guard"?reasonOverride:null)||(/Eagle 库已切换|Eagle library changed/i.test(text)?"library-changed":
     /无法(?:读取|核对) Eagle.*基线|Cannot verify Eagle.*baseline/i.test(text)?"baseline":
     /自动归档失败|上次目录不在|根目录|folder.*(?:failed|missing)|Previous folder not in/i.test(text)?"archive":
     /连接失败|网络错误|network error|connection refused|HTTP\s+5\d\d/i.test(text)?"connection":
@@ -173,6 +176,10 @@ async function notify(tab,text,token=null,reasonOverride=null,stage="generic"){
     /顶部|top.*width/i.test(text)?"top":
     /裁切|clipped/i.test(text)?"clipped":
     /原帖过大|截图限制/i.test(text)?"too-large":
+     /标签页.*变化|页面地址.*变化|页面已切换/i.test(text)?"page-changed":
+     /原帖.*回收/i.test(text)?"recycled":
+     /原帖身份.*变化/i.test(text)?"identity-changed":
+     /校验已超时/i.test(text)?"expired":
     /内容过多|too complex/i.test(text)?"complex":
     /位置已变化|切换|已变化|changed/i.test(text)?"changed":
     /找不到原帖|Post not found/i.test(text)?"not-found":
@@ -254,11 +261,11 @@ async function captureSnapshot(tab,selection){
         // fresh same-card measurement; never send it to Eagle or the page.
         data=null;
         const fresh=await send("native-remeasure",{token,capture:measured.capture});
-        if(fresh?.token!==token||!fresh.capture)throw Error(fresh?.error||"原帖重测失败，未提交截图");
+        if(fresh?.token!==token||!fresh.capture)throw Object.assign(Error(fresh?.error||"原帖重测失败，未提交截图"),{nativeReason:fresh?.code||null});
         if(!await current()||interrupted||Math.abs(await browser.tabs.getZoom(tab.id)-zoom)>.00001||interrupted)throw Error("截图重测期间标签页或缩放已变化，未提交");
         measured=fresh;continue;
       }
-      throw Error(verified?.error||"原帖位置已变化，请重新截图");
+      throw Object.assign(Error(verified?.error||"原帖位置已变化，请重新截图"),{nativeReason:verified?.code||null});
     }
     if(edge){
       await edgeReceiptReady;
@@ -282,7 +289,7 @@ async function captureSnapshot(tab,selection){
     let result;
     if(edge&&data.length>8*1024*1024){
       const initial=await send("native-submit-start",{token,capture:measured.capture,length:data.length});
-      if(!initial?.ok||initial.offset!==0)throw Error(initial?.error||"Screenshot transfer refused");
+      if(!initial?.ok||initial.offset!==0)throw Object.assign(Error(initial?.error||"Screenshot transfer refused"),{nativeReason:initial?.code||null});
       for(let offset=0;offset<data.length;){
         if(!await current()||interrupted)throw Error("Screenshot transfer interrupted");
         const part=data.slice(offset,offset+EaglePolicy.BLOB_CHUNK_BYTES);
@@ -295,7 +302,7 @@ async function captureSnapshot(tab,selection){
     }else result=await send("native-submit",{token,capture:measured.capture,data});
     if(!result?.ok){
       if(["baseline","archive","submit"].includes(result?.stage))stage=result.stage;
-      throw Error(result?.error||"Eagle 未接受截图");
+      throw Object.assign(Error(result?.error||"Eagle 未接受截图"),{nativeReason:result?.code||null});
     }
     if(result.state!=="submitted")throw Error("快照状态未知，未确认入库");
     if(pendingReceipts.has(token)&&record.state==="awaiting"){
@@ -320,7 +327,7 @@ function contentSender(sender){
 browser.runtime.onMessage.addListener((message,sender)=>{
   if(nativePrivateSender(sender))return nativePrivateMessage(message,sender);
   if(!contentSender(sender))return undefined;
-  if(message.kind==="native-private-settings")return browser.tabs.create({url:nativePrivateURL()+"#settings",active:true}).then(()=>true).catch(()=>false);
+  if(message.kind==="native-private-settings")return nativeLaunchPrivateSettings(sender);
   if(message.kind==="native-private-category")return nativeLaunchPrivate(message.payload,sender);
   if(message.kind==="native-media-error"&&typeof message.text==="string"&&message.text.length<=500){
     return badge(sender.tab.id,"!",message.text).then(()=>true);

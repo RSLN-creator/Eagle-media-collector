@@ -57,7 +57,7 @@ held=[];rows=[];sent=[];hits=[];creates=[];timings=[];v2_read_metrics=[];
 if os.environ.get("EAGLE_TEST_V2_BENCH"):
  rows.extend({"id":"v2-old-"+str(i),"name":"Synthetic history "+str(i),"url":"https://x.com/fixture/status/"+str(8000+i)+"/photo/1","ext":"jpg","annotation":"x"*4096,"isDeleted":False} for i in range(95))
 snapshot_submit_gate=threading.Event();baseline_refuse=threading.Event();oversize_api_gate=threading.Event();folders=[{"id":"root","name":"Root","children":[]}];tree_lock=threading.Lock()
-if os.environ.get("EAGLE_TEST_PRIVATE_ONLY"):folders[0]["name"]="LOCAL_FOLDER_ONLY_GECKO"
+if os.environ.get("EAGLE_TEST_PRIVATE_ONLY") or os.environ.get("EAGLE_TEST_EMBEDDED_ONLY"):folders[0]["name"]="LOCAL_FOLDER_ONLY_GECKO"
 def find_folder(id,tree=folders):
  for f in tree:
   if f["id"]==id:return f
@@ -385,12 +385,13 @@ if variant=="legacy":
 manifest=json.loads((addon/"manifest.json").read_text(encoding="utf8"))
 required_personal="<all_urls>" in manifest.get("host_permissions",[])
 manifest["host_permissions"]=["http://127.0.0.1/*","https://pbs.twimg.com/*"]+(["<all_urls>"] if required_personal else [])
-if os.environ.get("EAGLE_TEST_PROFILE_ONLY"):manifest["host_permissions"].append("<all_urls>");manifest.pop("optional_host_permissions",None)
+if os.environ.get("EAGLE_TEST_PROFILE_ONLY") or os.environ.get("EAGLE_TEST_OCCLUSION_PRECISION_ONLY"):manifest["host_permissions"].append("<all_urls>");manifest.pop("optional_host_permissions",None)
 # Only the disposable test manifest: redirect four synthetic img requests to
 # local PNGs, retaining the actual DOM's requested CDN URL. Production does
 # not have webRequest or blocking permissions; proxy denies all other hosts.
 manifest["permissions"]+=["webRequest","webRequestBlocking"]
 for content in manifest["content_scripts"]:content["matches"]=["http://127.0.0.1/*"]
+for resource in manifest.get("web_accessible_resources",[]):resource["matches"]=["http://127.0.0.1/*"]
 (addon/"manifest.json").write_text(json.dumps(manifest),encoding="utf8")
 policy=(addon/"policy.js").read_text(encoding="utf8").replace('const FIXTURE_ORIGIN = "";',f'const FIXTURE_ORIGIN = "{origin}";').replace('const API_ORIGIN = "http://localhost:41595";',f'const API_ORIGIN = "{origin}";')
 (addon/"policy.js").write_text(policy,encoding="utf8")
@@ -400,7 +401,7 @@ if os.environ.get("EAGLE_TEST_PROFILE_ONLY"):collector=instrument_collector(coll
 assert "http://localhost:41595" not in collector
 # Only the fixture install receives these real extension storage settings.
 bg=addon/"background.js"
-if not (os.environ.get("EAGLE_TEST_PRIVATE_ONLY") or os.environ.get("EAGLE_TEST_DEFAULTS_ONLY") or os.environ.get("EAGLE_TEST_TIMING_ONLY") or os.environ.get("EAGLE_TEST_GIF_ONLY") or os.environ.get("EAGLE_TEST_RECEIPT_WAKE_ONLY") or os.environ.get("EAGLE_TEST_LARGE_BLOB_ONLY") or os.environ.get("EAGLE_TEST_STRESS_ONLY") or os.environ.get("EAGLE_TEST_DECODE_STRESS_ONLY")):bg.write_text(bg.read_text(encoding="utf8")+'\n browser.runtime.onInstalled.addListener(()=>browser.storage.local.set({authorFolderEnabled:true,authorGroupEnabled:true,authorQuarterEnabled:true,authorRootId:"root",askCategory:false,rememberFolder:true,notificationMode:"both",showSavePostIcon:false}));\n',encoding="utf8")
+if not (os.environ.get("EAGLE_TEST_EMBEDDED_ONLY") or os.environ.get("EAGLE_TEST_PRIVATE_ONLY") or os.environ.get("EAGLE_TEST_DEFAULTS_ONLY") or os.environ.get("EAGLE_TEST_TIMING_ONLY") or os.environ.get("EAGLE_TEST_GIF_ONLY") or os.environ.get("EAGLE_TEST_RECEIPT_WAKE_ONLY") or os.environ.get("EAGLE_TEST_LARGE_BLOB_ONLY") or os.environ.get("EAGLE_TEST_STRESS_ONLY") or os.environ.get("EAGLE_TEST_DECODE_STRESS_ONLY")):bg.write_text(bg.read_text(encoding="utf8")+'\n browser.runtime.onInstalled.addListener(()=>browser.storage.local.set({authorFolderEnabled:true,authorGroupEnabled:true,authorQuarterEnabled:true,authorRootId:"root",askCategory:false,rememberFolder:true,notificationMode:"both",showSavePostIcon:false}));\n',encoding="utf8")
 bg.write_text(bg.read_text(encoding="utf8")+'\n browser.webRequest.onBeforeRequest.addListener(d=>{const m=d.url.match(/FixturePreview00([1-7])\\.jpg$/);if(m)return {redirectUrl:"'+origin+'/fixture-png?i="+m[1]};return {};},{urls:["https://pbs.twimg.com/media/FixturePreview00*.jpg"],types:["image"]},["blocking"]);\n',encoding="utf8")
 if os.environ.get("EAGLE_TEST_STRESS_ONLY"):
  # Test-only instrumentation, neither production code nor page bridge. Count
@@ -461,6 +462,49 @@ try:
  def status_contains(text):
   return m.js("return document.querySelector('.eagle-native-toast')?.textContent||''").find(text)>=0
  direct="#card .eagle-bar-btn:not(.eagle-gear):not(.eagle-native-snapshot)"
+ if os.environ.get("EAGLE_TEST_OCCLUSION_PRECISION_ONLY"):
+  from PIL import Image
+  def run(kind,expected):
+   m.call('WebDriver:Navigate',{'url':origin+'/?post=101'});poll(lambda:m.js("return !!document.querySelector('#card .eagle-native-snapshot')"),8)
+   g=m.js("""let kind=arguments[0],a=document.querySelector('#card');a.style.marginTop='100.390625px';const r=a.getBoundingClientRect(),e=document.createElement('div');e.id='tiny-obstruction';e.style.cssText='position:fixed;z-index:9999;pointer-events:none;background:rgb(255,0,255);left:'+(r.left+50)+'px;top:50px;width:200px;height:'+(kind==='outside'?50.640625:105)+'px';if(kind==='empty')e.style.clipPath='inset(0 100% 0 0)';document.body.append(e);return {card:a.getBoundingClientRect().toJSON(),overlay:e.getBoundingClientRect().toJSON(),dpr:devicePixelRatio};""",[kind]);old=len(sent);pointer('#card .eagle-native-snapshot')
+   if expected:
+    poll(lambda:m.js("return document.querySelector('.eagle-native-toast')?.dataset.nativeState==='receipt'"),15);assert len(sent)==old+1;im=Image.open(io.BytesIO(base64.b64decode(sent[-1]['url'].split(',',1)[1]))).convert('RGB');assert (255,0,255) not in {c for _,c in im.getcolors(im.width*im.height)}
+   else:
+    poll(lambda:m.js("return document.querySelector('.eagle-native-toast')?.dataset.nativeState==='error'"),10);assert len(sent)==old;assert '08' in m.js("return document.querySelector('.eagle-native-diagnostic').textContent")
+   print('ZEN precision overlay',kind,expected,g,flush=True)
+  run('outside',True);run('empty',True);run('overlap',False);raise SystemExit(0)
+ if os.environ.get("EAGLE_TEST_EMBEDDED_ONLY"):
+  m.call("WebDriver:Navigate",{"url":origin+"/?post=601"});poll(lambda:m.js("return !!document.querySelector('#card .eagle-gear')"),8)
+  p0=m.js("return location.href");handles=m.call("WebDriver:GetWindowHandles");pointer('#card .eagle-gear')
+  print("EMBED top",poll(lambda:m.js("return document.querySelector('.eagle-private-host')&&{url:location.href,frames:frames.length,rect:document.querySelector('.eagle-private-host').getBoundingClientRect().toJSON()}"),5),flush=True)
+  m.call("WebDriver:SwitchToFrame",{"id":0});print("EMBED frame",m.js("return {href:location.href,ready:typeof EagleFrame,active:typeof EagleFrame!=='undefined'&&EagleFrame.active()}"),flush=True)
+  poll(lambda:m.js("return !!document.querySelector('.eagle-settings')"),10)
+  assert m.js("return document.querySelector('[data-eagle-setting=hidePromoted]').checked")
+  print("PASS real Zen embedded panel",m.js("return {href:location.href,dom:!!document.querySelector('.eagle-settings'),local:document.body.textContent.includes('LOCAL_FOLDER_ONLY_GECKO')}"),flush=True)
+  pointer('[data-section="organize"] summary');pointer('[data-eagle-setting="authorFolderEnabled"]');poll(lambda:m.js("return !document.querySelector('.eagle-root-requirement').hidden"),8)
+  pointer('.eagle-panel-foot .eagle-btn.primary');assert m.js("return !!document.querySelector('.eagle-settings')")
+  poll(lambda:m.js("return [...document.querySelector('[data-eagle-setting=authorRootId]').options].some(o=>o.textContent.includes('LOCAL_FOLDER_ONLY_GECKO'))"),8)
+  # Actual native keyboard selection, not synthetic change, to test normal UI.
+  el=m.call("WebDriver:FindElement",{"using":"css selector","value":"[data-eagle-setting=authorRootId]"});m.call("WebDriver:ElementSendKeys",{"id":list(el["value"].values())[0],"text":"\ue015\ue007"});
+  poll(lambda:m.js("return document.querySelector('[data-eagle-setting=authorRootId]').value==='root'"),4)
+  pointer('[data-eagle-setting=askCategory]');pointer('.eagle-panel-foot .eagle-btn.primary');m.call("WebDriver:SwitchToFrame",{"id":None});poll(lambda:m.js("return !document.querySelector('.eagle-private-host')"),6)
+  assert m.js("return location.href")==p0 and m.call("WebDriver:GetWindowHandles")==handles
+  print("PASS Zen Done returns same original tab, no private DOM",flush=True)
+  frameurl=None;m.context('chrome');frameurl=m.js("return WebExtensionPolicy.getByID(arguments[0]).getURL('frame.html')",[manifest['browser_specific_settings']['gecko']['id']]);m.context('content')
+  old=len(sent);old_hits=len(hits);m.js("""let url=arguments[0],f=document.createElement('iframe');f.id='hostile';f.src=url;document.body.append(f);f.onload=()=>{try{f.contentWindow.postMessage({kind:'eagle-private-frame-bootstrap',nonce:'00000000-0000-0000-0000-000000000000'},url.slice(0,url.lastIndexOf('/')))}catch{}};document.querySelector('#card .eagle-gear').click();""",[frameurl]);time.sleep(.6)
+  assert m.js("return !document.querySelector('.eagle-private-host')&&document.querySelector('#hostile').contentDocument===null")
+  m.call("WebDriver:SwitchToFrame",{"id":0});assert not m.js("return !!document.querySelector('.eagle-settings,.eagle-cat-mask')");m.call("WebDriver:SwitchToFrame",{"id":None});m.js("document.querySelector('#hostile').remove()")
+  assert not any(path in ('/api/folder/list','/api/tag/list') for _,path in hits[old_hits:]) and len(sent)==old
+  pointer('#card .eagle-gear');poll(lambda:m.js("return !!document.querySelector('.eagle-private-host')"),5);time.sleep(.3);m.call("WebDriver:SwitchToFrame",{"id":0});poll(lambda:m.js("return !!document.querySelector('.eagle-settings')"),8)
+  pointer('[data-section="organize"] summary');pointer('[data-eagle-setting=authorFolderEnabled]');m.call("WebDriver:SwitchToFrame",{"id":None});m.js("document.querySelector('.eagle-private-host').remove()");time.sleep(.5)
+  print("PASS Zen hostile shell denied reads, synthetic gear ignored, frame removal revoked draft",flush=True)
+  pointer(direct);poll(lambda:m.js("return !!document.querySelector('.eagle-private-host')"),6);time.sleep(.3);m.call("WebDriver:SwitchToFrame",{"id":0});poll(lambda:m.js("return !!document.querySelector('#eagle-cat-mask')"),8)
+  pointer('.eagle-select-btn');poll(lambda:m.js("let f=[...document.querySelectorAll('.eagle-select-option')].find(x=>x.textContent==='LOCAL_FOLDER_ONLY_GECKO');if(!f)return false;f.dataset.fixtureChoice='1';return true"),8);pointer('[data-fixture-choice]')
+  pointer('.eagle-tag-input-field');keys=list('LOCAL_MANUAL_TAG_GECKO')+['\ue007'];m.call('WebDriver:PerformActions',{'actions':[{'type':'key','id':'private-kbd','actions':[{'type':a,'value':c} for c in keys for a in ('keyDown','keyUp')]}]});pointer('.eagle-panel-foot .eagle-btn.primary');m.call('WebDriver:SwitchToFrame',{'id':None})
+  poll(lambda:len(sent)==old+1,12);poll(lambda:m.js("return document.querySelector('.eagle-save-preview.show:not(.eagle-native-toast)')?.dataset.previewState==='confirmed'"),15)
+  assert sent[-1]['folderId']=='root' and 'LOCAL_MANUAL_TAG_GECKO' in sent[-1]['tags'] and m.js("return !document.documentElement.outerHTML.includes('LOCAL_MANUAL_TAG_GECKO')&&!document.documentElement.outerHTML.includes('LOCAL_FOLDER_ONLY_GECKO')")
+  assert m.js("return location.href")==p0 and m.call('WebDriver:GetWindowHandles')==handles
+  print("PASS Zen same-tab category exact mock receipt and private folder/tag excluded from host",flush=True);raise SystemExit(0)
  if os.environ.get("EAGLE_TEST_PROFILE_ONLY"):
   m.call("WebDriver:Navigate",{"url":origin+"/fixture"});poll(lambda:m.js("return document.querySelectorAll('.eagle-native-snapshot').length>=12"),15)
   def place(id):

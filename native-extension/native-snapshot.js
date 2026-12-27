@@ -293,11 +293,11 @@
     // clears overlays, so a rejected duplicate cannot erase a first receipt.
     if(nativeInlineIntent)return;
     const record=nativeRecord(article);
-    if(!record){if(!nativeNoticeToken&&!nativeSelection)nativeToast(actionText("未找到这条原帖，请在帖子正文内右键截图","Post not found; right-click its content"),{failed:true});return;}
+    if(!record){if(!nativeNoticeToken&&!nativeSelection)nativeToast(actionText("24 · 未找到原帖，请在正文内右键。","24 · Post not found. Right-click its content."),{failed:true});return;}
     const intent=crypto.randomUUID();
     nativeInlineIntent={...record,intent};
     browser.runtime.sendMessage({kind:"native-inline-request",intent}).catch(()=>{
-      if(!nativeNoticeToken&&!nativeSelection)nativeToast(actionText("浏览器截图入口暂不可用，请重试或查看扩展工具栏","Browser capture unavailable; retry or check the extension toolbar"),{failed:true});
+      if(!nativeNoticeToken&&!nativeSelection)nativeToast(actionText("28 · 截图入口暂不可用，请重试。","28 · Capture entry unavailable. Retry."),{failed:true});
     }).finally(()=>{if(nativeInlineIntent?.intent===intent)nativeInlineIntent=null;});
   }
   function nativeTranslationOnly(css){
@@ -305,6 +305,21 @@
     if(css.rotate&&css.rotate!=="none"&&css.rotate!=="0deg")return false;
     if(!css.transform||css.transform==="none")return true;
     try{const m=new DOMMatrixReadOnly(css.transform);return m.is2D&&Math.abs(m.a-1)<.0001&&Math.abs(m.d-1)<.0001&&Math.abs(m.b)<.0001&&Math.abs(m.c)<.0001;}catch{return false;}
+  }
+  function nativeCapturedBounds(capture){
+    const r=capture.rect,k=capture.scale;
+    if(capture.viewport){const v=capture.viewport;return {left:Math.ceil((r.x-v.scrollX)*k)/k,top:Math.ceil((r.y-v.scrollY)*k)/k,right:Math.floor((r.x+r.width-v.scrollX)*k)/k,bottom:Math.floor((r.y+r.height-v.scrollY)*k)/k};}
+    // Gecko raster dimensions round to device pixels. Include the entire
+    // potentially touched pixel at non-integer scale, not merely CSS bounds.
+    return {left:Math.floor(r.x*k)/k-scrollX,top:Math.floor(r.y*k)/k-scrollY,right:Math.ceil((r.x+r.width)*k)/k-scrollX,bottom:Math.ceil((r.y+r.height)*k)/k-scrollY};
+  }
+  function nativeZeroClip(css){
+    const m=String(css.clipPath||"").match(/^inset\(([^()]*)\)$/);if(!m||css.filter&&css.filter!=="none"||css.backdropFilter&&css.backdropFilter!=="none"||css.maskImage&&css.maskImage!=="none")return false;
+    // Only a mathematically empty percentage inset (or zero length). Never
+    // infer from an arbitrary path, calc, rounded shape or unknown units.
+    const values=m[1].trim().split(/\s+/).map(x=>/^0(?:px|%)?$/.test(x)?0:/^\d+(?:\.\d+)?%$/.test(x)?parseFloat(x):NaN);
+    if(values.length<1||values.length>4||!values.every(Number.isFinite))return false;
+    const [t,r=t,b=t,l=r]=values;return t+b>=100||l+r>=100;
   }
   function nativeExternalOverlay(article,card){
     const nodes=document.querySelectorAll("body *");
@@ -372,7 +387,7 @@
       let hidden=false,stable=true;
       for(let p=node;p&&p!==document.body;p=p.parentElement){
         const c=getComputedStyle(p);
-        if(c.display==="none"||c.visibility==="hidden"||c.contentVisibility==="hidden"||Number(c.opacity)<=0){hidden=true;break;}
+        if(c.display==="none"||c.visibility==="hidden"||c.contentVisibility==="hidden"||Number(c.opacity)<=0||nativeZeroClip(c)){hidden=true;break;}
         if(c.position==="fixed"||c.position==="sticky")stable=false;
       }
       if(hidden||clippedOutside(node))continue;
@@ -428,11 +443,11 @@
       if(/hidden|clip|scroll|auto/.test(css.overflowX)&&(card.left<r.left-.1||card.right>r.right+.1)||
         /hidden|clip|scroll|auto/.test(css.overflowY)&&(card.top<r.top-.1||card.bottom>r.bottom+.1))throw Error(actionText("帖子被内嵌滚动区域裁切","Post is clipped by an inner scrolling region"));
     }
-    const {rect}=capture,visibleEnd=Math.min(card.bottom,doc.clientHeight);
+    const {rect}=capture,bounds=nativeCapturedBounds(capture),visibleStart=Math.max(bounds.top,card.top,0),visibleEnd=Math.min(bounds.bottom,card.bottom,doc.clientHeight);
     // Check only actual visible hit test points, but check outside paints
     // over the entire bounded native document rectangle below as well.
     for(const fx of [0.01,.25,.5,.75,.99])for(const fy of [0.01,.25,.5,.75,.99]){
-      const hits=document.elementsFromPoint(rect.x-scrollX+rect.width*fx,card.top+(visibleEnd-card.top)*fy);
+      const hits=document.elementsFromPoint(rect.x-scrollX+rect.width*fx,visibleStart+(visibleEnd-visibleStart)*fy);
       // Transparent wrappers may intercept hit tests without painting. The
       // chosen card must be present; outside painted nodes are checked below.
       if(!hits.some(hit=>article.contains(hit)))throw Error(actionText("原帖被其他页面元素遮挡，请移开后重试","Another element overlaps this post"));
@@ -441,21 +456,21 @@
     // has no normal DOM rectangle. A merely semantic tooltip/dialog wrapper
     // has no such guarantee: inspect its actual painted descendants below.
     if(document.querySelector("dialog:modal"))throw Error(actionText("请关闭页面模态窗口后再截图","Close the page modal dialog before capture"));
-    nativeExternalOverlay(article,card);
+    nativeExternalOverlay(article,bounds);
     return capture;
   }
   function nativeIdentityIssue(selection){
-    if(!selection)return actionText("截图选取已变化：没有有效原帖，请重试","Post selection changed: no active selection");
-    if(Date.now()>selection.expires)return actionText("截图校验已超时，请重新截图","Post verification expired; capture again");
-    if(!selection.article.isConnected)return actionText("原帖节点已被页面列表回收，请重新截图","Post node changed: timeline recycled it");
-    if(location.href!==selection.page)return actionText("截图页面地址已变化，请重试","Post page changed; capture again");
-    if(nativeStatus(selection.article)?.url!==selection.status.url)return actionText("原帖身份已变化，请重试","Post identity changed; capture again");
-    if(library.epoch!==selection.clickEpoch)return actionText("Eagle 库已切换，未提交","Eagle library changed; not submitted");
-    return "";
+    if(!selection)return {code:"stale-selection",error:actionText("截图选取已变化：没有有效原帖，请重试","Post selection changed: no active selection")};
+    if(Date.now()>selection.expires)return {code:"expired",error:actionText("截图校验已超时，请重新截图","Post verification expired; capture again")};
+    if(!selection.article.isConnected)return {code:"recycled",error:actionText("原帖节点已被页面列表回收，请重新截图","Post node changed: timeline recycled it")};
+    if(location.href!==selection.page)return {code:"page-changed",error:actionText("截图页面地址已变化，请重试","Post page changed; capture again")};
+    if(nativeStatus(selection.article)?.url!==selection.status.url)return {code:"identity-changed",error:actionText("原帖身份已变化，请重试","Post identity changed; capture again")};
+    if(library.epoch!==selection.clickEpoch)return {code:"library-changed",error:actionText("Eagle 库已切换，未提交","Eagle library changed; not submitted")};
+    return null;
   }
   function nativeVerificationIssue(selection,capture){
     const identity=nativeIdentityIssue(selection);
-    if(identity)return {error:identity,code:"identity"};
+    if(identity)return identity;
     if(JSON.stringify(selection.capture)!==JSON.stringify(capture))return {error:actionText("截图请求矩形已变化，未提交","Capture request geometry changed; not submitted"),code:"request"};
     try{
       const now=nativeGeometry(selection.article);
@@ -481,7 +496,7 @@
     selection.retryReady=false;selection.remeasured=true;
     const assertSame=()=>{
       if(nativeSelection!==selection)throw Error(actionText("原帖截图选取已变化，未提交","Post selection changed; not submitted"));
-      const issue=nativeIdentityIssue(selection);if(issue)throw Error(issue);
+      const issue=nativeIdentityIssue(selection);if(issue){const e=Error(issue.error);e.nativeReason=issue.code;throw e;}
     };
     assertSame();
     // Give a single small layout update time to settle. This never awaits
@@ -561,7 +576,7 @@
   }
   function nativeTerminal(token,state,text,opts){
     const {folder="",detail="",source="",item,epoch}=opts||{};
-    if(token===nativeNoticeToken||nativePulseDetachedSnapshot(token,state))try{nativeToast(text,{token,failed:state!=="receipt",itemId:item?.id,epoch,duration:opts?.duration||6500});}catch{}
+    if(token===nativeNoticeToken||nativePulseDetachedSnapshot(token,state))try{nativeToast(text,{token,failed:state!=="receipt",itemId:item?.id,epoch,duration:opts?.duration||6500});if(state!=="receipt"&&nativeToastEl?.isConnected)nativeShowDiagnostic(nativeToastEl);}catch{}
     // Detailed receipt is visible only in the browser extension's private
     // toolbar title. Do not expose its library folder/name to the X DOM.
     const privateText=[text,folder,detail,source].filter(Boolean).join(" · ");
@@ -569,14 +584,14 @@
   }
   async function nativeReceipt(token,item,expectedFolder,expectedEpoch,status,autoOpen=false){
     let record=item;
-    if(library.epoch!==expectedEpoch){nativeTerminal(token,"unconfirmed",actionText("Eagle 库已切换，原快照待确认","Eagle library changed; previous screenshot unconfirmed"),{failed:true});return;}
+    if(library.epoch!==expectedEpoch){nativeTerminal(token,"unconfirmed",actionText("14 · Eagle 库已切换，原快照待确认","14 · Eagle library changed; previous screenshot unconfirmed"),{failed:true});return;}
     try{
       const r=await apiGet("/api/item/info?id="+encodeURIComponent(item.id),1500);
       if(r?.status==="success"&&String(r.data?.id)===String(item.id)&&!r.data.isDeleted&&statusIdOfUrl(r.data.url)===status.id&&String(r.data.ext||"").toLowerCase()==="png")record=r.data;
     }catch{}
-    if(library.epoch!==expectedEpoch){nativeTerminal(token,"unconfirmed",actionText("Eagle 库已切换，原快照待确认","Eagle library changed; previous screenshot unconfirmed"),{failed:true});return;}
+    if(library.epoch!==expectedEpoch){nativeTerminal(token,"unconfirmed",actionText("14 · Eagle 库已切换，原快照待确认","14 · Eagle library changed; previous screenshot unconfirmed"),{failed:true});return;}
     if(!record?.id||String(record.ext||"").toLowerCase()!=="png"||statusIdOfUrl(record.url)!==status.id||!isSnapshotItem(record)){
-      nativeTerminal(token,"unconfirmed",actionText("未确认快照入库，请到 Eagle 查看","Snapshot not confirmed; check Eagle"),{failed:true});return;
+      nativeTerminal(token,"unconfirmed",actionText("18 · 未确认快照入库，请到 Eagle 查看","18 · Snapshot not confirmed; check Eagle"),{failed:true});return;
     }
     rememberSnapshotReceipt(record,status.id);
     const ids=Array.isArray(record.folders)?record.folders:null;
@@ -586,7 +601,7 @@
       const names=ids.map(id=>nativeFolderPath(paths,id)||"ID "+String(id));
       folder=names.join(" / ");
     }
-    if(library.epoch!==expectedEpoch){nativeTerminal(token,"unconfirmed",actionText("Eagle 库已切换，原快照待确认","Eagle library changed; previous screenshot unconfirmed"),{failed:true});return;}
+    if(library.epoch!==expectedEpoch){nativeTerminal(token,"unconfirmed",actionText("14 · Eagle 库已切换，原快照待确认","14 · Eagle library changed; previous screenshot unconfirmed"),{failed:true});return;}
     const mismatch=!!expectedFolder&&!!ids&&!ids.includes(expectedFolder)&&!ids.map(String).includes(String(expectedFolder));
     nativeTerminal(token,"receipt",mismatch?actionText("快照已入库（目录与设置不同）","Snapshot saved (different folder)"):actionText("快照已入库","Snapshot saved"),{item:{id:record.id,name:record.name},folder,detail:record.name,source:status.url,epoch:expectedEpoch,duration:7500});
     if(autoOpen)setTimeout(()=>nativeOpenSnapshotItem(record.id,expectedEpoch),300);
@@ -608,8 +623,8 @@
       stage="submit";const result=await submitOne(target.url,name,{...route,snapshot:true},null);
       if(!result.started)throw Error(result.error||actionText("Eagle 未接受截图","Eagle did not accept screenshot"));
       if(token===nativeNoticeToken)try{nativeToast(actionText("快照入库中…","Screenshot importing…"),{token,duration:0});}catch{}
-      const resolved=items=>{finish();nativeReceipt(token,items[0]?.item,route.folderId||"",clickEpoch,status,!!route.autoOpen).catch(()=>nativeTerminal(token,"unconfirmed",actionText("快照入库待核实","Snapshot receipt unconfirmed"),{failed:true}));};
-      const timeout=()=>{finish();nativeTerminal(token,"unconfirmed",actionText("Eagle 已接收，入库尚未确认","Eagle accepted, receipt not confirmed"),{failed:true});};
+      const resolved=items=>{finish();nativeReceipt(token,items[0]?.item,route.folderId||"",clickEpoch,status,!!route.autoOpen).catch(()=>nativeTerminal(token,"unconfirmed",actionText("18 · 快照入库待核实","18 · Snapshot receipt unconfirmed"),{failed:true}));};
+      const timeout=()=>{finish();nativeTerminal(token,"unconfirmed",actionText("18 · Eagle 已接收，入库尚未确认","18 · Eagle accepted, receipt not confirmed"),{failed:true});};
       const track=()=>trackPendingSaveEntries([entry],status,excluded,resolved,timeout);
       confirmAll([entry],status,excluded).then(()=>{if(entry.item)resolved([entry]);else if(entry.error)timeout();else track();}).catch(track);
       return {ok:true,state:"submitted"};
@@ -617,8 +632,8 @@
   }
   async function acceptNative(message){
     const selection=nativeSelection;nativeSelection=null;
-    if(!selection||message.token!==selection.token)throw Error(actionText("截图选取已变化，未提交","Post selection changed; not submitted"));
-    const issue=nativeVerificationIssue(selection,message.capture);if(issue)throw Error(issue.error);
+    if(!selection||message.token!==selection.token)throw Object.assign(Error(actionText("截图选取已变化，未提交","Post selection changed; not submitted")),{nativeReason:"stale-selection"});
+    const issue=nativeVerificationIssue(selection,message.capture);if(issue)throw Object.assign(Error(issue.error),{nativeReason:issue.code});
     EaglePolicy.checkImage(message.data,message.capture);
     const {status,profile,published,capturedAt,clickEpoch,options}=selection,key=status.id;
     if(snapshotJobs.has(key)||snapshotPending.has(key))throw Error(actionText("快照已在处理","Snapshot already active"));
@@ -648,27 +663,35 @@
         // Background retains the precise reason in the toolbar. Only a
         // generic actionable description enters the X page (no folder paths).
         const safeReasons={
-          "library-changed":actionText("Eagle 图库已切换，当前截图未确认；请重试。","Eagle library changed; screenshot not confirmed. Try again."),
-          baseline:actionText("无法读取 Eagle 入库基线，尚未提交；请检查 Eagle 连接。","Could not read Eagle receipt baseline; not submitted. Check Eagle connection."),
-          archive:actionText("截图目录归档失败，尚未确认入库；详情见扩展工具栏。","Screenshot folder routing failed; check extension toolbar."),
-          connection:actionText("Eagle 连接或网络异常，尚未确认入库；详情见扩展工具栏。","Eagle connection failed; check extension toolbar."),
-          submit:actionText("截图提交结果未确认；请到 Eagle 查看，详情见扩展工具栏。","Screenshot submission not confirmed; check Eagle and toolbar."),
-          selection:actionText("原帖定位或测量失败，未提交；详情见扩展工具栏。","Post selection or measurement failed; not submitted. See toolbar."),
-          capture:actionText("浏览器原生截图失败，未提交；详情见扩展工具栏。","Native browser capture failed; not submitted. See toolbar."),
-          verification:actionText("截图区域或原帖状态核验失败，未提交；详情见扩展工具栏。","Capture region or post verification failed; not submitted. See toolbar."),
-          occluded:actionText("原帖有遮挡，请移开浮层再截图","Post is occluded; move overlays before capturing"),
-          transformed:actionText("原帖旋转或变形，未安全截图","Post transformed; capture not safe"),
-          top:actionText("请将原帖顶部及完整宽度移入可见范围","Show the post top and full width"),
-          clipped:actionText("原帖被裁切，请调整后重试","Post clipped; adjust view before retrying"),
-          geometry:actionText("原帖截图尺寸或缩放未核实，请查看扩展工具栏","Capture geometry unverified; see toolbar"),
-          "too-large":actionText("原帖过大，超出截图尺寸限制；未保存。","Post exceeds capture size limit; not saved."),
-          complex:actionText("页面内容过多，请刷新后再截图。","Page too complex; reload before capturing."),
-          changed:actionText("原帖位置或状态已变化，请重新截图。","Post position or state changed; capture again."),
-          "not-found":actionText("找不到原帖，请在帖子内容内右键截图。","Post not found; right-click its content."),
-          dialog:actionText("请关闭页面弹层或模态窗口后再截图。","Close overlays or dialogs before capture."),
-          permission:actionText("截图权限未授予。\n原帖右键 → 保存原帖截图（当前页）\n扩展选项 → 启用单击截图（长期）","Screenshot permission missing.\nRight-click post → Save screenshot (this tab).\nOptions → Enable one-click capture (persistent)."),
-          "mirror-capture":actionText("此镜像页仅支持原帖右键截图（当前页）。","Mirror pages only support the native right-click capture for this tab."),
-          "inline-capture":actionText("相机截图未完成，请检查扩展工具栏。","Camera capture incomplete; see the extension toolbar.")
+          "geometry-drift":actionText("01 · 原帖布局变动，请重试。","01 · Post layout changed. Retry."),
+          "stale-selection":actionText("02 · 截图选取失效，请重试。","02 · Capture selection expired. Retry."),
+          recycled:actionText("03 · 原帖已被列表回收，请重试。","03 · Timeline replaced the post. Retry."),
+          "identity-changed":actionText("04 · 原帖身份变化，请重试。","04 · Post identity changed. Retry."),
+          "page-changed":actionText("05 · 页面或标签页切换，请重试。","05 · Page or tab changed. Retry."),
+          expired:actionText("06 · 截图校验超时，请重试。","06 · Capture verification timed out."),
+          viewport:actionText("07 · 视口、滚动或缩放变化，请重试。","07 · Viewport, scroll or zoom changed."),
+          occluded:actionText("08 · 原帖有遮挡，请移开浮层。","08 · Post is occluded. Move overlays."),
+          top:actionText("09 · 请将原帖顶部和完整宽度移入屏幕。","09 · Show post top and full width."),
+          clipped:actionText("10 · 原帖被裁切，请调整显示。","10 · Post clipped. Adjust view."),
+          transformed:actionText("11 · 原帖变形，无法安全截图。","11 · Post transformed; unsafe capture."),
+          "too-large":actionText("12 · 原帖过大，超出截图限制。","12 · Post exceeds capture size limit."),
+          complex:actionText("13 · 页面过于复杂，请刷新重试。","13 · Page too complex. Reload."),
+          "library-changed":actionText("14 · Eagle 库已切换，未确认。","14 · Eagle library changed."),
+          baseline:actionText("15 · 无法读取 Eagle 入库基线。","15 · Eagle receipt baseline unavailable."),
+          archive:actionText("16 · 截图归档失败，请检查设置。","16 · Screenshot folder routing failed."),
+          connection:actionText("17 · Eagle 连接失败，请检查连接。","17 · Eagle connection failed."),
+          submit:actionText("18 · 截图提交或入库未确认。","18 · Screenshot submission/receipt unconfirmed."),
+          selection:actionText("19 · 原帖定位失败，未提交。","19 · Post selection failed; not submitted."),
+          capture:actionText("20 · 浏览器原生截图失败。","20 · Native browser capture failed."),
+          verification:actionText("21 · 原帖截图范围校验失败。","21 · Capture region verification failed."),
+          geometry:actionText("22 · 截图像素尺寸无法核实。","22 · Capture pixel geometry unverified."),
+          changed:actionText("23 · 原帖状态变化，请重试。","23 · Post state changed. Retry."),
+          "not-found":actionText("24 · 未找到原帖，请在正文内右键。","24 · Post not found. Right-click its content."),
+          dialog:actionText("25 · 请关闭页面弹窗后截图。","25 · Close the page dialog."),
+          permission:actionText("26 · 截图权限未授予。\n原帖右键 → 保存原帖截图（当前页）\n扩展选项 → 启用单击截图（长期）","26 · Screenshot permission missing.\nRight-click post → Save screenshot (this tab).\nOptions → Enable one-click capture (persistent)."),
+          "mirror-capture":actionText("27 · 镜像页仅支持右键截图。","27 · Mirror page: right-click capture only."),
+          "inline-capture":actionText("28 · 截图未完成，请查看扩展工具栏。","28 · Capture incomplete. See toolbar."),
+          request:actionText("29 · 截图请求范围已变化，未提交。","29 · Capture request geometry changed.")
         };
         // The token identifies the existing preview, not the failure reason.
         // Preserve known safe diagnoses even after native PNG capture; otherwise
@@ -681,7 +704,7 @@
           nativeToast(hint,{failed:true,token,permission});
           // Every actual authorization failure presents the viable path,
           // not only the first failure in this document.
-          if(permission&&nativeToastEl?.isConnected)nativeShowDiagnostic(nativeToastEl);
+          if(nativeToastEl?.isConnected)nativeShowDiagnostic(nativeToastEl);
         }
         return Promise.resolve(true);
       }
@@ -690,17 +713,17 @@
         return measureNative(message.selection).catch(error=>({error:String(error?.message||error)}));
       }
       if(message.kind==="native-verify"){
-        if(nativeSelection?.token!==message.token)return Promise.resolve({error:actionText("截图选取已变化，未提交","Post selection changed; not submitted"),code:"token"});
+        if(nativeSelection?.token!==message.token)return Promise.resolve({error:actionText("截图选取已变化，未提交","Post selection changed; not submitted"),code:"stale-selection"});
         const issue=nativeVerificationIssue(nativeSelection,message.capture);
         nativeSelection.retryReady=!!issue?.retryable;
         return Promise.resolve(issue||true);
       }
-      if(message.kind==="native-remeasure")return nativeRemeasure(message).catch(error=>({error:String(error?.message||error)}));
+      if(message.kind==="native-remeasure")return nativeRemeasure(message).catch(error=>({error:String(error?.message||error),code:error?.nativeReason||""}));
       if(message.kind==="native-submit-start"){
         if(typeof EaglePlatform==="undefined"||!EaglePlatform.chromium||nativeTransfer||
            nativeSelection?.token!==message.token||
            !Number.isSafeInteger(message.length)||message.length<=8*1024*1024||message.length>EaglePolicy.REQUEST_LIMIT)return Promise.resolve({ok:false});
-        const issue=nativeVerificationIssue(nativeSelection,message.capture);if(issue)return Promise.resolve({ok:false,error:issue.error});
+        const issue=nativeVerificationIssue(nativeSelection,message.capture);if(issue)return Promise.resolve({ok:false,error:issue.error,code:issue.code});
         const transfer={token:message.token,capture:message.capture,length:message.length,offset:0,parts:[]};
         nativeTransfer=transfer;
         setTimeout(()=>{if(nativeTransfer===transfer)nativeTransfer=null;},Math.max(0,nativeSelection.expires-Date.now()));
@@ -717,9 +740,9 @@
       if(message.kind==="native-submit-finish"){
         const t=nativeTransfer;nativeTransfer=null;
         if(!t||t.token!==message.token||t.offset!==t.length)return Promise.resolve({ok:false,error:"Incomplete native screenshot transfer"});
-        return acceptNative({token:t.token,capture:t.capture,data:t.parts.join("")}).catch(error=>({ok:false,error:String(error?.message||error)}));
+        return acceptNative({token:t.token,capture:t.capture,data:t.parts.join("")}).catch(error=>({ok:false,error:String(error?.message||error),code:error?.nativeReason||""}));
       }
-      if(message.kind==="native-submit")return acceptNative(message).catch(error=>({ok:false,error:String(error?.message||error)}));
+      if(message.kind==="native-submit")return acceptNative(message).catch(error=>({ok:false,error:String(error?.message||error),code:error?.nativeReason||""}));
     }catch(error){return Promise.resolve({error:String(error?.message||error)});}
     return undefined;
   });
