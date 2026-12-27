@@ -1,4 +1,4 @@
-# Privacy policy — Eagle X Collector 4.0.15
+# Privacy policy — Eagle X Collector 4.0.16
 
 This independent extension, derived from MIT-licensed code, saves content deliberately selected on supported X/Twitter pages to the user's own local Eagle desktop library. It is not an official X or Eagle extension. It has no developer server, analytics, advertising telemetry, crash reporting, cloud processing service, or extension account.
 
@@ -19,3 +19,5 @@ The extension must not store data from private browsing: the manifest disallows 
 This describes the extension's intended and tested data flow; actual Mozilla policy review/signing has not been performed. Do not provide production credentials or private library files for review.
 
 Firefox/Zen 153+ is required for native frame/document identity binding; no older-browser security downgrade. Chromium/Edge uses the browser-reported frame and document IDs.
+
+The native screenshot status keeps a bounded private local journal keyed by a hash of the current Eagle library identity and the canonical post ID; records store the transaction state and, after actual Eagle confirmation, the item ID. Unresolved transactions are not automatically retried. This state is not shared with X, private settings frames, or another website. The page receives only generic status/diagnostic codes and non-identifying relative screenshot overlap geometry. Optional browser screenshot permission may also be requested from a browser-owned extension action popup after the user selects a screenshot; the browser's consent remains required and revocable.

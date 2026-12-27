@@ -6,13 +6,19 @@ from profile_fixture import timeline_html,check_snapshot,instrument_collector
 ROOT=pathlib.Path(__file__).resolve().parent.parent
 EDGE=pathlib.Path(sys.argv[1])
 tmp=pathlib.Path(tempfile.mkdtemp(prefix="eagle-edge-fixture-",dir=ROOT.parent))
-sent=[];rows=[];hits=[];folderTree=[{"id":"root","name":"Fixture root","children":[]}];folderCreates=[];folderLock=threading.Lock()
+sent=[];rows=[];hits=[];library_path="edge-fixture-only.library";folderTree=[{"id":"root","name":"Fixture root","children":[]}];folderCreates=[];folderLock=threading.Lock()
 if os.environ.get("EAGLE_EDGE_PRIVATE_ONLY") or os.environ.get("EAGLE_EDGE_EMBEDDED_ONLY"):folderTree[0]["name"]="LOCAL_FOLDER_ONLY_E42"
 VIDEO=re.search(r'^VIDEO_FIXTURE="([^"]+)"', (ROOT/"native-extension/test-native-gecko.py").read_text(encoding="utf8"),re.M).group(1)
 def media_url(post,i):return "https://pbs.twimg.com/media/EdgeFixture"+post+str(i)+".png"
 def gif_url(post,i):return "https://video.twimg.com/tweet_video/EdgeGif"+post+str(i)+".mp4"
 def poster_url(post,i):return "https://pbs.twimg.com/tweet_video_thumb/EdgeGif"+post+str(i)+".jpg"
 def metadata(post):
+ if post in ("121","122","123","124","125"):
+  target="996" if post=="121" else post;handle="quoted" if post=="121" else "fixture"
+  poster=media_url(post,1) if post=="121" else "https://pbs.twimg.com/ext_tw_video_thumb/300000000000000"+target+"/pu/img/x.jpg"
+  url="https://video.twimg.com/ext_tw_video/300000000000000"+target+"/pu/vid/avc1/"
+  row={"rest_id":target,"legacy":{"id_str":target,"full_text":"Fixture delayed video","extended_entities":{"media":[{"type":"video","id_str":"300000000000000"+target,"expanded_url":"https://x.com/"+handle+"/status/"+target+"/video/1","media_url_https":poster,"video_info":{"variants":[{"content_type":"video/mp4","bitrate":100000,"url":url+"320x180/x.mp4"},{"content_type":"video/mp4","bitrate":2500000,"url":url+"1280x720/x.mp4"}]}}]}}}
+  return {"parent":{"rest_id":post,"legacy":{"id_str":post,"full_text":"Quote"},"quoted_status_result":{"result":row}}} if post=="121" else row
  if post=="103":
   media=[{"type":"animated_gif","id_str":"103"+str(i),"expanded_url":"https://x.com/fixture/status/103/video/"+str(i),"media_url_https":poster_url(post,i),"video_info":{"variants":[{"content_type":"video/mp4","url":gif_url(post,i)}]}} for i in range(1,6)]
  else:
@@ -29,7 +35,11 @@ if os.environ.get("EAGLE_EDGE_LARGE"):
   rng=np.random.default_rng(408+i);data=rng.integers(0,256,(2250,2250,3),dtype=np.uint8);data[0:280,0:280]=c
   out=io.BytesIO();Image.fromarray(data).save(out,format="JPEG",quality=94,subsampling=0);LARGE[i]=out.getvalue()
 def page_html(post):
- if post=="103":
+ if post=="121":
+  gallery='<article id="quoted" data-testid="tweet" style="margin:3px;width:280px;height:150px;border:1px solid #aaa"><a href="https://x.com/quoted/status/996"><time>Jan 2</time></a><div data-testid="tweetText">Single video quotation</div><img width="110" height="60" src="'+media_url(post,1)+'"><button aria-label="Play video" onclick="window.played++">Play</button></article>';extra='window.played=0;'
+ elif post in ("122","123","124","125"):
+  gallery='<div data-testid="videoPlayer" style="width:120px;height:80px"><img width="120" height="60" src="https://pbs.twimg.com/ext_tw_video_thumb/300000000000000'+post+'/pu/img/x.jpg"><button aria-label="Play video" onclick="window.played++">Play</button></div>';extra='window.played=0;'
+ elif post=="103":
   players=[]
   for i in range(1,6):
    node=('<video controls preload="auto" width="90" height="44" poster="'+poster_url(post,i)+'"></video>') if i<=2 else ('<img width="70" height="35" src="'+poster_url(post,i)+'"><button aria-label="Play video" onclick="window.lazyActivated++">Play</button>')
@@ -40,8 +50,9 @@ def page_html(post):
   n=2 if post=="102" else 4 if post=="109" else 6 if post=="110" else 1
   gallery='<div id="gallery" style="display:flex;flex-wrap:wrap;gap:3px">'+''.join('<a href="https://x.com/fixture/status/'+post+'/photo/'+str(i)+'"><img data-testid="tweetPhoto" width="110" height="52" style="object-fit:contain" src="'+media_url(post,i)+'"></a>' for i in range(1,n+1))+'</div>'
   extra=''
- height=1000 if post=="104" else 360 if post=="103" else 290
+ height=1000 if post=="104" else 360 if post in ("103","121") else 290
  overlay='<div id="obstruction" style="position:fixed;left:60px;top:50px;width:40px;height:25px;background:#f0f;pointer-events:none;z-index:999"></div>' if post=="105" else ''
+ metadata_fetch=('setTimeout(()=>fetch("/i/api/graphql/fixture/TweetDetail?post='+post+'").catch(()=>{}),2200);' if post in ("122","124","125") else '' if post=="123" else 'fetch("/i/api/graphql/fixture/TweetDetail?post='+post+'").catch(()=>{});')
  return f'''<!doctype html><meta charset=utf-8><style>
  body{{margin:0;background:#cf1100;color:#111}}article{{margin:14px 20px;box-sizing:border-box;width:352px;padding:13px;border:2px solid #111;background:#fcfcfc}}
  #adjacent{{height:100px;background:#1122cc;color:white}}#marker{{width:120px;height:40px;background:#00e1a1}}#stripes{{width:100px;height:16px;background:repeating-linear-gradient(to right,#000 0px,#000 1px,#fff 1px,#fff 2px)}}
@@ -50,7 +61,7 @@ def page_html(post):
  <a href="https://x.com/fixture/status/{post}"><time datetime="2026-01-02T12:00:00Z">Jan 2</time></a>
  <div data-testid="tweetText">Real Edge native post<br>Translated fixture</div><div id="marker"></div><div id="stripes"></div>{gallery}
  <div role="group" style="display:flex;gap:20px;align-items:center;width:100%;height:38px"><button data-engagement-action="reply">Reply</button><button data-engagement-action="like">Like</button><button data-testid="bookmark">Bookmark</button></div>
- </article><article id="adjacent">UNRELATED CARD</article>{overlay}<script>window.pageAPI=[typeof GM_getValue,typeof EagleAdapter,typeof EagleBrowser];fetch("/i/api/graphql/fixture/TweetDetail?post={post}").catch(()=>{{}});{extra}</script>'''
+ </article><article id="adjacent">UNRELATED CARD</article>{overlay}<script>window.pageAPI=[typeof GM_getValue,typeof EagleAdapter,typeof EagleBrowser];{metadata_fetch}{extra}</script>'''
 class Handler(http.server.BaseHTTPRequestHandler):
  def log_message(self,*args):pass
  def respond(self,body,typ):
@@ -63,14 +74,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
    i=int(q["i"][0]);post=q["post"][0]
    return self.respond(LARGE[i],"image/jpeg") if post=="109" else self.respond(PREV[i-1],"image/png")
   if p.path=="/fixture":return self.respond(timeline_html().encode(),"text/html; charset=utf-8")
-  if p.path in ("/api/v2/library/info","/api/library/info"):return self.obj({"path":"edge-fixture-only.library"})
+  if p.path in ("/api/v2/library/info","/api/library/info"):return self.obj({"path":library_path})
   if p.path=="/api/item/list":
    limit=int(q.get("limit",["100"])[0]);offset=int(q.get("offset",["0"])[0]);return self.obj(rows[offset*limit:(offset+1)*limit])
   if p.path=="/api/v2/item/get":
    target=q.get("url",[None])[0];id=q.get("id",[None])[0];limit=int(q.get("limit",["20"])[0])
    found=[r for r in rows if r["url"]==target or r["id"]==id];return self.obj({"data":found[:limit],"total":len(found),"offset":0,"limit":limit})
   if p.path=="/api/item/info":
-   id=q.get("id",[""])[0];return self.obj(next((r for r in rows if r["id"]==id),None))
+   id=q.get("id",[""])[0];record=next((r for r in rows if r["id"]==id),None)
+   if record is None and os.environ.get("EAGLE_EDGE_SNAPSHOT_STATUS_ONLY"):return self.send_error(500)
+   return self.obj(record)
   if p.path=="/api/folder/list":return self.obj(folderTree)
   if p.path=="/api/tag/list":return self.obj(["LOCAL_TAG_ONLY_E42"] if os.environ.get("EAGLE_EDGE_PRIVATE_ONLY") else [])
   return self.respond(page_html(q.get("post",["101"])[0]).encode(),"text/html; charset=utf-8")
@@ -88,7 +101,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
    return self.respond(json.dumps({"status":"error","message":"fixture rejection LOCAL_FOLDER_ONLY_E42 C:/private/local-path token-fixture-secret"}).encode(),"application/json")
   if os.environ.get("EAGLE_EDGE_LARGE_ONLY"):print("MOCK POST",len(data.get("url","")),data.get("website"),str(data.get("name",""))[-12:],flush=True)
   typ="png" if data["url"].startswith("data:") else "mp4" if ".mp4" in data["url"] else "png"
-  record={"id":"edge-"+str(len(sent)),"name":data["name"],"url":data["website"],"ext":typ,"isDeleted":False,"tags":data.get("tags",[]),"folders":[data["folderId"]] if data.get("folderId") else []}
+  record={"id":"edge-"+str(len(sent)),"name":data["name"],"url":data["website"],"ext":typ,"isDeleted":False,"annotation":data.get("annotation",""),"tags":data.get("tags",[]),"folders":[data["folderId"]] if data.get("folderId") else []}
   threading.Timer(.15,lambda:rows.insert(0,record)).start()
   self.obj({})
 server=http.server.ThreadingHTTPServer(("127.0.0.1",0),Handler);threading.Thread(target=server.serve_forever,daemon=True).start();origin=f"http://127.0.0.1:{server.server_address[1]}"
@@ -155,15 +168,51 @@ with sync_playwright() as playwright:
   def snapshot_state(s,timeout=20):
    page.wait_for_function("s=>document.querySelector('.eagle-native-toast')?.dataset.previewState===s",arg=s,timeout=timeout*1000)
   def click(sel):page.locator(sel).click(timeout=8000)
+  if os.environ.get("EAGLE_EDGE_VIDEO_RESOLUTION_ONLY"):
+   nav("121");page.wait_for_timeout(500);page.locator('#quoted img').hover();page.locator('.eagle-quote-fab.show').wait_for(timeout=8000);old=len(sent);click('.eagle-quote-fab.show');page.wait_for_function("['confirmed','failed'].includes(document.querySelector('.eagle-save-preview.show:not(.eagle-native-toast)')?.dataset.previewState)",timeout=20000);print('EDGE quote actual result',[r['website'] for r in sent],page.locator('.eagle-save-preview.show .eagle-sp-announcement').text_content(),flush=True);assert page.locator('.eagle-save-preview.show').get_attribute('data-preview-state')=='confirmed';assert len(sent)==old+1 and sent[-1]['website'].endswith('/996/video/1') and '/1280x720/' in sent[-1]['url'] and page.evaluate('window.played')==0
+   print('PASS Edge single quote generic poster exact highest MP4 without playback',flush=True)
+   nav("122");old=len(sent);click(direct);page.locator('.eagle-save-preview.show .eagle-sp-thumb').first.wait_for(timeout=5000);assert len(sent)==old;state('confirmed',20);assert len(sent)==old+1 and sent[-1]['website'].endswith('/122/video/1') and '/1280x720/' in sent[-1]['url'] and page.evaluate('window.played')==0
+   print('PASS Edge delayed standalone click resolves observed metadata without play',flush=True)
+   nav("123");old=len(sent);click(direct);page.locator('.eagle-save-preview.show .eagle-sp-thumb').first.wait_for(timeout=5000);state('failed',14);assert len(sent)==old and page.evaluate('window.played')==0
+   print('PASS Edge unavailable video expires honestly, zero submission',flush=True)
+   nav("124");old=len(sent);click(direct);page.locator('.eagle-save-preview.show .eagle-sp-thumb').first.wait_for(timeout=5000);library_path="switched-during-resolution.library";rows.clear();state('failed',15);assert len(sent)==old
+   nav("125");old=len(sent);click(direct);page.locator('.eagle-save-preview.show .eagle-sp-thumb').first.wait_for(timeout=5000);page.evaluate("document.querySelector('#card a:has(time)').href='https://x.com/recycled/status/126'");page.wait_for_timeout(3000);assert len(sent)==old and not page.locator(direct+'.eagle-busy').count()
+   print('PASS Edge actual delayed click cancels on library switch and recycled post, zero writes',flush=True);raise SystemExit(0)
+  if os.environ.get("EAGLE_EDGE_CAMERA_PERMISSION_ONLY"):
+   nav("101");old=len(sent);click("#card .eagle-native-snapshot");page.locator('.eagle-native-permission-tip').wait_for(timeout=10000);assert len(sent)==old
+   print("EDGE camera missing permission",page.locator('.eagle-native-diagnostic').inner_text(),flush=True)
+   assert not worker.evaluate("chrome.permissions.contains({origins:['<all_urls>']})")
+   # If native direct permission request is unsupported after the capture
+   # attempt, actual browser-owned popup should be configured. Headless Edge
+   # may deny native browser permission UI; don't claim an approval.
+   configured=worker.evaluate("async()=>{let [t]=await chrome.tabs.query({active:true,currentWindow:true});return chrome.action.getPopup({tabId:t.id})}")
+   print('EDGE configured permission popup',configured,flush=True)
+   if not configured:
+    click('.eagle-native-allow-capture');page.wait_for_timeout(500);configured=worker.evaluate("async()=>{let [t]=await chrome.tabs.query({active:true,currentWindow:true});return chrome.action.getPopup({tabId:t.id})}")
+   assert configured.split('#')[0].endswith('/native-permission.html'),configured
+   session=ctx.new_cdp_session(page);targets=session.send('Target.getTargets')['targetInfos'];print('EDGE permission actual browser popup targets',[t['url'] for t in targets if 'native-permission.html' in t['url']],flush=True)
+   assert len(sent)==old;print('PASS Edge camera missing permission -> browser-owned popup, no ungranted capture',flush=True);raise SystemExit(0)
+  if os.environ.get("EAGLE_EDGE_SNAPSHOT_STATUS_ONLY"):
+   cam="#card .eagle-native-snapshot";rows.extend([{"id":"ordinary","name":"ordinary PNG","ext":"png","url":"https://x.com/fixture/status/101","isDeleted":False},{"id":"old-redraw","name":"@fixture 101 2026-01-03T00-00-00.000Z 可见内容快照","ext":"png","url":"https://x.com/fixture/status/101","isDeleted":False},{"id":"old-native","name":"@fixture 102 2026-01-03T00-00-00.000Z 原帖快照","ext":"png","url":"https://x.com/fixture/status/102","isDeleted":False}])
+   def saved():page.locator(cam+".eagle-saved").wait_for(timeout=15000)
+   def receipt():page.wait_for_function("document.querySelector('.eagle-native-toast')?.dataset.nativeState==='receipt'",timeout=20000)
+   def existing():page.wait_for_function("document.querySelector('.eagle-native-toast')?.dataset.nativeState==='existing'",timeout=15000)
+   nav("102");saved();old=len(sent);click(cam);existing();assert len(sent)==old
+   nav("101");page.wait_for_timeout(900);assert not page.locator(cam+".eagle-saved").count();click(cam);receipt();saved();assert len(sent)==old+1
+   row=next(r for r in rows if r['id']=="edge-"+str(len(sent)));assert row['url'].endswith('/101') and row['ext']=="png" and '原帖快照' in row['name']
+   nav("101");saved();old=len(sent);click(cam);existing();assert len(sent)==old
+   rows.remove(row);page.locator(cam+".eagle-saved").wait_for(state='detached',timeout=15000);click(cam);receipt();assert len(sent)==old+1;saved()
+   library_path="other-fixture.library";rows.clear();page.locator(cam+".eagle-saved").wait_for(state='detached',timeout=15000);click(cam);receipt();assert len(sent)==old+2
+   print("PASS Edge actual camera old native / ordinary PNG / redraw / verified receipt / revisit / deletion / library switch",flush=True);raise SystemExit(0)
   if os.environ.get("EAGLE_EDGE_OCCLUSION_PRECISION_ONLY"):
    def run(kind,expected):
-    nav('101');page.evaluate("""kind=>{const a=document.querySelector('#card');a.style.marginTop=kind==='touch'?'100.9375px':'100.390625px';const r=a.getBoundingClientRect(),e=document.createElement('div');e.id='tiny-obstruction';e.style.cssText='position:fixed;z-index:9999;pointer-events:none;background:rgb(255,0,255);left:'+(r.left+50)+'px;top:50px;width:200px;height:'+(kind==='touch'?r.top-50:kind==='outside'?50.640625:105)+'px';if(kind==='empty')e.style.clipPath='inset(0 100% 0 0)';if(kind==='composer'){a.style.marginTop='0';e.style.cssText='height:100.9375px;width:352px;margin:0 20px;background:rgb(255,0,255)';a.before(e)}else if(kind==='toplayer'){e.style.clipPath='inset(0 100% 0 0)';let child=document.createElement('div');child.setAttribute('popover','manual');child.style.cssText='position:fixed;inset:auto;left:'+(r.left+60)+'px;top:'+(r.top+40)+'px;width:40px;height:30px;background:#f0f;pointer-events:none';e.append(child);document.body.append(e);child.showPopover()}else document.body.append(e)}""",kind)
+    rows.clear();nav('101');page.evaluate("""kind=>{const a=document.querySelector('#card');a.style.marginTop=kind==='touch'?'100.9375px':'100.390625px';const r=a.getBoundingClientRect(),e=document.createElement('div');e.id='tiny-obstruction';e.style.cssText='position:fixed;z-index:9999;pointer-events:none;background:rgb(255,0,255);left:'+(r.left+50)+'px;top:50px;width:200px;height:'+(kind==='touch'?r.top-50:kind==='outside'?50.640625:105)+'px';if(kind==='empty')e.style.clipPath='inset(0 100% 0 0)';if(kind==='composer'){a.style.marginTop='0';e.style.cssText='height:100.9375px;width:352px;margin:0 20px;background:rgb(255,0,255)';a.before(e)}else if(kind==='toplayer'){e.style.clipPath='inset(0 100% 0 0)';let child=document.createElement('div');child.setAttribute('popover','manual');child.style.cssText='position:fixed;inset:auto;left:'+(r.left+60)+'px;top:'+(r.top+40)+'px;width:40px;height:30px;background:#f0f;pointer-events:none';e.append(child);document.body.append(e);child.showPopover()}else document.body.append(e)}""",kind)
     g=page.evaluate("({card:document.querySelector('#card').getBoundingClientRect().toJSON(),overlay:document.querySelector('#tiny-obstruction').getBoundingClientRect().toJSON(),dpr:devicePixelRatio})");old=len(sent);click('#card .eagle-native-snapshot')
     if expected:
      page.wait_for_function("document.querySelector('.eagle-native-toast')?.dataset.nativeState==='receipt'",timeout=15000);assert len(sent)==old+1
      im=Image.open(io.BytesIO(base64.b64decode(sent[-1]['url'].split(',',1)[1]))).convert('RGB');assert (255,0,255) not in {c for _,c in im.getcolors(im.width*im.height)}
     else:
-     page.wait_for_function("document.querySelector('.eagle-native-toast')?.dataset.nativeState==='error'",timeout=15000);assert len(sent)==old;msg=page.locator('.eagle-native-diagnostic').text_content();assert '08' in msg,msg
+     page.wait_for_function("document.querySelector('.eagle-native-toast')?.dataset.nativeState==='error'",timeout=15000);assert len(sent)==old;msg=page.locator('.eagle-native-diagnostic').text_content();assert ('08.05' if kind=='toplayer' else '08.03') in msg and 'px' in msg,msg
     print('EDGE precision overlay',kind,expected,g,flush=True)
    run('outside',True);run('empty',True);run('overlap',False);run('toplayer',False);run('touch',True);run('composer',True);raise SystemExit(0)
   if os.environ.get("EAGLE_EDGE_EMBEDDED_ONLY"):

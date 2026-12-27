@@ -16,10 +16,22 @@
     // visible child can still establish a real player shell.
     return getComputedStyle(node).display==="contents"&&Array.from(node.children||[]).some(nativeVisibleVideoHint);
   }
+  function nativeVideoAssetId(url){
+    const video=mediaIdOf(url);if(video)return video;
+    const poster=typeof imgKeyOf==="function"&&imgKeyOf(url);return poster?"poster:"+poster:null;
+  }
+  function nativeVideoBackground(node){
+    try{const raw=getComputedStyle(node).backgroundImage,m=String(raw||"").match(/^url\(["']?(https:\/\/pbs\.twimg\.com\/[^"')]+)["']?\)$/i);return m&&EaglePolicy.media(m[1])?m[1]:"";}catch{return "";}
+  }
   function nativeVideoIds(node,owned=()=>true){
-    const raw=[node.getAttribute?.("poster"),node.currentSrc,node.getAttribute?.("src"),
-      ...Array.from(node.querySelectorAll?.(VIDEO_POSTER_SEL)||[]).filter(im=>owned(im)&&nativeVisibleVideoHint(im)).map(im=>im.currentSrc||im.getAttribute("src"))].filter(Boolean);
-    return new Set(raw.map(mediaIdOf).filter(Boolean));
+    const raw=[node.getAttribute?.("poster"),node.currentSrc,node.getAttribute?.("src"),nativeVideoBackground(node),
+      ...Array.from(node.querySelectorAll?.(VIDEO_POSTER_SEL)||[]).filter(im=>owned(im)&&nativeVisibleVideoHint(im)).map(im=>im.currentSrc||im.getAttribute("src")),
+      ...Array.from(node.querySelectorAll?.("source[src]")||[]).filter(owned).map(n=>n.getAttribute("src"))].filter(Boolean);
+    return new Set(raw.map(nativeVideoAssetId).filter(Boolean));
+  }
+  function nativeVideoPosterMatches(node,entries){
+    if(!node?.matches?.("img")||!nativeVisibleVideoHint(node))return false;
+    const id=nativeVideoAssetId(node.currentSrc||node.getAttribute("src"));return !!id&&entries.some(e=>e.type==="video"&&e.poster&&nativeVideoAssetId(e.poster)===id);
   }
   function nativeSingleVideoProof(raw,hints,owned=()=>true){
     // Filtering a partial entities list to one video does NOT establish a
@@ -32,7 +44,7 @@
     const players=visible.filter(n=>n.matches('[data-testid="videoPlayer"],[data-testid="videoComponent"]'));
     const buttons=visible.filter(n=>n.matches('[data-testid="playButton"],[aria-label^="Play video" i]'));
     if(innermost(players).length>1||innermost(buttons).length>1)return false;
-    const candidateIds=new Set([mediaIdOf(raw[0].poster),mediaIdOf(raw[0].url)].filter(Boolean));
+    const candidateIds=new Set([nativeVideoAssetId(raw[0].poster),nativeVideoAssetId(raw[0].url)].filter(Boolean));
     // Any named but conflicting visible poster rules out even a full singleton.
     return visible.every(node=>[...nativeVideoIds(node,owned)].every(id=>candidateIds.has(id)));
   }
@@ -40,7 +52,7 @@
     if(!nativeVisibleVideoHint(node))return null;
     const valid=entries.filter(e=>e.type==="video"&&e.url&&EaglePolicy.media(e.url)&&isPlainMp4(e.url));
     const ids=nativeVideoIds(node,owned);
-    const exact=valid.filter(e=>ids.size&&[...ids].every(id=>id===mediaIdOf(e.poster)||id===mediaIdOf(e.url)));
+    const exact=valid.filter(e=>ids.size&&[...ids].every(id=>id===nativeVideoAssetId(e.poster)||id===nativeVideoAssetId(e.url)));
     if(exact.length===1)return exact[0];
     // Only full raw authoritative metadata and a single owned visible player
     // permit a posterless fallback. Missing/conflicting/partial evidence waits.

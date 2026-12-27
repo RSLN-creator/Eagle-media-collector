@@ -12,7 +12,7 @@ DIST = SRC / "dist"
 FILES = sorted((
     "ATTRIBUTION.txt", "LICENSE", "PARITY.md", "README.md", "PRIVACY.md", "SOURCE-BUILD.md", "adapter.js",
     "archive-lock.js", "background.js", "collector.js", "manifest.json",
-    "migration.js", "observer.js", "options.html", "options.js", "policy.js", "private.html", "frame.html", "native-private-frame.js", "private-confirm.html", "native-private-confirm.js",
+    "migration.js", "observer.js", "options.html", "options.js", "policy.js", "private.html", "frame.html", "native-private-frame.js", "private-confirm.html", "native-private-confirm.js", "native-permission.html", "native-permission.js", "snapshot-journal.js",
 ))
 
 def main():

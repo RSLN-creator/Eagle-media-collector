@@ -54,6 +54,8 @@ if os.environ.get("EAGLE_TEST_DECODE_STRESS_ONLY"):
   pixels[0:280,0:280]=color
   buf=io.BytesIO();Image.fromarray(pixels).save(buf,format="JPEG",quality=94,subsampling=0);decoded_fixtures[i]=buf.getvalue()
 held=[];rows=[];sent=[];hits=[];creates=[];timings=[];v2_read_metrics=[];
+library_path="only-fixture.library"
+
 if os.environ.get("EAGLE_TEST_V2_BENCH"):
  rows.extend({"id":"v2-old-"+str(i),"name":"Synthetic history "+str(i),"url":"https://x.com/fixture/status/"+str(8000+i)+"/photo/1","ext":"jpg","annotation":"x"*4096,"isDeleted":False} for i in range(95))
 snapshot_submit_gate=threading.Event();baseline_refuse=threading.Event();oversize_api_gate=threading.Event();folders=[{"id":"root","name":"Root","children":[]}];tree_lock=threading.Lock()
@@ -96,6 +98,20 @@ def video_page(page,id):
   script=''
  page=page[:start]+player+page[end:] if id!="302" else page.replace('<a href="https://x.com/fixture/status/302/photo/1"><img src="https://pbs.twimg.com/media/FixtureNative302.jpg"></a>',player)
  return page+'<script>'+script+'</script>'
+def delayed_video_metadata(post):
+ target="996" if post=="321" else post;handle="quoted" if post=="321" else "fixture"
+ p="https://pbs.twimg.com/media/FixturePreview001.jpg" if post=="321" else poster(target)
+ item={"rest_id":target,"legacy":{"id_str":target,"full_text":"Synthetic exact lazy video","extended_entities":{"media":[{"type":"video","id_str":"300000000000000"+target,"expanded_url":"https://x.com/"+handle+"/status/"+target+"/video/1","media_url_https":p,"video_info":{"variants":[{"content_type":"video/mp4","bitrate":100000,"url":video_url(target,"320x180")},{"content_type":"video/mp4","bitrate":2500000,"url":video_url(target,"1280x720")} ]}}]}}}
+ return {"parent":{"rest_id":post,"legacy":{"id_str":post,"full_text":"Quote fixture"},"quoted_status_result":{"result":item}}} if post=="321" else item
+
+def delayed_video_page(page,post):
+ page=page.replace("img-src data:","img-src data: 'self' https://pbs.twimg.com").replace('id="card"','id="card" style="height:530px"')
+ if post=="321":return page.replace('status/991','status/996').replace('Visible quote</article>','<div data-testid="tweetText">Visible single video quote</div><img style="width:110px;height:80px" src="https://pbs.twimg.com/media/FixturePreview001.jpg"><button aria-label="Play video" onclick="window.played++">Play</button></article>')+'<script>window.played=0</script>'
+ gallery='<div data-testid="videoPlayer" style="width:120px;height:80px"><img width="120" height="60" src="'+poster(post)+'"><button aria-label="Play video" onclick="window.played++">Play</button></div>'
+ start=page.index('<a href="https://x.com/fixture/status/'+post+'/photo/1">');end=page.index('</a>',start)+4;page=page[:start]+gallery+page[end:]
+ page=page.replace('fetch("/i/api/graphql/fixture/TweetDetail?post='+post+'").catch(()=>{});','window.played=0;'+('setTimeout(()=>fetch("/i/api/graphql/fixture/TweetDetail?post='+post+'").catch(()=>{}),2200);' if post in ("322","324","325") else ''))
+ return page
+
 def gif_id(post,i):return "FixtureGif"+post+str(i)
 def gif_poster(post,i):return "https://pbs.twimg.com/tweet_video_thumb/"+gif_id(post,i)+".jpg"
 def gif_video(post,i):return "https://video.twimg.com/tweet_video/"+gif_id(post,i)+".mp4"
@@ -262,8 +278,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
    d.rectangle((0,edge,edge-1,h-edge-1),fill=(0,255,0));d.rectangle((w-edge,edge,w-1,h-edge-1),fill=(0,0,255))
    buf=io.BytesIO();im.save(buf,format="PNG");return self.respond(buf.getvalue(),"image/png")
   if p.path=="/fixture":return self.respond(timeline_html().encode(),"text/html; charset=utf-8")
-  if p.path in ("/api/v2/library/info","/api/library/info"):return self.obj({"path":"only-fixture.library"})
-  if p.path=="/api/v2/item/get" and os.environ.get("EAGLE_TEST_V2_BENCH"):
+  if p.path in ("/api/v2/library/info","/api/library/info"):return self.obj({"path":library_path})
+  if p.path=="/api/v2/item/get" and (os.environ.get("EAGLE_TEST_V2_BENCH") or os.environ.get("EAGLE_TEST_SNAPSHOT_STATUS_ONLY")):
    q=urllib.parse.parse_qs(p.query);limit=int(q.get("limit",["20"])[0]);exact=q.get("url",[None])[0];id=q.get("id",[None])[0]
    found=[dict(r,isDeleted=bool(r.get("isDeleted",False))) for r in rows if (r["url"]==exact if exact else r["id"]==id)]
    return self.obj({"data":found[:limit],"total":len(found),"offset":0,"limit":limit})
@@ -286,15 +302,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
    return self.obj(tree)
   if p.path=="/api/tag/list":return self.obj(["LOCAL_TAG_ONLY_GECKO"] if os.environ.get("EAGLE_TEST_PRIVATE_ONLY") else [])
   if p.path=="/api/item/info":
-   id=urllib.parse.parse_qs(p.query).get("id",[""])[0]
-   return self.obj(next((r for r in rows if r["id"]==id),None))
+   id=urllib.parse.parse_qs(p.query).get("id",[""])[0];record=next((r for r in rows if r["id"]==id),None)
+   if record is None and os.environ.get("EAGLE_TEST_SNAPSHOT_STATUS_ONLY"):return self.send_error(500)
+   return self.obj(record)
   id=urllib.parse.parse_qs(p.query).get("post",["101"])[0]
   if p.path=="/i/api/graphql/fixture/TweetDetail" and id in ("701","702","703"):return self.obj(stress_metadata(id))
+  if p.path=="/i/api/graphql/fixture/TweetDetail" and id in ("321","322","323","324","325"):return self.obj(delayed_video_metadata(id))
   if p.path=="/i/api/graphql/fixture/TweetDetail" and id in ("311","312","313","314","315","316","317","318","319","320"):return self.obj(gif_metadata(id))
   if p.path=="/i/api/graphql/fixture/TweetDetail" and id in ("301","302","303","304","305","306","307","308"):return self.obj(video_graphql(id))
   if p.path=="/i/api/graphql/fixture/TweetDetail":return self.obj({"rest_id":id,"legacy":{"id_str":id,"full_text":"Fixture GraphQL observed","extended_entities":{"media":[{"type":"photo","id_str":"123"+id,"expanded_url":"https://x.com/fixture/status/"+id+"/photo/1","media_url_https":"https://pbs.twimg.com/media/FixtureNative"+id+".jpg"}]}}})
   page=HTML.replace("status/101","status/"+id).replace("FixtureNative001","FixtureNative"+id).replace('fetch("/i/api/graphql/fixture/TweetDetail")','fetch("/i/api/graphql/fixture/TweetDetail?post='+id+'")')
   if id in ("301","302","303","304","305","306","307","308"):page=video_page(page,id)
+  if id in ("321","322","323","324","325"):page=delayed_video_page(page,id)
   if id in ("311","312","313","314","315"):page=gif_page(page,id)
   if id in ("316","317","318","319","320"):page=gif_shared_page(page,id)
   layout=urllib.parse.parse_qs(p.query).get("layout",[""])[0]
@@ -326,7 +345,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
    timings.append(("submit",site,clock));time.sleep(.20) # controlled client acceptance latency
   if "/status/502/photo/" in body["website"] or "/status/503/photo/2" in body["website"] or body["website"].endswith("/status/652"):
    time.sleep(.6);return self.respond(json.dumps({"status":"error","message":"fixture rejected media"}).encode(),"application/json")
-  record={"id":"fixture-"+str(len(sent)),"name":body["name"],"ext":"png" if body["url"].startswith("data:") else "mp4" if ".mp4" in body["url"] else "jpg","url":body["website"],"tags":body.get("tags",[]),"folders":[body["folderId"]] if body.get("folderId") else []}
+  record={"id":"fixture-"+str(len(sent)),"name":body["name"],"ext":"png" if body["url"].startswith("data:") else "mp4" if ".mp4" in body["url"] else "jpg","url":body["website"],"isDeleted":False,"annotation":body.get("annotation",""),"tags":body.get("tags",[]),"folders":[body["folderId"]] if body.get("folderId") else []}
   if "/status/501/photo/" in body["website"] or "/status/506/photo/" in body["website"] or body["website"].endswith("/status/651"):held.append(record)
   elif is_timing:
    def remote_and_index():
@@ -385,7 +404,7 @@ if variant=="legacy":
 manifest=json.loads((addon/"manifest.json").read_text(encoding="utf8"))
 required_personal="<all_urls>" in manifest.get("host_permissions",[])
 manifest["host_permissions"]=["http://127.0.0.1/*","https://pbs.twimg.com/*"]+(["<all_urls>"] if required_personal else [])
-if os.environ.get("EAGLE_TEST_PROFILE_ONLY") or os.environ.get("EAGLE_TEST_OCCLUSION_PRECISION_ONLY"):manifest["host_permissions"].append("<all_urls>");manifest.pop("optional_host_permissions",None)
+if os.environ.get("EAGLE_TEST_PROFILE_ONLY") or os.environ.get("EAGLE_TEST_OCCLUSION_PRECISION_ONLY") or os.environ.get("EAGLE_TEST_SNAPSHOT_STATUS_ONLY"):manifest["host_permissions"].append("<all_urls>");manifest.pop("optional_host_permissions",None)
 # Only the disposable test manifest: redirect four synthetic img requests to
 # local PNGs, retaining the actual DOM's requested CDN URL. Production does
 # not have webRequest or blocking permissions; proxy denies all other hosts.
@@ -401,6 +420,8 @@ if os.environ.get("EAGLE_TEST_PROFILE_ONLY"):collector=instrument_collector(coll
 assert "http://localhost:41595" not in collector
 # Only the fixture install receives these real extension storage settings.
 bg=addon/"background.js"
+if os.environ.get("EAGLE_TEST_CAMERA_PERMISSION_ONLY"):
+ popup=addon/"native-permission.js";source=popup.read_text(encoding="utf8");anchor='if(ok)grant.disabled=false;';assert anchor in source;source=source.replace(anchor,'if(ok){grant.disabled=false;setTimeout(()=>{let r=grant.getBoundingClientRect();fetch("'+origin+'/fixtureTrace?permissionButton="+encodeURIComponent(JSON.stringify({x:r.x,y:r.y,w:r.width,h:r.height}))).catch(()=>{});},100);}',1);source=source.replace('if(!ev.isTrusted||grant.disabled)return;','fetch("'+origin+'/fixtureTrace?permissionClick="+ev.isTrusted+","+grant.disabled).catch(()=>{});if(!ev.isTrusted||grant.disabled)return;',1).replace('const allowed=await browser.permissions.request(permission),verified=','const allowed=await browser.permissions.request(permission);fetch("'+origin+'/fixtureTrace?permissionAllowed="+allowed).catch(()=>{});const verified=',1).replace('}catch{status.textContent="浏览器未授予权限。','}catch(error){fetch("'+origin+'/fixtureTrace?permissionError="+encodeURIComponent(String(error?.message))).catch(()=>{});status.textContent="浏览器未授予权限。',1);popup.write_text(source,encoding="utf8")
 if os.environ.get("EAGLE_TEST_EMBEDDED_ONLY"):
  source=bg.read_text(encoding="utf8");a='try{await browser.action.openPopup({windowId:record.source.sender.tab.windowId});}catch{/* User can open the actual action popup manually. Never commit automatically. */}'
  b='try{await browser.action.openPopup({windowId:record.source.sender.tab.windowId});fetch("'+origin+'/fixtureTrace?popup=opened").catch(()=>{});}catch(error){fetch("'+origin+'/fixtureTrace?popup="+encodeURIComponent(String(error.message))).catch(()=>{});}'
@@ -468,15 +489,69 @@ try:
  def status_contains(text):
   return m.js("return document.querySelector('.eagle-native-toast')?.textContent||''").find(text)>=0
  direct="#card .eagle-bar-btn:not(.eagle-gear):not(.eagle-native-snapshot)"
+ if os.environ.get("EAGLE_TEST_VIDEO_RESOLUTION_ONLY"):
+  def nav(id):
+   m.call("WebDriver:Navigate",{"url":origin+"/?post="+id});poll(lambda:m.js("return !!document.querySelector('#card .eagle-native-snapshot')"),10)
+  def confirm():
+   actual=poll(lambda:m.js("let p=document.querySelector('.eagle-save-preview.show:not(.eagle-native-toast)');return ['confirmed','failed'].includes(p?.dataset.previewState)?[p.dataset.previewState,p.querySelector('.eagle-sp-announcement')?.textContent]:null"),15);print("ZEN video actual result",actual,[r["website"] for r in sent],flush=True);assert actual[0]=="confirmed",actual
+  def move(sel):
+   pt=m.js("let r=document.querySelector(arguments[0]).getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]",[sel]);m.call("WebDriver:PerformActions",{"actions":[{"type":"pointer","id":"mouse","parameters":{"pointerType":"mouse"},"actions":[{"type":"pointerMove","duration":0,"origin":"viewport","x":int(pt[0]),"y":int(pt[1])}]}]})
+  nav("321");time.sleep(.5);move('#quoted img');poll(lambda:m.js("return !!document.querySelector('.eagle-quote-fab.show')"),8);old=len(sent);pointer('.eagle-quote-fab.show');poll(lambda:len(sent)==old+1,15);confirm();assert sent[-1]['website'].endswith('/996/video/1') and '/1280x720/' in sent[-1]['url'] and m.js('return window.played')==0
+  print("PASS Zen single quote generic poster exact highest MP4 without playback",flush=True)
+  nav("322");old=len(sent);pointer(direct);poll(lambda:m.js("return !!document.querySelector('.eagle-save-preview.show .eagle-sp-thumb')"),5);assert len(sent)==old;poll(lambda:len(sent)==old+1,15);confirm();assert sent[-1]['website'].endswith('/322/video/1') and '/1280x720/' in sent[-1]['url'] and m.js('return window.played')==0
+  print("PASS Zen delayed standalone click resolves observed metadata without play",flush=True)
+  nav("323");old=len(sent);pointer(direct);poll(lambda:m.js("return !!document.querySelector('.eagle-save-preview.show .eagle-sp-thumb')"),4);poll(lambda:m.js("return document.querySelector('.eagle-save-preview.show')?.dataset.previewState==='failed'"),13);assert len(sent)==old and m.js('return window.played')==0
+  print("PASS Zen unavailable video expires honestly, zero submission",flush=True)
+  nav("324");old=len(sent);pointer(direct);poll(lambda:m.js("return !!document.querySelector('.eagle-save-preview.show .eagle-sp-thumb')"),5);library_path="switched-during-resolution.library";rows.clear();poll(lambda:m.js("return document.querySelector('.eagle-save-preview.show')?.dataset.previewState==='failed'"),15);assert len(sent)==old
+  nav("325");old=len(sent);pointer(direct);poll(lambda:m.js("return !!document.querySelector('.eagle-save-preview.show .eagle-sp-thumb')"),5);m.js("document.querySelector('#card a:has(time)').href='https://x.com/recycled/status/326'");time.sleep(3);assert len(sent)==old and not m.js("return !!document.querySelector('#card .eagle-bar-btn.eagle-busy')")
+  print("PASS Zen actual delayed click cancels on library switch and recycled post, zero writes",flush=True);raise SystemExit(0)
+ if os.environ.get("EAGLE_TEST_CAMERA_PERMISSION_ONLY"):
+  cam="#card .eagle-native-snapshot"
+  m.context("chrome");m.js("document.getElementById('feature-callout')?.hidePopup()");m.context("content")
+  def chrome_permission():
+   return m.js("let bs=[gBrowser.selectedBrowser,...document.querySelectorAll('browser')],n=bs.map(b=>PopupNotifications.getNotification('addon-webext-permissions',b)).find(Boolean);return n?{id:n.id,message:n.message}:null")
+  def chrome_popup():
+   return m.js("""let e=[...document.querySelectorAll('browser')].find(e=>(e.currentURI?.spec||e.getAttribute('src')||'').split('#')[0].endsWith('/native-permission.html'));return e?{rect:e.getBoundingClientRect().toJSON()}:null""")
+  def act(allow):
+   m.context("chrome");initial=poll(lambda:chrome_permission() or chrome_popup(),12)
+   if 'rect' in initial:
+    button=poll(lambda:next((json.loads(urllib.parse.parse_qs(urllib.parse.urlparse(h[1]).query)['permissionButton'][0]) for h in reversed(hits) if 'fixtureTrace?permissionButton=' in h[1]),None),8)
+    rect=initial['rect'];x=rect['x']+button['x']+button['w']/2;y=rect['y']+button['y']+button['h']/2
+    print("ZEN permission popup geometry",initial,button,[x,y],flush=True);m.click(x,y);time.sleep(.8);print("ZEN permission traces",[h for h in hits if "fixtureTrace?permission" in h[1]],flush=True)
+    prompt=poll(chrome_permission,8);print('ZEN camera browser-owned popup -> native permission',prompt,flush=True)
+   else:print('ZEN direct camera -> native permission',initial,flush=True)
+   m.js("let bs=[gBrowser.selectedBrowser,...document.querySelectorAll('browser')],n=bs.map(b=>PopupNotifications.getNotification('addon-webext-permissions',b)).find(Boolean);if(arguments[0])n.mainAction.callback();else n.secondaryActions[0].callback();PopupNotifications.remove(n)",[allow]);m.context("content");time.sleep(.6)
+  old=len(sent);pointer(cam);act(False);assert len(sent)==old
+  m.context("chrome");m.js("for(const p of document.querySelectorAll('panel'))if(p.id==='customizationui-widget-panel'&&p.state==='open')p.hidePopup()");m.context("content")
+  pointer(cam);poll(lambda:m.js("return !!document.querySelector('.eagle-native-allow-capture')"),8);pointer('.eagle-native-allow-capture');act(True)
+  m.context("chrome");m.js("for(const p of document.querySelectorAll('panel'))if(p.id==='customizationui-widget-panel'&&p.state==='open')p.hidePopup()");m.context("content")
+  fresh=m.call("WebDriver:NewWindow",{"type":"tab"})["handle"];m.call("WebDriver:SwitchToWindow",{"handle":fresh});m.call("WebDriver:Navigate",{"url":origin+"/?post=645"});poll(lambda:m.js("return !!document.querySelector('#card .eagle-native-snapshot')"),10);pointer(cam);poll(lambda:m.js("return document.querySelector('.eagle-native-toast')?.dataset.nativeState==='receipt'"),20);assert len(sent)==old+1
+  m.context("chrome");options=m.js("return WebExtensionPolicy.getByID(arguments[0]).getURL('options.html')",[manifest['browser_specific_settings']['gecko']['id']]);m.context("content");opt=m.call("WebDriver:NewWindow",{"type":"tab"})["handle"];m.call("WebDriver:SwitchToWindow",{"handle":opt});m.call("WebDriver:Navigate",{"url":options});poll(lambda:m.js("return !document.querySelector('#capture-revoke').disabled"),8);pointer('#capture-revoke');poll(lambda:m.js("return !document.querySelector('#capture-enable').disabled"),8)
+  print("PASS Zen camera native deny -> explicit grant -> fresh tab capture -> revoke via options",flush=True);raise SystemExit(0)
+ if os.environ.get("EAGLE_TEST_SNAPSHOT_STATUS_ONLY"):
+  cam="#card .eagle-native-snapshot"
+  rows.extend([{"id":"ordinary","name":"ordinary PNG","ext":"png","url":"https://x.com/fixture/status/101","isDeleted":False},{"id":"old-redraw","name":"@fixture 101 2026-01-03T00-00-00.000Z 可见内容快照","ext":"png","url":"https://x.com/fixture/status/101","isDeleted":False},{"id":"old-native","name":"@fixture 102 2026-01-03T00-00-00.000Z 原帖快照","ext":"png","url":"https://x.com/fixture/status/102","isDeleted":False}])
+  def nav(id):
+   m.call("WebDriver:Navigate",{"url":origin+"/?post="+id});poll(lambda:m.js("return !!document.querySelector('#card .eagle-native-snapshot')"),10)
+  def saved():return m.js("return document.querySelector('#card .eagle-native-snapshot')?.classList.contains('eagle-saved')")
+  def receipt():return m.js("return document.querySelector('.eagle-native-toast')?.dataset.nativeState==='receipt'")
+  nav("102");poll(saved,12);old=len(sent);pointer(cam);poll(lambda:m.js("return document.querySelector('.eagle-native-toast')?.dataset.nativeState==='existing'"),10);assert len(sent)==old
+  nav("101");time.sleep(1);assert not saved();pointer(cam);poll(receipt,20);poll(saved,12);assert len(sent)==old+1,(sent,rows)
+  row=next(r for r in rows if r['id']=="fixture-"+str(len(sent)));assert row['url'].endswith('/101') and row['ext']=="png" and '原帖快照' in row['name']
+  nav("101");poll(saved,12);old=len(sent);pointer(cam);poll(lambda:m.js("return document.querySelector('.eagle-native-toast')?.dataset.nativeState==='existing'"),10);assert len(sent)==old
+  rows.remove(row);poll(lambda:not saved(),14);pointer(cam);poll(receipt,20);assert len(sent)==old+1;poll(saved,12)
+  # Exact library switch with same visible post: no cross-library green or duplicate.
+  library_path="other-fixture.library";rows.clear();poll(lambda:not saved(),14);pointer(cam);poll(receipt,20);assert len(sent)==old+2
+  print("PASS Zen actual camera old native / ordinary PNG / redraw / verified receipt / revisit / deletion / library switch",flush=True);raise SystemExit(0)
  if os.environ.get("EAGLE_TEST_OCCLUSION_PRECISION_ONLY"):
   from PIL import Image
   def run(kind,expected):
-   m.call('WebDriver:Navigate',{'url':origin+'/?post=101'});poll(lambda:m.js("return !!document.querySelector('#card .eagle-native-snapshot')"),8)
+   rows.clear();m.call('WebDriver:Navigate',{'url':origin+'/?post=101'});poll(lambda:m.js("return !!document.querySelector('#card .eagle-native-snapshot')"),8)
    g=m.js("""let kind=arguments[0],a=document.querySelector('#card');a.style.marginTop=kind==='touch'?'100.9375px':'100.390625px';const r=a.getBoundingClientRect(),e=document.createElement('div');e.id='tiny-obstruction';e.style.cssText='position:fixed;z-index:9999;pointer-events:none;background:rgb(255,0,255);left:'+(r.left+50)+'px;top:50px;width:200px;height:'+(kind==='touch'?r.top-50:kind==='outside'?50.640625:105)+'px';if(kind==='empty')e.style.clipPath='inset(0 100% 0 0)';if(kind==='composer'){a.style.marginTop='0';e.style.cssText='height:100.9375px;width:352px;margin:0 20px;background:rgb(255,0,255)';a.before(e)}else if(kind==='toplayer'){e.style.clipPath='inset(0 100% 0 0)';let child=document.createElement('div');child.setAttribute('popover','manual');child.style.cssText='position:fixed;inset:auto;left:'+ (r.left+60)+'px;top:'+(r.top+40)+'px;width:40px;height:30px;background:#f0f;pointer-events:none';e.append(child);document.body.append(e);child.showPopover()}else document.body.append(e);return {card:a.getBoundingClientRect().toJSON(),overlay:e.getBoundingClientRect().toJSON(),dpr:devicePixelRatio};""",[kind]);old=len(sent);pointer('#card .eagle-native-snapshot')
    if expected:
     poll(lambda:m.js("return document.querySelector('.eagle-native-toast')?.dataset.nativeState==='receipt'"),15);assert len(sent)==old+1;im=Image.open(io.BytesIO(base64.b64decode(sent[-1]['url'].split(',',1)[1]))).convert('RGB');assert (255,0,255) not in {c for _,c in im.getcolors(im.width*im.height)};assert not any(abs(r-b)<=8 and g<min(r,b)-8 for r,g,b in im.crop((0,0,im.width,4)).getdata()),'header antialias leaked into first rows'
    else:
-    poll(lambda:m.js("return document.querySelector('.eagle-native-toast')?.dataset.nativeState==='error'"),10);assert len(sent)==old;assert '08' in m.js("return document.querySelector('.eagle-native-diagnostic').textContent")
+    poll(lambda:m.js("return document.querySelector('.eagle-native-toast')?.dataset.nativeState==='error'"),10);assert len(sent)==old;msg=m.js("return document.querySelector('.eagle-native-diagnostic').textContent");assert ('08.05' if kind=='toplayer' else '08.03') in msg and 'px' in msg,msg
    print('ZEN precision overlay',kind,expected,g,flush=True)
   run('outside',True);run('empty',True);run('overlap',False);run('toplayer',False)
   run('touch',True);run('composer',True)
