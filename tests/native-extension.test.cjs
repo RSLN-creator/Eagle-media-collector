@@ -1,0 +1,168 @@
+const test=require("node:test"), assert=require("node:assert/strict"),fs=require("node:fs"),path=require("node:path"),{execFileSync}=require("node:child_process");
+const root=path.resolve(__dirname,".."),ext=path.join(root,"native-extension");
+const P=require("../native-extension/policy"), M=require("../native-extension/migration");
+function get(url,extra={}){return P.request({method:"GET",url,...extra})}
+function post(path,payload){return P.request({method:"POST",url:"http://localhost:41595"+path,data:JSON.stringify(payload)})}
+test("native permission scope and request allowlist",()=>{
+  const manifest=JSON.parse(fs.readFileSync(path.join(ext,"manifest.json"),"utf8"));
+  assert.equal(manifest.version,"4.0.3");
+  assert.equal(manifest.manifest_version,3);
+  assert.equal(manifest.browser_specific_settings.gecko.strict_min_version,"128.0");
+  assert.ok(manifest.permissions.includes("activeTab"));
+  assert.equal(manifest.commands["save-native-post"].suggested_key.default,"Alt+Shift+S");
+  assert.ok(!manifest.permissions.includes("tabs")&&!manifest.permissions.includes("cookies")&&!manifest.permissions.includes("webRequest"));
+  assert.ok(!JSON.stringify(manifest).includes("<all_urls>"));
+  assert.ok(P.permittedPage("https://x.com/fixture/status/101"));
+  assert.ok(!P.permittedPage("https://x.com.attacker.invalid/"));
+  assert.ok(!P.permittedPage("http://localhost:41595"));
+  assert.ok(!P.permittedPage("https://x.com:81/"));
+  for(const endpoint of ["/api/v2/library/info","/api/library/info","/api/item/list?limit=100&offset=0&orderBy=CREATEDATE","/api/folder/list","/api/tag/list","/api/item/info?id=abc"]){
+    assert.doesNotThrow(()=>get("http://localhost:41595"+endpoint));
+  }
+  for(const endpoint of ["http://localhost:41596/api/library/info","http://127.0.0.1:41595/api/library/info","http://localhost:41595/api/item/list?limit=999999&offset=0&orderBy=CREATEDATE","http://localhost:41595/api/item/delete","http://localhost:41595/api/item/info?id=abc&id=def","https://evil.invalid/a","https://pbs.twimg.com.attacker.invalid/media/a"]){
+    assert.throws(()=>get(endpoint,{responseType:"arraybuffer"}));
+  }
+  assert.doesNotThrow(()=>get("https://pbs.twimg.com/media/a.jpg?name=orig",{responseType:"arraybuffer"}));
+  assert.doesNotThrow(()=>get("https://pbs.twimg.com/card_img/1234/abc.jpg?name=orig",{responseType:"arraybuffer"}));
+  assert.throws(()=>get("https://pbs.twimg.com/media/a.jpg"));
+});
+test("write endpoints validate source, media domain, data and fields",()=>{
+  const data={url:"https://pbs.twimg.com/media/AAA.jpg?name=orig",website:"https://x.com/author/status/101/photo/1",name:"Fixture",notification:true,tags:["@author"],folderId:"folder"};
+  assert.doesNotThrow(()=>post("/api/item/addFromURL",data));
+  assert.doesNotThrow(()=>post("/api/item/addFromURL",{...data,url:"https://video.twimg.com/ext_tw_video/123/pu/vid/720x720/AAA.mp4"}));
+  assert.doesNotThrow(()=>post("/api/folder/create",{folderName:"2026-Q4",parent:"root"}));
+  for(const p of [{...data,url:"http://localhost:9999/sensitive"},{...data,url:"https://pbs.twimg.com.evil.invalid/media/a"},{...data,url:"file:///C:/private"},{...data,url:"data:text/html;base64,SGVsbG8="},{...data,website:"https://evil.invalid/status/101"},{...data,website:"https://x.com/author/status/101#eagle-snapshot"},{...data,untrusted:"extra"}]){
+    assert.throws(()=>post("/api/item/addFromURL",p));
+  }
+  assert.throws(()=>post("/api/item/delete",{id:"a"}));
+});
+test("native rectangle uses inward document coordinates and rejects partial/pinch captures",()=>{
+  const sample={left:23.4,top:30.5,right:423.4,bottom:350.5,scrollX:0,scrollY:150.25,viewportWidth:1024,viewportHeight:768,scale:1.5};
+  assert.deepEqual(P.geometry(sample),{rect:{x:24,y:181,width:399,height:319},scale:1.5});
+  assert.deepEqual(P.geometry({...sample,bottom:900,documentHeight:1500,allowBelow:true}),{rect:{x:24,y:181,width:399,height:869},scale:1.5});
+  assert.throws(()=>P.geometry({...sample,bottom:900,documentHeight:1000,allowBelow:true}));
+  for(const change of [{left:-.01},{top:-1},{bottom:800},{right:1100},{visualScale:2},{visualX:4},{scale:.4},{scale:5}]){
+    assert.throws(()=>P.geometry({...sample,...change}));
+  }
+});
+test("native API scale compensates page zoom while expected PNG remains CSS DPR",()=>{
+  const c={rect:{x:21,y:194,width:352,height:1251},scale:1.5789473684210527};
+  const opts=P.captureOptions(c,1.25);assert.equal(opts.scale,c.scale/1.25);assert.deepEqual(opts.rect,c.rect);assert.equal(c.scale,1.5789473684210527);
+  assert.equal(P.captureOptions({...c,scale:.8695652173913043},.7).scale,.8695652173913043/.7);
+  assert.throws(()=>P.captureOptions(c,0),/缩放/);
+});
+test("native PNG verifies exact dimensions; whole-viewport fallback is rejected",()=>{
+  const header=Buffer.alloc(24);Buffer.from([137,80,78,71,13,10,26,10]).copy(header);
+  header.writeUInt32BE(13,8);header.write("IHDR",12);header.writeUInt32BE(600,16);header.writeUInt32BE(480,20);
+  const png="data:image/png;base64,"+header.toString("base64");
+  assert.equal(P.checkImage(png,{rect:{width:400,height:320},scale:1.5}),true);
+  assert.throws(()=>P.checkImage(png,{rect:{width:1024,height:768},scale:1}),/预期约 1024×768，实际 600×480/);
+  assert.throws(()=>P.checkImage("data:image/jpeg;base64,AA==",{rect:{width:400,height:320},scale:1.5}));
+});
+test("explicit settings migration preserves existing OFF, unknown keys ignored, invalid rejects",()=>{
+  assert.deepEqual({...M.validate({schema:1,values:{showNativeScreenshotIcon:false,showSavePostIcon:false,hidePromoted:false,notificationMode:"official",authorRootId:"root",authorGroupEnabled:true,authorQuarterEnabled:true,ignored:0}})},
+    {showNativeScreenshotIcon:false,hidePromoted:false,notificationMode:"official",authorRootId:"root",authorGroupEnabled:true,authorQuarterEnabled:true});
+  assert.throws(()=>M.validate({hidePromoted:"false"}));
+  assert.throws(()=>M.validate({schema:2,values:{}}));
+  assert.throws(()=>M.validate({assetReceipts:[[1,{itemId:"a"}]]}));
+});
+test("generated extension shares collector logic, strips redraw and untrusted public seam, includes MIT",()=>{
+  execFileSync(process.execPath,[path.join(ext,"build.cjs")]);
+  const dist=path.join(ext,"dist"),code=fs.readFileSync(path.join(dist,"collector.js"),"utf8");
+  for(const unit of ["function composeCollage","function handleClick","function ensureGroupedAuthorFolder","function submitNativeSnapshot","function nativeSnapshotButton","EagleAdapter.lock(","function measureNative","EagleAdapter.ready.then","EagleAdapter.subscribe(","function nativeExactVideo(","function nativeApplyCameraSetting(","if(!ev.isTrusted)return;"]){assert.ok(code.includes(unit),unit);}
+  for(const unit of ["navigator.locks.request(","function renderVisibleSnapshot","function saveVisibleSnapshot","function snapshotTarget","window.__eagleMedia =","GM_registerMenuCommand(","nativeQuickActions(","const snapshotBtn="])assert.ok(!code.includes(unit),unit);
+  assert.equal((code.match(/EagleAdapter\.subscribe\(/g)||[]).length,1);
+  assert.ok(code.indexOf("EagleAdapter.subscribe(")>code.indexOf("let syncTimer = null;"));
+  assert.ok(fs.readFileSync(path.join(dist,"LICENSE"),"utf8").includes("Frostleaf0929"));
+  assert.ok(fs.readFileSync(path.join(dist,"ATTRIBUTION.txt"),"utf8").includes("No official Eagle extension code"));
+  for(const file of ["collector.js","policy.js","adapter.js","observer.js","background.js","archive-lock.js","options.js","migration.js"])execFileSync(process.execPath,["--check",path.join(dist,file)]);
+});
+
+
+test("archive coordinator serializes same folder across independent extension ports and refuses ambiguous retries",()=>{
+  const Locks=require("../native-extension/archive-lock");
+  function fake(){
+    let event,disconnect;const messages=[];
+    return {messages,onMessage:{addListener(fn){event=fn;}},onDisconnect:{addListener(fn){disconnect=fn;}},
+      postMessage:m=>messages.push(m),send:m=>event(m),drop:()=>disconnect()};
+  }
+  const arbiter=new Locks(P.lockKey),a=fake(),b=fake(),c=fake(),d=fake();
+  const key=["archive","library-A","root","2026-Q1"];
+  for(const port of [a,b,c,d])arbiter.attach(port);
+  a.send({kind:"acquire",key});b.send({kind:"acquire",key});
+  assert.equal(a.messages.at(-1).kind,"granted");assert.equal(b.messages.length,0);
+  c.send({kind:"acquire",key:["archive","library-B","root","2026-Q1"]});
+  assert.equal(c.messages.at(-1).kind,"granted");
+  a.send({kind:"release",success:true});
+  assert.equal(a.messages.at(-1).kind,"released");assert.equal(b.messages.at(-1).kind,"granted");
+  b.drop();d.send({kind:"acquire",key});
+  assert.equal(d.messages.at(-1).kind,"error");
+  assert.match(d.messages.at(-1).error,/未确认/);
+  c.send({kind:"release",success:true});
+  assert.throws(()=>P.lockKey(["arbitrary","library","root","F"]));
+  assert.throws(()=>P.lockKey(["archive","L","", "F"]));
+});
+test("archive coordinator failed owner releases but blocks queued duplicate create",()=>{
+  const Locks=require("../native-extension/archive-lock");
+  const make=()=>{let fn;const messages=[];return {messages,onMessage:{addListener(f){fn=f}},onDisconnect:{addListener(){}},postMessage(m){messages.push(m)},send(m){fn(m)}};};
+  const locks=new Locks(P.lockKey),a=make(),b=make(),key=["author","L","folder","fixture"];
+  locks.attach(a);locks.attach(b);a.send({kind:"acquire",key});b.send({kind:"acquire",key});
+  a.send({kind:"release",success:false});assert.equal(a.messages.at(-1).kind,"released");assert.equal(b.messages.at(-1).kind,"error");
+});
+test("native snapshot direct routing ignores category dialog, preserves author priority and verifies last folder",async()=>{
+  const vm=require("node:vm"),src=fs.readFileSync(path.join(ext,"native-snapshot.js"),"utf8");
+  const fn=src.slice(src.indexOf("  function nativeFolderPath("),src.indexOf("  function nativeTerminal("));
+  const ctx={getFolders:async()=>[{id:"a",name:"Archive",children:[{id:"b",name:"Folder"}]}],prepareSaveExtra:async x=>({...x,folderId:"author-route",folderPrepared:true}),actionText:(a)=>a};
+  vm.createContext(ctx);vm.runInContext(fn+"\nthis.route=nativeDirectRoute;this.path=nativeFolderPath;",ctx);
+  assert.equal((await ctx.route({authorFolderEnabled:true,rememberFolder:true,lastFolderId:"b",askCategory:true})).folderId,"author-route");
+  assert.equal((await ctx.route({rememberFolder:true,lastFolderId:"b",askCategory:true})).folderId,"b");
+  assert.equal(ctx.path(await ctx.getFolders(),"b"),"Archive / Folder");
+  assert.equal((await ctx.route({rememberFolder:false,lastFolderId:"b"})).folderId,undefined);
+  await assert.rejects(ctx.route({rememberFolder:true,lastFolderId:"missing"}),/当前 Eagle 库/);
+});
+test("native snapshot direct dispatch confirms baseline and does not claim acceptance as receipt",async()=>{
+  const vm=require("node:vm"),src=fs.readFileSync(path.join(ext,"native-snapshot.js"),"utf8");
+  const fn=src.slice(src.indexOf("  async function submitNativeSnapshot("),src.indexOf("  function explainNativeSnapshot("));
+  function scenario({accepted=true,epoch=1,baseline=true,receipt=false}={}){
+    let submits=0,receipts=0,terminal=[];
+    const selection={token:"t",article:{},status:{id:"101",url:"https://x.com/fixture/status/101"},profile:{handle:"fixture"},published:{value:"2026-01-02"},capturedAt:"2026-01-03T00:00:00Z",clickEpoch:1,options:{askCategory:true}};
+    const ctx={nativeSelection:selection,nativeMatch:()=>true,EaglePolicy:{checkImage(){}},snapshotJobs:new Set(),snapshotPending:new Set(),
+      snapshotFileName:()=>"name",nativeDirectRoute:async()=>({folderId:"route"}),ensureCurrentLibrary:async()=>{},library:{epoch},actionText:(a)=>a,
+      snapshotReceiptKeys:async()=>baseline?new Set():null,nativeToast(){},nativeRouteFailure:(message)=>message,submitOne:async()=>{submits++;return {started:accepted,error:accepted?null:"fixture rejected"};},
+      nativeReceipt:async()=>{receipts++},nativeTerminal:(...v)=>terminal.push(v),
+      confirmAll:async entries=>{if(receipt)entries[0].item={id:"actual",ext:"png"};},trackPendingSaveEntries(){}};
+    vm.createContext(ctx);vm.runInContext(fn+"\nthis.accept=acceptNative;",ctx);
+    return {ctx,call:()=>ctx.accept({token:"t",capture:{},data:"private-png"}),stats:()=>({submits,receipts,terminal})};
+  }
+  const good=scenario({receipt:true});assert.equal((await good.call()).state,"submitted");await new Promise(r=>setImmediate(r));assert.equal(good.stats().receipts,1);
+  const pending=scenario();assert.equal((await pending.call()).state,"submitted");assert.equal(pending.stats().receipts,0);
+  const bad=scenario({accepted:false});assert.deepEqual({...await bad.call()},{ok:false,error:"fixture rejected"});assert.equal(bad.stats().receipts,0);
+  const switched=scenario({epoch:2});assert.equal((await switched.call()).ok,false);assert.equal(switched.stats().submits,0);
+  const noBaseline=scenario({baseline:false});assert.equal((await noBaseline.call()).ok,false);assert.equal(noBaseline.stats().submits,0);
+});
+
+test("native video posterless evidence requires complete raw single media plus exactly one visible player",()=>{
+  const vm=require("node:vm"),src=fs.readFileSync(path.join(ext,"native-video-exact.js"),"utf8");
+  const id=u=>String(u||"").match(/ext_tw_video(?:_thumb)?\/(\d+)/)?.[1]||null;
+  const ctx={getComputedStyle:()=>({display:"block",visibility:"visible",opacity:"1",contentVisibility:"visible"}),
+    EaglePolicy:P,mediaIdOf:id,isPlainMp4:u=>/\.mp4(?:\?|$)/.test(u),VIDEO_POSTER_SEL:"img"};
+  vm.createContext(ctx);vm.runInContext(src+"\nthis.proof=nativeSingleVideoProof;this.exact=nativeExactVideo;",ctx);
+  function player({parent=null,poster="",tag="video"}={}){
+    const node={parentElement:parent,currentSrc:"blob:https://x.com/fixture",getClientRects:()=>[{}],
+      getAttribute:key=>key==="poster"?poster:null,querySelectorAll:()=>[],matches:selector=>selector==="video"&&tag==="video"||selector.includes('videoPlayer')&&tag==="videoPlayer",
+      contains(other){for(let p=other;p;p=p.parentElement)if(p===node)return true;return false;}};
+    return node;
+  }
+  const entry={type:"video",url:"https://video.twimg.com/ext_tw_video/123/pu/vid/1280x720/a.mp4",poster:"https://pbs.twimg.com/ext_tw_video_thumb/123/pu/img/a.jpg"};
+  const partial=[entry],full=Object.assign([entry],{complete:true});
+  const container=player({tag:"videoPlayer"}),one=player({parent:container}),second=player({parent:container});
+  const exact=player({poster:entry.poster}),unknown=player({poster:"https://pbs.twimg.com/ext_tw_video_thumb/999/pu/img/a.jpg"});
+  assert.equal(ctx.proof(partial,[container,one]),false);
+  assert.equal(ctx.exact(one,partial,false),null);
+  assert.equal(ctx.proof(full,[container,one]),true);
+  assert.equal(ctx.exact(one,full,true).url,entry.url);
+  assert.equal(ctx.proof(full,[container,one,second]),false);
+  assert.equal(ctx.proof(full,[unknown]),false);
+  assert.equal(ctx.exact(unknown,full,false),null);
+  assert.equal(ctx.exact(exact,partial,false).url,entry.url);
+});

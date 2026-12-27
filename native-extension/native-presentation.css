@@ -1,0 +1,53 @@
+/* Native extension only: fixed center status, full cached thumbnails and four
+   restrained settings groups. Keep the stable userscript unmodified. */
+.eagle-save-preview,.eagle-native-toast,.eagle-collage-result.show-error{
+  left:50%;right:auto;top:auto;
+  bottom:calc(15vh + var(--eagle-notice-offset,0px));
+  bottom:calc(15dvh + var(--eagle-notice-offset,0px));
+  transform:translateX(-50%);box-sizing:border-box;
+}
+.eagle-save-preview{
+  width:max-content;max-width:min(300px,calc(100vw - 16px));
+  transform:translate(-50%,5px);
+  transition:opacity .16s ease,transform .16s ease,visibility 0s linear .16s;
+}
+.eagle-save-preview.show{transform:translate(-50%,0);transition-delay:0s;}
+@media (prefers-reduced-motion:reduce){.eagle-save-preview,.eagle-save-preview.show{transition:none;transform:translateX(-50%);}}
+.eagle-native-toast{width:max-content;max-width:min(480px,calc(100vw - 32px));}
+.eagle-sp-thumbs{gap:6px;flex-wrap:wrap;}
+.eagle-sp-thumb{box-sizing:border-box;padding:3px;flex:0 1 58px;min-width:40px;}
+.eagle-sp-thumb.single{flex:0 1 92px;}
+.eagle-sp-thumb + .eagle-sp-thumb{margin-left:0;box-shadow:none;}
+.eagle-sp-thumb :is(img,canvas){width:100%;height:100%;object-fit:contain;}
+.eagle-sp-more{margin-left:0;flex:0 0 auto;}
+.eagle-sp-status{white-space:normal;overflow:visible;overflow-wrap:anywhere;}
+.eagle-collage-stage{
+  box-sizing:border-box;min-height:min(220px,40vh);min-height:min(220px,40dvh);
+  max-height:none;overflow:visible;
+}
+.eagle-collage-stage canvas{
+  min-width:0;min-height:0;max-width:100%;
+  max-height:min(58vh,max(80px,calc(100vh - 180px)));
+  max-height:min(58dvh,max(80px,calc(100dvh - 180px)));
+  width:auto;height:auto;object-fit:contain;border-radius:0;
+}
+/* A mild tint is a group affordance, not a new decoration. Existing theme
+   tokens continue to determine text and interactive controls. */
+.eagle-settings .eagle-settings-group[data-section="capture"]{background:#f3f8fc;border-color:#dbe7f1;}
+.eagle-settings .eagle-settings-group[data-section="organize"]{background:#f3f8f4;border-color:#dae9e0;}
+.eagle-settings .eagle-settings-group[data-section="names"]{background:#f8f5fc;border-color:#e7dff1;}
+.eagle-settings .eagle-settings-group[data-section="notes"]{background:#fbf8f1;border-color:#eee4d4;}
+.eagle-panel.eagle-settings.eagle-theme-dark .eagle-settings-group[data-section="capture"]{background:#18242e;border-color:#354653;}
+.eagle-panel.eagle-settings.eagle-theme-dark .eagle-settings-group[data-section="organize"]{background:#18271f;border-color:#34493b;}
+.eagle-panel.eagle-settings.eagle-theme-dark .eagle-settings-group[data-section="names"]{background:#251f2d;border-color:#463c52;}
+.eagle-panel.eagle-settings.eagle-theme-dark .eagle-settings-group[data-section="notes"]{background:#29241b;border-color:#514631;}
+@media (forced-colors:active){
+   .eagle-panel.eagle-settings .eagle-settings-group[data-section],.eagle-panel.eagle-settings.eagle-theme-dark .eagle-settings-group[data-section]{background:Canvas;border-color:CanvasText;}
+}
+
+/* Native X uses the same restrained brand disk around its actions; state
+   foreground colors (saved, busy, failed) remain independent. */
+.eagle-bar-btn:hover::before,.eagle-bar-btn:focus-visible::before{
+  background-color:rgba(29,155,240,.10);
+  background-color:var(--eagle-native-hover-bg,color-mix(in srgb,var(--x-fg-brand,#1D9BF0) 10%,transparent));
+}
