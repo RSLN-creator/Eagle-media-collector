@@ -1,0 +1,80 @@
+{
+  "manifest_version": 3,
+  "name": "Eagle X Collector — Native Preview",
+  "version": "4.0.6",
+  "description": "Experimental unified X media collector and browser-native post capture for Firefox/Zen.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "eagle-x-collector-native-preview@rsln-creator.invalid",
+      "strict_min_version": "128.0"
+    }
+  },
+  "permissions": [
+    "activeTab",
+    "menus",
+    "storage"
+  ],
+  "host_permissions": [
+    "https://x.com/*",
+    "https://twitter.com/*",
+    "https://fixupx.com/*",
+    "https://fxtwitter.com/*",
+    "https://vxtwitter.com/*",
+    "http://localhost/*",
+    "https://pbs.twimg.com/*"
+  ],
+  "background": {
+    "scripts": [
+      "policy.js",
+      "archive-lock.js",
+      "background.js"
+    ]
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://x.com/*",
+        "https://twitter.com/*",
+        "https://fixupx.com/*",
+        "https://fxtwitter.com/*",
+        "https://vxtwitter.com/*"
+      ],
+      "js": [
+        "observer.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": [
+        "https://x.com/*",
+        "https://twitter.com/*",
+        "https://fixupx.com/*",
+        "https://fxtwitter.com/*",
+        "https://vxtwitter.com/*"
+      ],
+      "js": [
+        "policy.js",
+        "adapter.js",
+        "collector.js"
+      ],
+      "run_at": "document_start",
+      "world": "ISOLATED"
+    }
+  ],
+  "action": {
+    "default_title": "Eagle X Collector — 保存选中原帖截图"
+  },
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": true
+  },
+  "commands": {
+    "save-native-post": {
+      "suggested_key": {
+        "default": "Alt+Shift+S"
+      },
+      "description": "保存选中原帖截图 / Save selected post screenshot"
+    }
+  }
+}
