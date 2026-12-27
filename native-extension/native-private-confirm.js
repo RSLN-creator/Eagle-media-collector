@@ -11,7 +11,7 @@
     if(msg?.kind!=="review"||ready)return;ready=true;
     if(msg.mode==="category"){
       document.getElementById("heading").textContent="确认收藏到 Eagle";status.textContent="确认后才向本地 Eagle 提交以下内容。";
-      add("选中数量",msg.category?.count||0);if(msg.category?.author?.handle)add("原帖作者","@"+msg.category.author.handle);add("文件名",msg.choice?.name||msg.category?.previewName||"");add("保存目录",msg.choice?.autoAuthorFolder?"自动按作者归档":(msg.folderLabel||msg.choice?.folderId||"未分类"));add("标签",(msg.choice?.tags||[]).join("、"));if(msg.choice?.annotation)add("备注",msg.choice.annotation);
+      add("选中数量",msg.category?.count||0);if(msg.category?.author?.handle)add("原帖作者","@"+msg.category.author.handle);add("文件名",msg.choice?.name||msg.category?.previewName||"");add("保存目录",msg.folderLabel||(msg.choice?.autoAuthorFolder?"自动按作者归档":msg.choice?.folderId||"未分类"));add("标签",(msg.choice?.tags||[]).join("、"));if(msg.choice?.annotation)add("备注",msg.choice.annotation);
     }else{document.getElementById("heading").textContent="确认收藏设置";status.textContent="以下设置会改变后续收藏方式，仅确认后保存。";for(const [key,value] of Object.entries(msg.changes||{}))add(labels[key]||key,key==="authorRootId"&&msg.folderLabel?msg.folderLabel+" ("+value+")":value);}
     approve.disabled=false;
   });}catch{status.textContent="操作已失效，请回到原帖重试。";}

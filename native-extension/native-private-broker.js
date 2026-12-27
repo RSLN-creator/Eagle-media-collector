@@ -212,7 +212,15 @@
       try{
         const [tab]=await browser.tabs.query({active:true,lastFocusedWindow:true});
         record=[...nativeFrameRequests.values()].find(r=>!r.closed&&r.proposal&&r.confirmToken===match&&r.source.sender.tab.id===tab?.id&&Date.now()<r.proposal.expires);
-        if(!record||record.confirm){if(!record&&Number.isInteger(tab?.id))await browser.action.setPopup({tabId:tab.id,popup:""}).catch(()=>{});port.postMessage({kind:"unavailable"});return;}
+        if(!record||record.confirm){
+          if(!record&&Number.isInteger(tab?.id)){
+            // A stale popup may have opened while another tab owns a newer
+            // proposal. Never clear that tab's unrelated confirmation.
+            const configured=await browser.action.getPopup({tabId:tab.id}).catch(()=>"");
+            if(configured===nativeConfirmURL()+"#"+match)await browser.action.setPopup({tabId:tab.id,popup:""}).catch(()=>{});
+          }
+          port.postMessage({kind:"unavailable"});return;
+        }
         record.confirm=port;const p=record.proposal;
         port.postMessage({kind:"review",mode:record.mode,category:record.category,choice:p.choice,changes:p.changes,folderLabel:p.folderLabel});
       }catch{nativeFrameFinish(record);try{port.disconnect();}catch{}}

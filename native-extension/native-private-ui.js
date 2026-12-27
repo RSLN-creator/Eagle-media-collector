@@ -109,7 +109,7 @@
         if(EagleFrame.mode()==="settings"){nativePrivateSettingsPanel(null);return;}
         const request=EagleFrame.category();if(!request)throw Error("No active private selection");
         const placeholders=Array.from({length:request.count},()=>({type:"image",url:"",sourceStatus:request.mixedSources?{}:null}));
-        nativePrivateCategoryPanel(placeholders,null,async choice=>{await EagleFrame.complete(choice,EagleAdapter.frameChanges(),{folderLabel:String(document.querySelector(".eagle-select-btn")?.textContent||"").trim().slice(0,512)});},request.previewName,{annotation:request.annotation,authorProfile:request.author,authorFolderEnabled:request.authorFolderEnabled});return;
+        nativePrivateCategoryPanel(placeholders,null,async (choice,review)=>{await EagleFrame.complete(choice,EagleAdapter.frameChanges(),review);},request.previewName,{annotation:request.annotation,authorProfile:request.author,authorFolderEnabled:request.authorFolderEnabled});return;
       }
       if(location.hash==="#settings"){nativePrivateSettingsPanel(null);return;}
       const match=location.hash.match(/^#category-([a-f0-9-]{36})$/i);

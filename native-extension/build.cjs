@@ -88,7 +88,7 @@ once('      hint.textContent = "已恢复默认";','      updateRootHelp();hint.
 
 once('    function close() {\n      mask.remove();\n      document.removeEventListener("keydown", onKey, true);\n      document.removeEventListener("click", onDocClick);','    function close() {\n      nativeClosePrivateCategory();mask.remove();\n      document.removeEventListener("keydown", onKey, true);\n      document.removeEventListener("click", onDocClick);');
 once('    ok.addEventListener("click", async () => {\n      const extra = {','    ok.addEventListener("click", async () => {\n      nativePrivateCategoryConfirmed=true;\n      const extra = {');
-once('      close();\n      await onConfirm(extra);','      if(nativeFramedPage()){ok.disabled=true;await onConfirm(extra);return;}\n      close();\n      await onConfirm(extra);');
+once('      close();\n      await onConfirm(extra);','      const review=Object.freeze({folderLabel:String(folderLabel.textContent||"").trim().slice(0,512)});\n      if(nativeFramedPage()){ok.disabled=true;await onConfirm(extra,review);return;}\n      close();\n      await onConfirm(extra,review);');
 // Raw failures remain in the isolated collector until sent to browser chrome.
 // Preserve original duplicate and rate-limit checks, then sanitize DOM tips.
 once('    const reason = String(failed[0]?.error || "未知原因").replace(/\\s+/g, " ").trim().slice(0, 60);','    if(failed.length)nativeReportPrivateError(failed[0]?.error);\n    const reason = nativeSafeMediaFailure(failed[0]?.error);');
