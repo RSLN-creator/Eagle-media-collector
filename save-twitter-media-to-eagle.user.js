@@ -80,6 +80,8 @@
     notificationMode: "both", // v3.6.x always requested both native and custom notices
     actionLanguage: "zh-CN",
     authorTag: false,
+    authorFolderEnabled: false,
+    authorRootId: "",
     nameTemplate: DEFAULT_TEMPLATE,
     lastFolderId: "",
     lastTags: "",
@@ -1183,8 +1185,9 @@
     return res.json();
   }
 
-  function saveToEagle(url, name, extra, article) {
+  async function saveToEagle(url, name, extra, article) {
     const art = article || null;
+    extra = await prepareSaveExtra(extra, art);
     const status = art ? getStatusInfo(art) : null;
     const website = status?.url || "";
     // Keep Eagle's native download notification; the in-page preview is only an
@@ -2916,6 +2919,13 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     const total = targets.length;
     const results = [];
     const saveStatus = getStatusInfo(article);
+    try { extra = await prepareSaveExtra(extra, article); }
+    catch (error) {
+      btn.classList.remove("eagle-busy"); btn.classList.add("eagle-fail");
+      const message = actionText("自动归档失败：", "Auto-folder unavailable: ") + String(error?.message || error);
+      preview.status(message, 5000); flashButtonTip(btn, message, 5000);
+      return; // never silently save to the wrong location
+    }
     const excludedKeys = await snapshotReceiptKeys();
     const plans = targets.map((t) => ({
       url: t.url,
@@ -4155,6 +4165,29 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     addSwitch(card3, "originalAndTranslation", "原文与翻译",
       "{full-text} 使用原文；Eagle 注释（备注）自动加上翻译后的文本（X 显示翻译时）。");
     addSwitch(card3, "authorTag", "添加作者标签", "可选：保存时添加稳定的 @用户名 标签，不修改已有收藏。");
+    addSwitch(card3, "authorFolderEnabled", "按作者自动归档", "仅新保存项目：在选定的已有根目录下按作者创建或复用子文件夹；手动选择优先。", () => refreshAuthorRootChoices());
+    addChoice(card3, "authorRootId", "作者归档根目录", "选择 Eagle 中已有文件夹。不会自动创建根目录、移动或整理历史收藏。", [["", "请选择根目录"]], () => String(getCfg("authorRootId") || ""));
+    const rootSelect = choiceMap.authorRootId.select;
+    let rootChoiceLoading = false;
+    async function refreshAuthorRootChoices() {
+      if (rootChoiceLoading) return;
+      rootChoiceLoading = true;
+      try {
+        const list = await getFolders(true);
+        if (!rootSelect.isConnected) return;
+        const saved = String(getCfg("authorRootId") || "");
+        rootSelect.replaceChildren();
+        const option = document.createElement("option"); option.value = ""; option.textContent = "请选择已有根目录"; rootSelect.appendChild(option);
+        for (const f of flattenFolders(list, 0)) {
+          const o = document.createElement("option"); o.value = f.id; o.textContent = f.name; rootSelect.appendChild(o);
+        }
+        if (saved && !Array.from(rootSelect.options).some((o) => o.value === saved)) {
+          const missing = document.createElement("option"); missing.value = saved; missing.textContent = "原目录暂不可用（请重新选择）"; rootSelect.appendChild(missing);
+        }
+        rootSelect.value = saved;
+      } finally { rootChoiceLoading = false; }
+    }
+    rootSelect.addEventListener("focus", refreshAuthorRootChoices);
     body.appendChild(card3);
 
     panel.appendChild(body);
@@ -4178,6 +4211,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     document.body.appendChild(mask);
     mask.setAttribute("aria-labelledby", "eagle-settings-title");
     initDialog(mask, panel, panel.querySelector(".eagle-btn.primary") || null);
+    if (getCfg("authorFolderEnabled")) refreshAuthorRootChoices();
 
     function updatePreview() {
       const tg = collectTargets(article);
@@ -4235,8 +4269,8 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
   let foldersCache = null;
   let tagsCache = null;
 
-  async function getFolders() {
-    if (foldersCache) return foldersCache;
+  async function getFolders(fresh = false) {
+    if (foldersCache && !fresh) return foldersCache;
     try {
       foldersCache = ((await apiGet("/api/folder/list")) || {}).data || [];
       return foldersCache;
@@ -4257,6 +4291,71 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
       if (f.children && f.children.length) out.push(...flattenFolders(f.children, depth + 1));
     }
     return out;
+  }
+
+  const AUTO_AUTHOR_FOLDER = "__eagle_auto_author__";
+  const authorFolderJobs = new Map();
+  function authorFolderName(profile) {
+    const handle = validHandle(profile?.handle).toLowerCase();
+    if (!handle) return "";
+    const display = Array.from(String(profile.display || "").normalize("NFC").replace(/[<>:"/\\|?*\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g, "_").replace(/\s+/g, " ").trim().replace(/[ .]+$/, "")).slice(0, 64).join("");
+    return !display || display.toLowerCase() === handle || display === "@" + handle ? "@" + handle : display + " (@" + handle + ")";
+  }
+  function folderAtId(tree, id) {
+    for (const f of tree || []) {
+      if (f?.id === id) return f;
+      if (Array.isArray(f?.children)) { const nested = folderAtId(f.children, id); if (nested) return nested; }
+    }
+    return null;
+  }
+  function authorChild(root, handle) {
+    const suffix = "(@" + handle + ")";
+    const matches = root.children.filter((f) => {
+      const name = String(f?.name || "").trim().toLowerCase();
+      return name === "@" + handle || name.endsWith(" " + suffix);
+    });
+    if (matches.length > 1) throw new Error("存在多个同一作者目录，请手动选择");
+    return matches[0] || null;
+  }
+  async function currentFolderTree() {
+    const result = await apiGet("/api/folder/list");
+    if (!Array.isArray(result?.data)) throw new Error("无法读取 Eagle 文件夹");
+    foldersCache = result.data;
+    return result.data;
+  }
+  async function ensureAuthorFolder(rootId, profile) {
+    const handle = validHandle(profile?.handle).toLowerCase();
+    if (!rootId) throw new Error("尚未选择作者归档根目录");
+    if (!handle) throw new Error("当前帖作者身份未确认，请手动选择目录");
+    const key = rootId + ":" + handle;
+    if (authorFolderJobs.has(key)) return authorFolderJobs.get(key);
+    const task = async () => {
+      const root = folderAtId(await currentFolderTree(), rootId);
+      if (!root || !Array.isArray(root.children)) throw new Error("选定根目录不在当前 Eagle 库中");
+      const existing = authorChild(root, handle);
+      if (existing?.id) return existing.id;
+      const created = await apiPost("/api/folder/create", { folderName: authorFolderName(profile), parent: rootId });
+      if (created?.status !== "success") throw new Error("Eagle 创建作者目录失败");
+      // Verify the new folder in the selected parent. Do not attempt another
+      // create if the API accepted it but a receipt is missing or ambiguous.
+      const updated = folderAtId(await currentFolderTree(), rootId);
+      if (!updated || !Array.isArray(updated.children)) throw new Error("创建请求已接受，但根目录尚未确认");
+      const child = authorChild(updated, handle);
+      if (!child?.id) throw new Error("创建请求已接受，但子目录尚未确认，请检查后重试");
+      return child.id;
+    };
+    const work = (typeof navigator !== "undefined" && navigator.locks?.request)
+      ? navigator.locks.request("eagle-author-folder:" + key, task) : task();
+    const promise = Promise.resolve(work).finally(() => authorFolderJobs.delete(key));
+    authorFolderJobs.set(key, promise);
+    return promise;
+  }
+  async function prepareSaveExtra(extra, article) {
+    if (extra?.folderPrepared || !getCfg("authorFolderEnabled")) return extra;
+    if (extra && Object.prototype.hasOwnProperty.call(extra, "folderId") && !extra.autoAuthorFolder) return extra;
+    const rootId = String(getCfg("authorRootId") || "");
+    const folderId = await ensureAuthorFolder(rootId, authorProfileFor(article));
+    return { ...extra, folderId, folderPrepared: true };
   }
 
   function openCategoryPanel(targets, article, onConfirm, previewName) {
@@ -4306,7 +4405,8 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     folderSelect.appendChild(folderBtn);
     folderSelect.appendChild(folderMenu);
     card.appendChild(mkField("文件夹", folderSelect));
-    let folderValue = "";
+    const authorOption = getCfg("authorFolderEnabled") && authorFolderName(authorProfileFor(article)) ? { id: AUTO_AUTHOR_FOLDER, name: "按作者自动归档：" + authorFolderName(authorProfileFor(article)) } : null;
+    let folderValue = authorOption ? AUTO_AUTHOR_FOLDER : "";
     let folderOptions = [{ id: "", name: "不指定（存到「全部」）" }];
     function renderFolderMenu() {
       folderMenu.innerHTML = "";
@@ -4325,13 +4425,13 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
       }
     }
     function setFolderOptions(list) {
-      folderOptions = [{ id: "", name: "不指定（存到「全部」）" }].concat(list || []);
+      folderOptions = (authorOption ? [authorOption] : []).concat([{ id: "", name: "不指定（存到「全部」）" }], list || []);
       const cur = folderOptions.find((f) => f.id === folderValue) || folderOptions[0];
       folderValue = cur.id;
       folderLabel.textContent = cur.name;
       renderFolderMenu();
     }
-    renderFolderMenu();
+    setFolderOptions([]);
     folderBtn.addEventListener("click", (ev) => {
       ev.stopPropagation();
       const open = folderSelect.classList.toggle("open");
@@ -4602,7 +4702,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     getFolders().then((raw) => {
       const flat = flattenFolders(raw, 0);
       const last = String(getCfg("lastFolderId") || "");
-      if (remember && last && flat.some((f) => f.id === last)) folderValue = last;
+      if (!authorOption && remember && last && flat.some((f) => f.id === last)) folderValue = last;
       setFolderOptions(flat);
       hint.textContent = flat.length ? flat.length + " 个文件夹" : "未读取到文件夹";
       getTags().then((tags) => {
@@ -4627,12 +4727,13 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
 
     ok.addEventListener("click", async () => {
       const extra = {
-        folderId: folderValue,
+        folderId: folderValue === AUTO_AUTHOR_FOLDER ? "" : folderValue,
+        autoAuthorFolder: folderValue === AUTO_AUTHOR_FOLDER,
         tags: Array.from(tagSet),
         annotation: anno.value.trim(),
         name: nameInput.value.trim(),
       };
-      if (getCfg("rememberFolder")) setCfg("lastFolderId", extra.folderId);
+      if (getCfg("rememberFolder") && !extra.autoAuthorFolder) setCfg("lastFolderId", extra.folderId);
       // Record tag frequency for suggestion ordering; never pre-select them.
       try {
         const usage = Object.assign({}, getCfg("tagUsage") || {});
