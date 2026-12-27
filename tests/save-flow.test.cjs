@@ -107,13 +107,28 @@ test('renamed duplicates are not evidence every photo in a multi-photo post exis
   assert.equal(h.api.unsaved(p,p.media).length,0);
 });
 
-test('legitimate single renamed drag save, typed old /home save and direct media URL stay usable',()=>{
-  const h=fixture(), p=post('9',[photo(1)]), q=post('10',[movie(5)],'old'), v=post('11',[photo(2)],'third');
+test('legitimate single renamed drag save and direct media URL remain exact duplicates',()=>{
+  const h=fixture(), p=post('9',[photo(1)]), v=post('11',[photo(2)],'third');
   h.api.harvestOwned('9',{extended_entities:{media:[{type:'photo',id_str:'1',media_url_https:photo(1).url}]}});
   h.api.index(item('a','renamed','png',p.link));
-  h.api.index(item('b','@old','mp4','https://x.com/home'));
   h.api.index(item('c','external','jpg',photo(2).url));
-  for(const a of [p,q,v]) assert.equal(h.api.unsaved(a,a.media).length,0);
+  for(const a of [p,v]) assert.equal(h.api.unsaved(a,a.media).length,0);
+});
+
+test('one old /home row cannot suppress two distinct same-name videos on separate posts',async()=>{
+  const h=fixture(), a=owned('701',[movie(11223)],'old'), b=owned('702',[movie(55443)],'old');
+  h.rows=[item('historic','@old','mp4','https://x.com/home')];
+  h.send=async e=>{
+    h.sent.push(e);
+    h.rows.unshift(item('new-'+e.article.sid,e.name,'mp4',e.website));
+    return {status:'success'};
+  };
+  await h.api.click(button('A'),a); await h.api.click(button('B'),b);
+  assert.deepEqual(h.sent.map(e=>e.url),[a.media.targets[0].url,b.media.targets[0].url]);
+  assert.deepEqual(h.sent.map(e=>e.website),[a.link+'/video/1',b.link+'/video/1']);
+  assert.equal(h.api.pending(),0);
+  await h.api.click(button('A'),a);
+  assert.equal(h.sent.length,2); // the later exact permalink receipt still prevents a duplicate
 });
 
 test('partial submit: failed + pending stays tracked; late receipt does not mark failed sibling saved',async()=>{

@@ -2,7 +2,7 @@
 // @name         Save Twitter/X Media to Eagle
 // @name:zh-CN   Twitter/X 媒体收藏到 Eagle
 // @namespace    https://github.com/Frostleaf0929/Eagle-media-collector
-// @version      3.7.1
+// @version      3.7.2
 // @description  Add an Eagle button to the tweet action bar: one click saves the original video/images into Eagle. Visual settings panel, custom filename template with sequence numbers, optional categorize dialog, jump-to-Eagle links.
 // @description:zh-CN  在推文操作栏加 Eagle 按钮，一键把原视频/原图存进 Eagle；可视化设置面板、自定义文件名与序号、可选分类面板、可跳转 Eagle
 // @author       Frostleaf0929
@@ -1579,7 +1579,7 @@
   // Eagle stores `website` in item.url (not the media URL), so:
   //   - plugin saves now carry the canonical tweet link -> indexed by status id
   //   - official drag saves carry the same kind of tweet link -> also by status id
-  //   - legacy plugin saves (url = x.com/home) -> indexed by normalized file name
+  //   - legacy home-page links carry no asset identity; names are diagnostic only
   //   - any items whose url really is a media URL -> indexed by media id as before
   function normalizeNameKey(s) {
     return nameForMatch(s).replace(/^@+/, "");
@@ -1817,32 +1817,29 @@
     return targetFileName(buildName(article, target.url, target.sourceStatus), index, total);
   }
 
-  function dedupCandidate(article, media, target, index) {
+  function dedupCandidate(article, target) {
     const sid = getStatusInfo(article)?.id;
     const exact = exactAssetReceipt(target, sid);
     if (exact) return exact;
     if (target.sourceStatus && target.sourceStatus.id !== sid) return null;
     const key = mediaKey(target.url), direct = key && library.mediaItems.get(key);
     if (direct && !isCollageItem(direct) && (!direct.ext || itemMediaType(direct) === target.type)) return direct;
-    const name = normalizeNameKey(targetFileNameFor(article, target, index, media.targets.length));
-    // A bare post URL plus matching name may be another photo of that post.
-    // Exact asset receipt above handles ordinals and proven singletons.
-    const legacy = name && library.nameItems.get(name);
-    if (legacy && /^https?:\/\/(?:www\.)?(?:twitter|x)\.com\/home(?:[/?#]|$)/i.test(legacy.url) && itemMediaType(legacy) === target.type) return legacy;
+    // A matching filename and type on a home-page link cannot identify the
+    // originating post or its asset. Prefer a possible duplicate to a lost save.
     return null;
   }
   function unsavedTargets(article, media) {
-    return media.targets.filter((target, index) => media.unverifiedTargets?.has(target.url) || !dedupCandidate(article, media, target, index));
+    return media.targets.filter((target) => media.unverifiedTargets?.has(target.url) || !dedupCandidate(article, target));
   }
 
   async function revalidateCachedCandidates(article, media) {
     const checked = new Set(library.recentValid ? library.recentKeys : []);
     media.unverifiedTargets = new Set();
     const startEpoch = library.epoch;
-    for (const [index, target] of media.targets.entries()) {
+    for (const target of media.targets) {
       for (let attempts = 0; attempts < 12; attempts++) {
         if (startEpoch !== library.epoch) return;
-        const candidate = dedupCandidate(article, media, target, index);
+        const candidate = dedupCandidate(article, target);
         if (!candidate) break;
         const key = itemKeyOf(candidate, normalizeNameKey(candidate.name));
         if (checked.has(key)) break;
@@ -1858,7 +1855,7 @@
         forgetItem(key);
         if (verified) { indexItem(verified); checked.add(key); }
       }
-      const residual = dedupCandidate(article, media, target, index);
+      const residual = dedupCandidate(article, target);
       if (residual && !checked.has(itemKeyOf(residual, normalizeNameKey(residual.name)))) media.unverifiedTargets.add(target.url);
     }
   }
@@ -5311,7 +5308,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
   }
 
   function boot() {
-    log("脚本已加载 v3.7.1");
+    log("脚本已加载 v3.7.2");
     injectCSS();
     loadLibraryIndex();
     runMediaScan();
