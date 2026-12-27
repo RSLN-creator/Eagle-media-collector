@@ -33,6 +33,7 @@
   /* =========================== Constants & config =========================== */
   const EAGLE_API = "http://localhost:41595";
   const COLLAGE_LINK_HASH = "#eagle-collage";
+  const COLLAGE_TAG = "Eagle 拼图";
   const TAG = "[Eagle媒体]";
   const DEBUG = false;
   const VIDEO_EXTS = ["mp4", "webm", "mov", "mkv", "m4v"];
@@ -78,6 +79,7 @@
     hidePromoted: false,
     notificationMode: "both", // v3.6.x always requested both native and custom notices
     actionLanguage: "zh-CN",
+    authorTag: false,
     nameTemplate: DEFAULT_TEMPLATE,
     lastFolderId: "",
     lastTags: "",
@@ -138,6 +140,8 @@
   // Original tweet text captured from GraphQL responses, keyed by status id.
   // Used for {full-text} when X/Grok is displaying a translation in the DOM.
   const tweetOriginalById = new Map();
+  const postMediaById = new Map();
+  const postAuthorById = new Map();
 
   // Diagnostics for network harvesting (exposed via __eagleMedia.netStats()).
   const netStats = {
@@ -253,13 +257,62 @@
       .replace(/&#(\d+);/g, (m, n) => { try { return String.fromCodePoint(parseInt(n, 10)); } catch (e) { return m; } });
   }
 
+  function normalizePostText(text) {
+    return String(text || "").replace(/\r\n?/g, "\n").split("\n").map((line) => line.trimEnd()).join("\n").trim();
+  }
+
+  function cachePostRecord(map, id, value) {
+    map.delete(id); map.set(id, value);
+    while (map.size > MAX_TWEET_TEXT_CACHE) map.delete(map.keys().next().value);
+  }
+
+  function validHandle(value) {
+    const handle = String(value || "").replace(/^@/, "");
+    return /^[A-Za-z0-9_]{1,15}$/.test(handle) && !RESERVED_HANDLES.has(handle.toLowerCase()) ? handle : "";
+  }
+
+  // Use media belonging to the *exact* post ID in a response X already loaded.
+  // A video thumbnail never counts as an original photo. No extra private X
+  // requests, token access, or guessed video CDN address is needed.
+  function harvestOwnedMedia(id, legacy) {
+    const list = legacy.extended_entities?.media || legacy.entities?.media;
+    if (!Array.isArray(list) || !list.length) return;
+    const previous = postMediaById.get(id) || [];
+    const entries = [];
+    for (const m of list) {
+      if (!m || !["photo", "video", "animated_gif"].includes(m.type)) continue;
+      const poster = toOriginalImage(m.media_url_https || m.media_url || "") || "";
+      const mediaId = String(m.media_key || m.id_str || m.id || poster || "");
+      if (m.type === "photo") {
+        if (poster) entries.push({ type: "image", url: poster, mediaId });
+        continue;
+      }
+      const variants = (m.video_info?.variants || []).filter((v) => v &&
+        /^https:\/\/video\.twimg\.com\//i.test(v.url || "") && isPlainMp4(v.url));
+      variants.sort((a,b) => Number(b.bitrate || b.bit_rate || 0) - Number(a.bitrate || a.bit_rate || 0) || qualityOf(b.url) - qualityOf(a.url));
+      const old = previous.find((entry) => mediaId && entry.mediaId === mediaId && entry.type === "video");
+      const best = variants[0];
+      const score = Number(best?.bitrate || best?.bit_rate || 0) || qualityOf(best?.url || "");
+      const keepOld = old?.url && (!best || old.score > score);
+      const url = keepOld ? old.url : best?.url || null;
+      entries.push({ type: "video", url, poster, mediaId, score: keepOld ? old.score : score });
+    }
+    if (entries.length) {
+      // A later partial response must not erase media already identified by a
+      // full response. Equal-size lists can safely add newly resolved variants.
+      if (previous.length > entries.length) return;
+      cachePostRecord(postMediaById, id, entries);
+      if (JSON.stringify(previous) !== JSON.stringify(entries)) scheduleSync();
+    }
+  }
+
   // Pull the original (untranslated) tweet text out of X GraphQL responses.
   // The DOM may show Grok's translation; GraphQL keeps the original full_text
   // (and note_tweet for long posts). Media t.co links are removed to match
   // what X displays in the tweet body.
   function harvestTweetTexts(text) {
     if (!text || typeof text !== "string" || text.length > MAX_PAYLOAD_CHARS) return;
-    if (text.indexOf('"full_text"') === -1) return;
+    if (!text.includes('"full_text"') && !text.includes('"extended_entities"')) return;
     let data;
     try { data = JSON.parse(text); } catch (e) { return; }
     const stack = [data];
@@ -268,10 +321,15 @@
       const node = stack.pop();
       if (!node || typeof node !== "object") continue;
       const legacy = node.legacy;
-      if (legacy && typeof legacy === "object" && typeof legacy.full_text === "string") {
+      if (legacy && typeof legacy === "object" && (typeof legacy.full_text === "string" || legacy.extended_entities)) {
         const id = String(node.rest_id || legacy.id_str || "");
-        if (id) {
-          let full = legacy.full_text;
+        if (/^\d+$/.test(id)) {
+          harvestOwnedMedia(id, legacy);
+          const user = node.core?.user_results?.result;
+          const handle = validHandle(user?.core?.screen_name || user?.legacy?.screen_name);
+          const authorDisplay = normalizePostText(user?.core?.name || user?.legacy?.name);
+          if (handle) cachePostRecord(postAuthorById, id, { handle, display: authorDisplay });
+          let full = legacy.full_text || "";
           try {
             const noteText = node.note_tweet && node.note_tweet.note_tweet_results &&
               node.note_tweet.note_tweet_results.result && node.note_tweet.note_tweet_results.result.text;
@@ -287,7 +345,7 @@
           } catch (e) {}
           let display = decodeTextEntities(full);
           for (const u of mediaUrls) display = display.split(u).join("");
-          display = display.replace(/\s+/g, " ").trim();
+          display = normalizePostText(display);
           if (display) {
             tweetOriginalById.delete(id);
             tweetOriginalById.set(id, display);
@@ -573,17 +631,21 @@
     "settings", "compose", "bookmarks", "communities", "premium", "lists",
   ]);
   const QUOTE_CARD_MARK = '[role="link"]:not(a), [data-href*="/status/"], [data-testid="quoteTweet"]';
-  const MEDIA_NODE_SEL = 'video, img[src*="pbs.twimg.com/media/"], img[src*="pbs.twimg.com/card_img/"]';
+  const VIDEO_POSTER_SEL = 'img[src*="pbs.twimg.com/ext_tw_video_thumb/"], img[src*="pbs.twimg.com/amplify_video_thumb/"], img[src*="pbs.twimg.com/tweet_video_thumb/"]';
+  const VIDEO_UI_SEL = '[data-testid="videoPlayer"], [data-testid="videoComponent"], [data-testid="playButton"], [aria-label="Play video" i]';
+  const MEDIA_NODE_SEL = 'video, img[src*="pbs.twimg.com/media/"], img[src*="pbs.twimg.com/card_img/"], ' + VIDEO_POSTER_SEL + ', ' + VIDEO_UI_SEL;
   const POST_BODY_SEL = '[data-testid="User-Name"], [id$="-author"], [data-testid="tweetText"], [id$="-text"]';
   const quoteScopeStatus = new WeakMap();
   const quoteScopesByContainer = new WeakMap();
 
   function parseStatusHref(href) {
     if (!href) return null;
-    const m = String(href).match(/\/([^/?#]+)\/status\/(\d+)(?:[/?#]|$)/);
-    if (!m) return null;
-    const handle = RESERVED_HANDLES.has(m[1].toLowerCase()) ? "" : m[1];
-    return { id: m[2], handle: handle };
+    try {
+      const url = new URL(String(href), "https://x.com/");
+      if (!/^https?:$/.test(url.protocol) || !/^(?:www\.)?(?:x|twitter|fixupx|fxtwitter|vxtwitter)\.com$/i.test(url.hostname)) return null;
+      const m = url.pathname.match(/^\/(?:i\/web\/status|i\/status|([A-Za-z0-9_]{1,15})\/status(?:es)?)\/(\d+)(?:\/|$)/);
+      return m ? { id: m[2], handle: validHandle(m[1]) } : null;
+    } catch (e) { return null; }
   }
 
   function ownAuthorHandle(article) {
@@ -774,7 +836,7 @@
     if (!article) return null;
     const finish = (s) => {
       if (!s || !s.id) return null;
-      const handle = s.handle || "";
+      const handle = postAuthorById.get(s.id)?.handle || validHandle(s.handle);
       return {
         id: s.id,
         handle: handle,
@@ -846,7 +908,7 @@
       } catch (e) {}
     }
     if (!node) node = ownQuery(article, '[id$="-text"]');
-    return node && node.textContent ? node.textContent.trim() : "";
+    return node ? normalizePostText(node.innerText || node.textContent) : "";
   }
 
   // X/Grok marks a translated post with a "Show original" control. The DOM
@@ -875,13 +937,35 @@
   // disabled / not translated, keep the previous behaviour (user note wins,
   // otherwise the displayed tweet text).
   function annotationTextOf(article, userNote) {
-    const note = String(userNote || "").trim();
-    const auto = (getCfg("originalAndTranslation") && article && isOfficiallyTranslated(article))
-      ? (tweetTextOf(article) || "") : "";
-    if (note && auto) return note + "\n\n" + auto;
-    if (auto) return auto;
-    if (note) return note;
-    return article ? tweetTextOf(article) : "";
+    const note = normalizePostText(userNote);
+    if (!article) return note;
+    const status = getStatusInfo(article);
+    const author = authorProfileFor(article, status);
+    const header = author.display && author.handle && author.display !== author.handle ? author.display + " (@" + author.handle + ")" : author.handle ? "@" + author.handle : author.display;
+    const dom = tweetTextOf(article);
+    const translated = !!getCfg("originalAndTranslation") && isOfficiallyTranslated(article);
+    const original = translated ? originalTweetText(article, status?.id) : "";
+    const body = original && dom && original !== dom ? original + "\n\n" + actionText("翻译：", "Translation:") + "\n" + dom : original || dom;
+    return [header, body, note].filter(Boolean).join("\n\n");
+  }
+
+  function authorProfileFor(article, status = getStatusInfo(article)) {
+    const cached = status?.id && postAuthorById.get(status.id);
+    let handle = cached?.handle || validHandle(status?.handle);
+    let display = cached?.display || "";
+    try {
+      const box = ownQuery(article, '[data-testid="User-Name"], [id$="-author"]');
+      if (box) {
+        const profileLinks = Array.from(box.querySelectorAll('a[href^="/"]')).map((link) => ({ link, handle: validHandle((link.getAttribute("href") || "").match(/^\/([A-Za-z0-9_]+)$/)?.[1]) })).filter((x) => x.handle);
+        if (!handle) handle = profileLinks[0]?.handle || "";
+        if (!display) {
+          const nameLink = profileLinks.find((x) => x.handle.toLowerCase() === handle.toLowerCase() && normalizePostText(x.link.textContent) && !normalizePostText(x.link.textContent).startsWith("@"));
+          display = normalizePostText(nameLink?.link.textContent || box.querySelector('div[dir="auto"]')?.textContent || "");
+          if (display === "@" + handle) display = "";
+        }
+      }
+    } catch (e) {}
+    return { handle, display: display || handle };
   }
 
   /* Derive a GIF's mp4 URL directly from its poster.
@@ -949,6 +1033,22 @@
     let pending = 0;
     if (!article) return { targets: targets, pending: 0, hasMedia: false };
     const ownId = (getStatusInfo(article) || {}).id || "";
+    const quote = quoteScopeStatus.has(article);
+    const owned = (node) => !isInQuotedTweet(node, article) && !isInForeignStatusCard(node, article, ownId);
+    const known = quote && postMediaById.get(ownId);
+    if (known?.length) {
+      const seen = new Set();
+      for (const entry of known) {
+        if (entry.type === "video" && !getCfg("catchVideo") || entry.type === "image" && !getCfg("catchImage")) continue;
+        if (!entry.url) { if (entry.type === "video") pending++; continue; }
+        const key = entry.type + ":" + entry.url;
+        if (!seen.has(key)) { seen.add(key); targets.push({ type: entry.type, url: entry.url, poster: entry.poster || "" }); }
+      }
+      return { targets, pending, hasMedia: targets.length > 0 || pending > 0 };
+    }
+    // Quote cards often render only a video poster and play icon. Without
+    // exact post metadata, do not submit that cached thumbnail as a photo.
+    const quoteVideoHint = quote && Array.from(article.querySelectorAll('video, ' + VIDEO_POSTER_SEL + ', ' + VIDEO_UI_SEL)).some(owned);
     if (getCfg("catchVideo")) {
       const unresolvedKeys = new Set();
       try {
@@ -969,8 +1069,19 @@
           }
         }
       } catch (e) {}
+      if (quoteVideoHint && !targets.some((t) => t.type === "video") && !pending) {
+        for (const img of article.querySelectorAll(VIDEO_POSTER_SEL)) {
+          if (!owned(img)) continue;
+          const poster = img.currentSrc || img.getAttribute("src") || "";
+          const id = mediaIdOf(poster);
+          const url = id && mediaIdToUrl.get(id);
+          if (url) targets.push({ type: "video", url, poster });
+          else pending++;
+        }
+        if (!targets.length && !pending) pending = 1;
+      }
     }
-    if (getCfg("catchImage")) {
+    if (getCfg("catchImage") && !quoteVideoHint) {
       for (const u of imagesIn(article, ownId)) targets.push({ type: "image", url: u });
     }
     const seen = new Set();
@@ -1075,14 +1186,18 @@
   function saveToEagle(url, name, extra, article) {
     const art = article || null;
     const status = art ? getStatusInfo(art) : null;
-    const website = status?.url ? status.url + (extra?.collage ? COLLAGE_LINK_HASH : "") : "";
+    const website = status?.url || "";
     // Keep Eagle's native download notification; the in-page preview is only an
     // immediate cached cue and must not replace the user's native feedback.
     const payload = { url: url, name: name, notification: officialNotice() };
     if (website) payload.website = website;
     else log("来源链接缺失：未识别到当前帖子的状态链接");
     if (extra && extra.folderId) payload.folderId = extra.folderId;
-    if (extra && extra.tags && extra.tags.length) payload.tags = extra.tags;
+    const tags = [...(Array.isArray(extra?.tags) ? extra.tags : [])];
+    if (extra?.collage) tags.push(COLLAGE_TAG); // keep the canonical source URL, distinguish derived images by a tag
+    const author = art && authorProfileFor(art, status);
+    if (getCfg("authorTag") && author?.handle) tags.push("@" + author.handle.toLowerCase());
+    if (tags.length) payload.tags = uniq(tags);
     // The category panel prefills the note with the auto text (the Grok
     // translation when active) and lets the user edit it, so its value is
     // final. Direct clicks have no panel and use the automatic note.
@@ -1117,28 +1232,9 @@
     }
     try {
       if (article) {
-        // First look for a handle in the author block; fall back to the first
-        // plain /handle link that belongs to this tweet (not its quoted tweet).
-        let fromName = "";
-        const nameEl = ownQuery(article, '[data-testid="User-Name"]');
-        const authorBox = nameEl || ownQuery(article, '[id$="-author"]');
-        if (authorBox) {
-          for (const a of authorBox.querySelectorAll('a[href^="/"]')) {
-            if (isInQuotedTweet(a, article)) continue;
-            const h = a.getAttribute("href") || "";
-            const m = h.match(/^\/([A-Za-z0-9_]+)$/);
-            if (m && !RESERVED_HANDLES.has(m[1].toLowerCase())) { fromName = m[1]; break; }
-          }
-        }
-        if (!fromName) {
-          for (const a of article.querySelectorAll('a[href^="/"]')) {
-            if (isInQuotedTweet(a, article)) continue;
-            const h = a.getAttribute("href") || "";
-            const m = h.match(/^\/([A-Za-z0-9_]+)$/);
-            if (m && !RESERVED_HANDLES.has(m[1].toLowerCase())) { fromName = m[1]; break; }
-          }
-        }
-        if (fromName) meta["user-id"] = fromName;
+        const author = authorProfileFor(article, status);
+        meta["user-id"] = author.handle;
+        meta["user-name"] = author.display;
 
         const timeEl = ownQuery(article, "time[datetime]");
         if (timeEl) meta["date-time"] = fmtDateTime(new Date(timeEl.getAttribute("datetime")));
@@ -1148,20 +1244,6 @@
         const origText = (getCfg("originalAndTranslation") && isOfficiallyTranslated(article))
           ? originalTweetText(article, meta["status-id"]) : "";
         meta["full-text"] = origText || domText;
-        if (authorBox && authorBox.textContent) {
-          let s = "";
-          try {
-            const nameNode = authorBox.querySelector('div[dir="auto"]');
-            if (nameNode && nameNode.textContent) s = nameNode.textContent.trim();
-          } catch (e) {}
-          if (!s) s = authorBox.textContent.trim();
-          if (meta["user-id"]) {
-            const uid = meta["user-id"].replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-            s = s.replace(new RegExp("\\s*@" + uid + "[\\s\\S]*$"), "").trim();
-          }
-          s = s.replace(/^[·\s]+/, "");
-          meta["user-name"] = s;
-        }
       }
     } catch (e) {}
 
@@ -1176,8 +1258,7 @@
             if (id) return id;
           }
         } catch (e) {}
-        const vals = Array.from(mediaIdToUrl.keys()).filter(Boolean);
-        return vals.length ? vals[vals.length - 1] : "";
+        return mediaIdOf(mediaUrl) || imgKeyOf(mediaUrl) || "";
       })();
       meta["status-id"] = mid || "";
     }
@@ -1192,7 +1273,7 @@
       } catch (e) {}
     }
 
-    if (!meta["full-text"]) {
+    if (!meta["full-text"] && !quoteScopeStatus.has(article) && status?.id && parseStatusHref(location.href)?.id === status.id) {
       let s = (document.title || "").replace(/\s*[/|]\s*X\s*$/, "").replace(/^\(\d+\)\s*/, "");
       if (meta["user-id"]) s = s.replace(new RegExp("^@?" + meta["user-id"] + "\\s*"), "");
       meta["full-text"] = s.replace(/^\([^)]*\)\s*/, "").trim();
@@ -1264,9 +1345,11 @@
   }
 
   function statusIdOfUrl(u) {
-    if (!u) return null;
-    const m = String(u).match(/\/(?:status|statuses)\/(\d+)(?:[/?#]|$)/);
-    return m ? m[1] : null;
+    return parseStatusHref(u)?.id || null;
+  }
+
+  function isCollageItem(it) {
+    return !!it?.collage || String(it?.url || "").endsWith(COLLAGE_LINK_HASH) || (Array.isArray(it?.tags) && it.tags.includes(COLLAGE_TAG));
   }
 
   // Eagle stores `website` in item.url (not the media URL), so:
@@ -1289,7 +1372,7 @@
     const key = itemKeyOf(it, nm);
     // Keep only the fields needed for exact membership checks and opening.
     // Full Eagle records (annotations, paths, sizes, etc.) stay out of RAM.
-    const rec = { id: it.id, name: it.name || "", url: it.url || "", ext: it.ext || "" };
+    const rec = { id: it.id, name: it.name || "", url: it.url || "", ext: it.ext || "", collage: isCollageItem(it) };
     library.items.set(key, rec);
     if (nm) library.nameItems.set(nm, rec);
     const mk = mediaKey(rec.url);
@@ -1418,7 +1501,7 @@
   function unsavedTargets(article, media) {
     const { targets, pending } = media;
     const items = Array.from(library.status.get(getStatusInfo(article)?.id)?.values() || [])
-      .filter((it) => !it.url.endsWith(COLLAGE_LINK_HASH));
+      .filter((it) => !isCollageItem(it));
     // A renamed drag-save proves membership for a post, not which photo
     // in a multi-photo post it represents. Never infer identity by counting files.
     return targets.filter((target, index) => {
@@ -1809,6 +1892,8 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
 .eagle-media-action:hover,.eagle-media-action:focus-visible{ background:rgba(15,20,25,.96); }
 .eagle-media-action:hover svg,.eagle-media-action:focus-visible svg{ display:none; }
 .eagle-media-action:hover span,.eagle-media-action:focus-visible span{ display:inline; }
+.eagle-quote-fab svg{ display:none; }
+.eagle-quote-fab span{ display:inline; }
 .eagle-media-action:focus-visible{ outline:2px solid #1D9BF0; outline-offset:2px; }
 .eagle-media-action.eagle-saved{ color:#21d49a; }
 .eagle-collage-fab,.eagle-quote-fab{
@@ -2016,6 +2101,13 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
           model.thumb = poster;
           model.el = video;
           break;
+        }
+        if (!model.thumb && target.poster) {
+          for (const img of article.querySelectorAll("img")) {
+            if (!owned(img)) continue;
+            const src = img.currentSrc || img.getAttribute("src") || "";
+            if (imgKeyOf(src) && imgKeyOf(src) === imgKeyOf(target.poster)) { model.thumb = src; model.el = img; break; }
+          }
         }
       }
     } catch (e) {}
@@ -2581,9 +2673,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
       if (!wrap) continue;
       syncButton(wrap.querySelector(".eagle-bar-btn:not(.eagle-gear)"), art);
     }
-    if (quoteFab && quoteFab.classList.contains("show") && quoteFabScope && quoteFabScope.root.isConnected) {
-      syncButton(quoteFab, quoteFabScope.root);
-    }
+    if (quoteFab && quoteFab.classList.contains("show") && quoteFabScope && quoteFabScope.root.isConnected) syncQuoteFabState(quoteFabScope.root);
   }
 
   function injectOneArticle(art) {
@@ -2640,6 +2730,19 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
   let quoteHideTimer = null;
   let quotePositionFrame = 0;
   const quoteBoundScopes = new WeakSet();
+  const quoteSaveStates = new WeakMap();
+  function quoteState(root) {
+    let state = quoteSaveStates.get(root);
+    if (!state) { state = el("button", "eagle-quote-save"); quoteSaveStates.set(root, state); }
+    return state;
+  }
+  function syncQuoteFabState(root) {
+    const state = quoteState(root);
+    syncButton(state, root);
+    if (!quoteFab || quoteFabScope?.root !== root) return;
+    for (const c of ["eagle-busy", "eagle-pending", "eagle-waiting", "eagle-checking", "eagle-saved", "eagle-fail"]) quoteFab.classList.toggle(c, state.classList.contains(c));
+    setButtonTip(quoteFab, state.dataset.eagleTip || actionText("单独保存引用帖", "Save quoted post"));
+  }
 
   function bindQuoteScope(root) {
     if (!root || quoteBoundScopes.has(root)) return;
@@ -2654,7 +2757,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
 
   function ensureQuoteFab() {
     if (quoteFab && quoteFab.isConnected) return quoteFab;
-    quoteFab = el("button", "eagle-media-action eagle-quote-save eagle-quote-fab", QUOTE_SAVE_SVG + "<span>单独保存</span>");
+    quoteFab = el("button", "eagle-media-action eagle-quote-save eagle-quote-fab", QUOTE_SAVE_SVG + "<span>" + actionText("单独保存", "Save quote") + "</span>");
     quoteFab.id = "eagle-quote-save-fab";
     quoteFab.type = "button";
     quoteFab.addEventListener("pointerenter", () => clearTimeout(quoteHideTimer));
@@ -2666,8 +2769,11 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
       ev.preventDefault();
       ev.stopPropagation();
       const scope = quoteFabScope;
-      hideQuoteFab();
-      if (scope) handleClick(quoteFab, scope.root);
+      if (scope) {
+        const task = handleClick(quoteState(scope.root), scope.root);
+        syncQuoteFabState(scope.root);
+        Promise.resolve(task).catch((error) => log("引用帖保存失败", error?.message)).finally(() => syncQuoteFabState(scope.root));
+      }
     });
     document.body.appendChild(quoteFab);
     return quoteFab;
@@ -2677,15 +2783,16 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     if (!quoteFab || !quoteFab.classList.contains("show") || !quoteFabScope) return;
     const root = quoteFabScope.root;
     if (!root || !root.isConnected) { hideQuoteFab(); return; }
-    const raw = mediaUnionRect(root);
-    const left = Math.max(0, raw.left), right = Math.min(innerWidth, raw.right);
-    const top = Math.max(0, raw.top), bottom = Math.min(innerHeight, raw.bottom);
+    const raw = root.getBoundingClientRect();
+    const viewportW = document.documentElement.clientWidth || innerWidth, viewportH = document.documentElement.clientHeight || innerHeight;
+    const left = Math.max(0, raw.left), right = Math.min(viewportW, raw.right);
+    const top = Math.max(0, raw.top), bottom = Math.min(viewportH, raw.bottom);
     const w = quoteFab.offsetWidth || 32, h = quoteFab.offsetHeight || 32;
-    if (right - left < w + 12 || bottom - top < h + 12) { hideQuoteFab(); return; }
-    const edit = findEditPictureButton(root, root, { left: left, top: top, right: right, bottom: bottom });
-    if (!placeFloatingActionBesideEdit(quoteFab, { left: left, top: top, right: right, bottom: bottom }, edit, 8)) {
-      hideQuoteFab();
-    }
+    // Anchor to the whole card's bottom-right edge, not the image/edit overlay.
+    // If its bottom is outside the viewport, do not stick a button on mid-image.
+    if (raw.bottom > viewportH || right - left < w + 12 || bottom - top < h + 12) { hideQuoteFab(); return; }
+    quoteFab.style.right = Math.round(viewportW - right + 8) + "px";
+    quoteFab.style.top = Math.round(bottom - h - 8) + "px";
   }
 
   function scheduleQuotePosition() {
@@ -2704,7 +2811,8 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     clearTimeout(quoteShowTimer);
     clearTimeout(quoteHideTimer);
     const fab = ensureQuoteFab();
-    syncButton(fab, root);
+    fab.querySelector("span").textContent = actionText("单独保存", "Save quote");
+    syncQuoteFabState(root);
     fab.classList.add("show");
     positionQuoteFab();
     return true;
@@ -2750,6 +2858,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     if (media.pending > 0 && !media.targets.length) {
       btn.classList.add("eagle-waiting");
       flashButtonTip(btn, WAITING_TITLE, 2000);
+      if (quoteScopeStatus.has(article)) beginSavePreview(article, article, [], actionText("引用视频原始地址尚未出现，未保存缩略图", "Original quote video unavailable; thumbnail not saved")).status(actionText("等待引用视频原始地址", "Waiting for quote video URL"), 2500);
       return;
     }
     if (!media.targets.length) {
@@ -2762,7 +2871,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     let preview;
     let targets = preventResave ? unsavedTargets(article, media) : media.targets;
     if (preventResave && targets.length && library.hasMore) {
-      preview = beginSavePreview(btn, article, targets, "核对历史收藏…");
+      preview = beginSavePreview(quoteScopeStatus.has(article) ? article : btn, article, targets, "核对历史收藏…");
       btn.classList.add("eagle-busy");
       flashButtonTip(btn, "核对历史收藏…", 1500);
       try { await waitForLibraryHistory(); } finally { btn.classList.remove("eagle-busy"); }
@@ -2793,7 +2902,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     btn.classList.add("eagle-busy");
     btn.classList.remove("eagle-checking", "eagle-waiting", "eagle-saved");
     if (preview) preview.replace(media.targets, "正在保存…");
-    else preview = beginSavePreview(btn, article, media.targets, "正在保存…");
+    else preview = beginSavePreview(quoteScopeStatus.has(article) ? article : btn, article, media.targets, "正在保存…");
     flashButtonTip(btn, preventResave && library.hasMore ? "历史核对未完成，正在保存…" : "正在保存…", 1500);
     if (!library.loaded) { try { await loadLibraryIndex(); } catch (e) {} }
     const targets = preventResave ? unsavedTargets(article, media) : media.targets;
@@ -2947,8 +3056,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
   const PENDING_SAVE_TIMEOUT_MS = 120000;
 
   function itemMatchesSaveEntry(entry, it, statusId, allowTypeFallback, pendingEntries) {
-    const isCollage = String(it.url || "").endsWith(COLLAGE_LINK_HASH);
-    if (statusId && !!entry.collage !== isCollage) return false;
+    if (!!entry.collage !== isCollageItem(it)) return false;
     const type = itemMediaType(it);
     if (it.ext && type !== entry.type) return false;
     const key = entry.mediaKey !== undefined ? entry.mediaKey : mediaKey(entry.url);
@@ -3196,21 +3304,22 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
   }
 
   function placeFloatingActionBesideEdit(fab, rect, edit, inset) {
+    const viewportW = document.documentElement.clientWidth || innerWidth;
     const w = fab.offsetWidth || 32;
     const h = fab.offsetHeight || 32;
-    let rightPos = innerWidth - rect.right + inset;
+    let rightPos = viewportW - rect.right + inset;
     let topPos = rect.bottom - h - inset;
     if (edit) {
       const er = edit.getBoundingClientRect();
-      rightPos = innerWidth - er.left + inset;
+      rightPos = viewportW - er.left + inset;
       topPos = er.top;
-      if (innerWidth - rightPos - w < rect.left + 4) {
-        rightPos = innerWidth - rect.right + inset;
+      if (viewportW - rightPos - w < rect.left + 4) {
+        rightPos = viewportW - rect.right + inset;
         topPos = er.top - h - inset;
         if (topPos < rect.top + 4) return false;
       }
     }
-    rightPos = Math.max(0, Math.min(rightPos, innerWidth - rect.left - w - 4));
+    rightPos = Math.max(0, Math.min(rightPos, viewportW - rect.left - w - 4));
     topPos = Math.min(Math.max(topPos, rect.top + 4), Math.max(rect.top + 4, rect.bottom - h - 4));
     fab.style.right = Math.round(rightPos) + "px";
     fab.style.top = Math.round(topPos) + "px";
@@ -4045,6 +4154,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     addSwitch(card3, "likeOnSave", "保存时同时点赞", "保存被接受后，同时喜欢当前帖子。");
     addSwitch(card3, "originalAndTranslation", "原文与翻译",
       "{full-text} 使用原文；Eagle 注释（备注）自动加上翻译后的文本（X 显示翻译时）。");
+    addSwitch(card3, "authorTag", "添加作者标签", "可选：保存时添加稳定的 @用户名 标签，不修改已有收藏。");
     body.appendChild(card3);
 
     panel.appendChild(body);
@@ -4462,7 +4572,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     anno.placeholder = "添加备注（可选）";
     // Preview the automatic note (translation when X is showing one) so the
     // save panel shows exactly what will be stored; the user can still edit it.
-    const autoNote = article ? tweetTextOf(article) : "";
+    const autoNote = article ? annotationTextOf(article, "") : "";
     if (autoNote) anno.value = autoNote;
     card.appendChild(mkField("备注", anno));
 
