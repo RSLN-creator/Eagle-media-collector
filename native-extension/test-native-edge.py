@@ -13,7 +13,7 @@ def media_url(post,i):return "https://pbs.twimg.com/media/EdgeFixture"+post+str(
 def gif_url(post,i):return "https://video.twimg.com/tweet_video/EdgeGif"+post+str(i)+".mp4"
 def poster_url(post,i):return "https://pbs.twimg.com/tweet_video_thumb/EdgeGif"+post+str(i)+".jpg"
 def metadata(post):
- if post in ("121","122","123"):
+ if post in ("121","122","123","124","125"):
   target="996" if post=="121" else post;handle="quoted" if post=="121" else "fixture"
   poster=media_url(post,1) if post=="121" else "https://pbs.twimg.com/ext_tw_video_thumb/300000000000000"+target+"/pu/img/x.jpg"
   url="https://video.twimg.com/ext_tw_video/300000000000000"+target+"/pu/vid/avc1/"
@@ -37,7 +37,7 @@ if os.environ.get("EAGLE_EDGE_LARGE"):
 def page_html(post):
  if post=="121":
   gallery='<article id="quoted" data-testid="tweet" style="margin:3px;width:280px;height:150px;border:1px solid #aaa"><a href="https://x.com/quoted/status/996"><time>Jan 2</time></a><div data-testid="tweetText">Single video quotation</div><img width="110" height="60" src="'+media_url(post,1)+'"><button aria-label="Play video" onclick="window.played++">Play</button></article>';extra='window.played=0;'
- elif post in ("122","123"):
+ elif post in ("122","123","124","125"):
   gallery='<div data-testid="videoPlayer" style="width:120px;height:80px"><img width="120" height="60" src="https://pbs.twimg.com/ext_tw_video_thumb/300000000000000'+post+'/pu/img/x.jpg"><button aria-label="Play video" onclick="window.played++">Play</button></div>';extra='window.played=0;'
  elif post=="103":
   players=[]
@@ -52,7 +52,7 @@ def page_html(post):
   extra=''
  height=1000 if post=="104" else 360 if post in ("103","121") else 290
  overlay='<div id="obstruction" style="position:fixed;left:60px;top:50px;width:40px;height:25px;background:#f0f;pointer-events:none;z-index:999"></div>' if post=="105" else ''
- metadata_fetch=('setTimeout(()=>fetch("/i/api/graphql/fixture/TweetDetail?post='+post+'").catch(()=>{}),2200);' if post=="122" else '' if post=="123" else 'fetch("/i/api/graphql/fixture/TweetDetail?post='+post+'").catch(()=>{});')
+ metadata_fetch=('setTimeout(()=>fetch("/i/api/graphql/fixture/TweetDetail?post='+post+'").catch(()=>{}),2200);' if post in ("122","124","125") else '' if post=="123" else 'fetch("/i/api/graphql/fixture/TweetDetail?post='+post+'").catch(()=>{});')
  return f'''<!doctype html><meta charset=utf-8><style>
  body{{margin:0;background:#cf1100;color:#111}}article{{margin:14px 20px;box-sizing:border-box;width:352px;padding:13px;border:2px solid #111;background:#fcfcfc}}
  #adjacent{{height:100px;background:#1122cc;color:white}}#marker{{width:120px;height:40px;background:#00e1a1}}#stripes{{width:100px;height:16px;background:repeating-linear-gradient(to right,#000 0px,#000 1px,#fff 1px,#fff 2px)}}
@@ -174,7 +174,10 @@ with sync_playwright() as playwright:
    nav("122");old=len(sent);click(direct);page.locator('.eagle-save-preview.show .eagle-sp-thumb').first.wait_for(timeout=5000);assert len(sent)==old;state('confirmed',20);assert len(sent)==old+1 and sent[-1]['website'].endswith('/122/video/1') and '/1280x720/' in sent[-1]['url'] and page.evaluate('window.played')==0
    print('PASS Edge delayed standalone click resolves observed metadata without play',flush=True)
    nav("123");old=len(sent);click(direct);page.locator('.eagle-save-preview.show .eagle-sp-thumb').first.wait_for(timeout=5000);state('failed',14);assert len(sent)==old and page.evaluate('window.played')==0
-   print('PASS Edge unavailable video expires honestly, zero submission',flush=True);raise SystemExit(0)
+   print('PASS Edge unavailable video expires honestly, zero submission',flush=True)
+   nav("124");old=len(sent);click(direct);page.locator('.eagle-save-preview.show .eagle-sp-thumb').first.wait_for(timeout=5000);library_path="switched-during-resolution.library";rows.clear();state('failed',15);assert len(sent)==old
+   nav("125");old=len(sent);click(direct);page.locator('.eagle-save-preview.show .eagle-sp-thumb').first.wait_for(timeout=5000);page.evaluate("document.querySelector('#card a:has(time)').href='https://x.com/recycled/status/126'");page.wait_for_timeout(3000);assert len(sent)==old and not page.locator(direct+'.eagle-busy').count()
+   print('PASS Edge actual delayed click cancels on library switch and recycled post, zero writes',flush=True);raise SystemExit(0)
   if os.environ.get("EAGLE_EDGE_CAMERA_PERMISSION_ONLY"):
    nav("101");old=len(sent);click("#card .eagle-native-snapshot");page.locator('.eagle-native-permission-tip').wait_for(timeout=10000);assert len(sent)==old
    print("EDGE camera missing permission",page.locator('.eagle-native-diagnostic').inner_text(),flush=True)

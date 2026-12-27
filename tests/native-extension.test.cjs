@@ -256,7 +256,7 @@ test("category revalidation with only duplicates and unresolved originals is nev
   let syncs=0,states=[];
   const btn={classList:{contains:()=>false,add(){},remove(){}}};
   const library={loaded:true,epoch:9};
-  const ctx={library,ensureCurrentLibrary:async()=>{},loadLibraryIndex:async()=>{},refreshLibrary:async()=>[],revalidateCachedCandidates:async()=>{},
+  const ctx={library,ensureCurrentLibrary:async()=>{},loadLibraryIndex:async()=>{},refreshLibrary:async()=>[],revalidateCachedCandidates:async()=>{},nativeMediaClickStill:()=>true,
     unsavedTargets:()=>[],waitingTitle:media=>"still waiting "+media.pending,syncButton:()=>syncs++};
   vm.createContext(ctx);vm.runInContext(body+"\nthis.save=doSaveAll;",ctx);
   const preview={replace(){},status:text=>states.push(text)};

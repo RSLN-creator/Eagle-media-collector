@@ -109,7 +109,7 @@ def delayed_video_page(page,post):
  if post=="321":return page.replace('status/991','status/996').replace('Visible quote</article>','<div data-testid="tweetText">Visible single video quote</div><img style="width:110px;height:80px" src="https://pbs.twimg.com/media/FixturePreview001.jpg"><button aria-label="Play video" onclick="window.played++">Play</button></article>')+'<script>window.played=0</script>'
  gallery='<div data-testid="videoPlayer" style="width:120px;height:80px"><img width="120" height="60" src="'+poster(post)+'"><button aria-label="Play video" onclick="window.played++">Play</button></div>'
  start=page.index('<a href="https://x.com/fixture/status/'+post+'/photo/1">');end=page.index('</a>',start)+4;page=page[:start]+gallery+page[end:]
- page=page.replace('fetch("/i/api/graphql/fixture/TweetDetail?post='+post+'").catch(()=>{});','window.played=0;'+('setTimeout(()=>fetch("/i/api/graphql/fixture/TweetDetail?post='+post+'").catch(()=>{}),2200);' if post=="322" else ''))
+ page=page.replace('fetch("/i/api/graphql/fixture/TweetDetail?post='+post+'").catch(()=>{});','window.played=0;'+('setTimeout(()=>fetch("/i/api/graphql/fixture/TweetDetail?post='+post+'").catch(()=>{}),2200);' if post in ("322","324","325") else ''))
  return page
 
 def gif_id(post,i):return "FixtureGif"+post+str(i)
@@ -307,13 +307,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
    return self.obj(record)
   id=urllib.parse.parse_qs(p.query).get("post",["101"])[0]
   if p.path=="/i/api/graphql/fixture/TweetDetail" and id in ("701","702","703"):return self.obj(stress_metadata(id))
-  if p.path=="/i/api/graphql/fixture/TweetDetail" and id in ("321","322","323"):return self.obj(delayed_video_metadata(id))
+  if p.path=="/i/api/graphql/fixture/TweetDetail" and id in ("321","322","323","324","325"):return self.obj(delayed_video_metadata(id))
   if p.path=="/i/api/graphql/fixture/TweetDetail" and id in ("311","312","313","314","315","316","317","318","319","320"):return self.obj(gif_metadata(id))
   if p.path=="/i/api/graphql/fixture/TweetDetail" and id in ("301","302","303","304","305","306","307","308"):return self.obj(video_graphql(id))
   if p.path=="/i/api/graphql/fixture/TweetDetail":return self.obj({"rest_id":id,"legacy":{"id_str":id,"full_text":"Fixture GraphQL observed","extended_entities":{"media":[{"type":"photo","id_str":"123"+id,"expanded_url":"https://x.com/fixture/status/"+id+"/photo/1","media_url_https":"https://pbs.twimg.com/media/FixtureNative"+id+".jpg"}]}}})
   page=HTML.replace("status/101","status/"+id).replace("FixtureNative001","FixtureNative"+id).replace('fetch("/i/api/graphql/fixture/TweetDetail")','fetch("/i/api/graphql/fixture/TweetDetail?post='+id+'")')
   if id in ("301","302","303","304","305","306","307","308"):page=video_page(page,id)
-  if id in ("321","322","323"):page=delayed_video_page(page,id)
+  if id in ("321","322","323","324","325"):page=delayed_video_page(page,id)
   if id in ("311","312","313","314","315"):page=gif_page(page,id)
   if id in ("316","317","318","319","320"):page=gif_shared_page(page,id)
   layout=urllib.parse.parse_qs(p.query).get("layout",[""])[0]
@@ -501,7 +501,10 @@ try:
   nav("322");old=len(sent);pointer(direct);poll(lambda:m.js("return !!document.querySelector('.eagle-save-preview.show .eagle-sp-thumb')"),5);assert len(sent)==old;poll(lambda:len(sent)==old+1,15);confirm();assert sent[-1]['website'].endswith('/322/video/1') and '/1280x720/' in sent[-1]['url'] and m.js('return window.played')==0
   print("PASS Zen delayed standalone click resolves observed metadata without play",flush=True)
   nav("323");old=len(sent);pointer(direct);poll(lambda:m.js("return !!document.querySelector('.eagle-save-preview.show .eagle-sp-thumb')"),4);poll(lambda:m.js("return document.querySelector('.eagle-save-preview.show')?.dataset.previewState==='failed'"),13);assert len(sent)==old and m.js('return window.played')==0
-  print("PASS Zen unavailable video expires honestly, zero submission",flush=True);raise SystemExit(0)
+  print("PASS Zen unavailable video expires honestly, zero submission",flush=True)
+  nav("324");old=len(sent);pointer(direct);poll(lambda:m.js("return !!document.querySelector('.eagle-save-preview.show .eagle-sp-thumb')"),5);library_path="switched-during-resolution.library";rows.clear();poll(lambda:m.js("return document.querySelector('.eagle-save-preview.show')?.dataset.previewState==='failed'"),15);assert len(sent)==old
+  nav("325");old=len(sent);pointer(direct);poll(lambda:m.js("return !!document.querySelector('.eagle-save-preview.show .eagle-sp-thumb')"),5);m.js("document.querySelector('#card a:has(time)').href='https://x.com/recycled/status/326'");time.sleep(3);assert len(sent)==old and not m.js("return !!document.querySelector('#card .eagle-bar-btn.eagle-busy')")
+  print("PASS Zen actual delayed click cancels on library switch and recycled post, zero writes",flush=True);raise SystemExit(0)
  if os.environ.get("EAGLE_TEST_CAMERA_PERMISSION_ONLY"):
   cam="#card .eagle-native-snapshot"
   m.context("chrome");m.js("document.getElementById('feature-callout')?.hidePopup()");m.context("content")

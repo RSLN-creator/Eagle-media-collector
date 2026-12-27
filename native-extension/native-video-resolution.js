@@ -1,3 +1,25 @@
+  function nativeMediaClickRecord(article){
+    const status=getStatusInfo(article);if(!article?.isConnected||!status?.id||!status?.url)return null;
+    const quote=quoteScopeStatus.has(article),owner=quote?nativeTopArticle(article):article,ownerStatus=owner&&getStatusInfo(owner);
+    if(!owner?.isConnected||!ownerStatus?.url||quote&&(owner===article||!owner.contains(article)||ownerStatus.id===status.id))return null;
+    const record={article,status:{...status},owner,ownerStatus:{...ownerStatus},quote,page:location.href,epoch:library.epoch,identity:library.identity};
+    return nativeMediaClickStill(record)?Object.freeze(record):null;
+  }
+  function nativeMediaClickStill(record){
+    if(!record?.article?.isConnected||location.href!==record.page||library.epoch!==record.epoch||record.identity!==undefined&&library.identity!==record.identity||
+      !record.owner?.isConnected||getStatusInfo(record.owner)?.url!==record.ownerStatus.url||getStatusInfo(record.article)?.url!==record.status.url)return false;
+    if(!record.quote)return record.owner===record.article;
+    if(!record.owner.contains(record.article)||!quoteScopeStatus.has(record.article))return false;
+    // The quote scope map can be stale after X recycles the card. Re-read
+    // the actual foreign permalink in the current DOM, not only its cache.
+    const current=cardStatus(record.article,record.ownerStatus.id);
+    return !!current&&current.id===record.status.id&&canonicalPost(current.id,current.handle)?.url===record.status.url;
+  }
+  function nativeMediaClickAbort(btn,preview){
+    btn?.classList.remove("eagle-busy","eagle-waiting");
+    const reason=actionText("原帖或 Eagle 库已变化，未提交；请重新选择","Post or Eagle library changed; select again before saving");
+    preview?.status(reason,2500,"failed");if(!preview&&btn)setButtonTip(btn,reason);nativeReportPrivateError(reason);return false;
+  }
   function nativePendingVideoPreview(article){
     const status=getStatusInfo(article),own=n=>article.contains(n)&&!isInQuotedTweet(n,article)&&!isInForeignStatusCard(n,article,status?.id);
     const known=(postMediaById.get(status?.id)||[]).filter(e=>e.type==="video"),hints=Array.from(article.querySelectorAll("video, "+VIDEO_POSTER_SEL+", img, "+VIDEO_UI_SEL)).filter(n=>own(n)&&nativeVisibleVideoHint(n));
