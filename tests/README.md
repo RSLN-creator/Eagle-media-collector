@@ -1,15 +1,15 @@
 # 保存流程回归
 
-从仓库根目录执行（无需下载依赖）：
+从仓库根目录执行（Node.js 22 或更新的兼容 LTS，无需下载依赖）：
 
 ```sh
-node --test tests/*.test.cjs
-node --check save-twitter-media-to-eagle.user.js
-node docs/check-userscript-metadata.js
-node docs/check-greasy-fork-description.js
+node tools/verify.cjs
+node tools/verify.cjs --browser
 ```
 
-Node 测试运行真实用户脚本的保存、确认与延迟入库逻辑，在内存中替代宿主接口。若需与旧版比较，可将环境变量 `EAGLE_TEST_SCRIPT` 指向旧版脚本，再运行同一条测试命令。
+默认检查 JS 语法（含可选补丁）、元数据和发布文案，并执行已发现的全部 Node 测试；同一入口供 GitHub Actions 调用。加 `--browser` 才运行全部离线浏览器场景，可用 `node tools/verify.cjs --browser "<浏览器可执行文件>"` 指定路径。新增浏览器夹具须同步更新 runner 与发行脚本中的离线夹具名单，以保持测试接口只在夹具可见。
+
+Node 测试运行真实用户脚本的保存、确认与延迟入库逻辑，在内存中替代宿主接口。若需与旧版比较，可将环境变量 `EAGLE_TEST_SCRIPT` 指向旧版脚本，再运行指定相关 Node 测试。发布文案测试同时验证附加信息字段不同于元数据描述的长度限制。CI 及普通离线测试从不运行扩展补丁、访问真实 Eagle 库或登录态 X。
 
 ## 真实浏览器、离线数据
 
