@@ -4,7 +4,7 @@
   function nativeInventoryVideo(article,metadata,hints,owned){
     const entries=metadata.filter(e=>e.type==="video");
     const allVisible=hints.filter(nativeVisibleVideoHint);
-    const concrete=allVisible.filter(n=>n.matches("video")||n.matches(VIDEO_POSTER_SEL));
+    const concrete=allVisible.filter(n=>n.matches("video")||n.matches(VIDEO_POSTER_SEL)||nativeVideoPosterMatches(n,entries));
     const players=allVisible.filter(n=>n.matches('[data-testid="videoPlayer"],[data-testid="videoComponent"]'));
     const buttons=allVisible.filter(n=>n.matches('[data-testid="playButton"],[aria-label^="Play video" i],[aria-label="Embedded video" i],[data-testid="videoPoster"],[data-testid="videoThumbnail"]'));
     // A player, its poster, and its play button refer to one slot. Preserve
@@ -27,7 +27,14 @@
       // carousel shell containing multiple loaded or anonymous slots.
       const enclosing=players.filter(p=>inside(p,node));
       const local=enclosing.find(p=>!enclosing.some(q=>q!==p&&inside(p,q)));
-      if(!local)return false;
+      if(!local){
+        // A complete singleton quote may show its exact generic poster and
+        // one sibling play control directly in the same media tile. That is
+        // one video, not a second unresolved slot. Never merge unrelated or
+        // multiple controls, partial metadata, or conflicting asset IDs.
+        return !!metadata.complete&&metadata.length===1&&entries.length===1&&concrete.length===1&&buttonLeaves.length===1&&
+          !ordinalAnchor(node)&&concrete[0].parentElement===node.parentElement&&!!nativeExactVideo(concrete[0],entries,false,owned);
+      }
       const ownedMedia=concrete.filter(c=>inside(local,c));
       if(!ownedMedia.length||buttonLeaves.filter(b=>inside(local,b)&&!concreteOverlap(b)).length!==1)return false;
       if(ownedMedia.length===1)return true;
@@ -52,7 +59,7 @@
     const slots=[...new Set([...concrete,...shells,...leaves])].sort((a,b)=>a===b?0:a.compareDocumentPosition(b)&4?-1:1);
     const exactSingle=nativeSingleVideoProof(metadata,allVisible,owned);
     const videoKey=u=>mediaKey(u)||u;
-    const knownIds=e=>new Set([mediaIdOf(e.poster),mediaIdOf(e.url)].filter(Boolean));
+    const knownIds=e=>new Set([nativeVideoAssetId(e.poster),nativeVideoAssetId(e.url)].filter(Boolean));
     const targetKeys=new Set(),knownMatches=new Set(),unresolved=new Set(),targets=[];
     for(const node of slots){
       const ids=nativeVideoIds(node,owned);
@@ -76,11 +83,11 @@
       else for(const e of entries)if(ids.size===1&&knownIds(e).has([...ids][0]))knownMatches.add(e);
       if(targetKeys.has(key))continue;
       targetKeys.add(key);
-      targets.push({...matched,type:"video",url,poster:matched?.poster||node.getAttribute("poster")||(node.matches(VIDEO_POSTER_SEL)?node.currentSrc||node.getAttribute("src"):"")});
+      targets.push({...matched,type:"video",url,poster:matched?.poster||node.getAttribute("poster")||nativeVideoBackground(node)||(node.matches("img")?node.currentSrc||node.getAttribute("src"):"")});
     }
     // A visible duplicate poster can appear alongside a loaded video; that
     // same identity has already been accounted for, rather than counted twice.
-    for(const t of targets){const id=mediaIdOf(t.url)||mediaIdOf(t.poster);if(id)unresolved.delete("id:"+id);}
+    for(const t of targets){for(const id of [nativeVideoAssetId(t.url),nativeVideoAssetId(t.poster)])if(id)unresolved.delete("id:"+id);}
     const missing=entries.filter(e=>!knownMatches.has(e)&&!targets.some(t=>e.url&&videoKey(e.url)===videoKey(t.url)));
     // The metadata and visible unresolved slots can describe the same assets.
     // Count a definite minimum of outstanding originals; never claim all saved
@@ -100,8 +107,12 @@
     const gated=Array.from(article.querySelectorAll('[data-testid="mediaWarning"],[data-testid="contentWarning"],[data-testid="sensitiveMediaWarning"],[aria-label*="sensitive content" i]'))
       .some(n=>owned(n)&&nativeVisibleVideoHint(n));
     if(gated)return {targets:[],pending:1,pendingSource:1,hasMedia:true};
-    const videoHints=Array.from(article.querySelectorAll("video, "+VIDEO_POSTER_SEL+", "+VIDEO_UI_SEL)).filter(owned);
     const knownVideos=known.filter(e=>e.type==="video");
+    const videoHints=Array.from(article.querySelectorAll("video, "+VIDEO_POSTER_SEL+", "+VIDEO_UI_SEL)).filter(owned);
+    // X quote cards also render a video poster as a generic media image.
+    // Require an exact observed owned-post poster identity before it can
+    // anchor a video; never invent a download from a cached thumbnail.
+    if(knownVideos.length)for(const img of article.querySelectorAll("img"))if(owned(img)&&nativeVideoPosterMatches(img,knownVideos)&&!videoHints.includes(img))videoHints.push(img);
     const quoteVideoHint=quote&&(knownVideos.length||videoHints.length);
     if(getCfg("catchVideo")){
       const inventory=nativeInventoryVideo(article,known,videoHints,owned);

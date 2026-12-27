@@ -5,7 +5,7 @@ function get(url,extra={}){return P.request({method:"GET",url,...extra})}
 function post(path,payload){return P.request({method:"POST",url:"http://localhost:41595"+path,data:JSON.stringify(payload)})}
 test("native permission scope and request allowlist",()=>{
   const manifest=JSON.parse(fs.readFileSync(path.join(ext,"manifest.json"),"utf8"));
-  assert.equal(manifest.version,"4.0.15");
+  assert.equal(manifest.version,"4.0.16");
   assert.equal(manifest.manifest_version,3);
   assert.equal(manifest.browser_specific_settings.gecko.strict_min_version,"153.0");
   assert.ok(manifest.permissions.includes("activeTab"));
@@ -31,7 +31,8 @@ test("native permission scope and request allowlist",()=>{
   const source=encodeURIComponent("https://x.com/fixture/status/101/photo/1");
   assert.doesNotThrow(()=>get("http://localhost:41595/api/v2/item/get?url="+source+"&limit=20&offset=0"));
   assert.doesNotThrow(()=>get("http://localhost:41595/api/v2/item/get?id=abc&fields=id%2Cname%2Curl%2Cext%2CisDeleted&limit=1&offset=0"));
-  for(const q of ["url="+source+"&limit=1000&offset=0","url="+encodeURIComponent("https://x.com/fixture/status/101")+"&limit=20&offset=0","url="+source+"&limit=20&offset=1","id=abc&fields=annotation&limit=1&offset=0","id=abc&fields=id%2Cname%2Curl%2Cext%2CisDeleted&limit=1&offset=0&url="+source])
+  assert.doesNotThrow(()=>get("http://localhost:41595/api/v2/item/get?url="+encodeURIComponent("https://x.com/fixture/status/101")+"&limit=20&offset=0"));
+  for(const q of ["url="+source+"&limit=1000&offset=0","url="+source+"&limit=20&offset=1","id=abc&fields=annotation&limit=1&offset=0","id=abc&fields=id%2Cname%2Curl%2Cext%2CisDeleted&limit=1&offset=0&url="+source])
     assert.throws(()=>get("http://localhost:41595/api/v2/item/get?"+q));
   assert.throws(()=>post("/api/v2/item/add",{url:"https://pbs.twimg.com/media/a.jpg"}));
 });
@@ -161,11 +162,11 @@ test("native snapshot direct dispatch confirms baseline and does not claim accep
   const fn=src.slice(src.indexOf("  async function submitNativeSnapshot("),src.indexOf("  function explainNativeSnapshot("));
   function scenario({accepted=true,epoch=1,baseline=true,receipt=false}={}){
     let submits=0,receipts=0,terminal=[];
-    const selection={token:"t",article:{},status:{id:"101",url:"https://x.com/fixture/status/101"},profile:{handle:"fixture"},published:{value:"2026-01-02"},capturedAt:"2026-01-03T00:00:00Z",clickEpoch:1,options:{askCategory:true}};
+    const selection={token:"t",article:{},status:{id:"101",url:"https://x.com/fixture/status/101"},profile:{handle:"fixture"},published:{value:"2026-01-02"},capturedAt:"2026-01-03T00:00:00Z",clickEpoch:1,receiptKey:"fixture-key",options:{askCategory:true}};
     const ctx={nativeSelection:selection,nativeVerificationIssue:()=>null,EaglePolicy:{checkImage(){}},snapshotJobs:new Set(),snapshotPending:new Set(),
       snapshotFileName:()=>"name",nativeDirectRoute:async()=>({folderId:"route"}),ensureCurrentLibrary:async()=>{},library:{epoch},actionText:(a)=>a,
       snapshotReceiptKeys:async()=>baseline?new Set():null,nativeToast(){},nativeNoticeToken:"t",nativeStartSnapshotNotice(){},nativeRouteFailure:(message)=>message,submitOne:async()=>{submits++;return {started:accepted,error:accepted?null:"fixture rejected"};},
-      nativeReceipt:async()=>{receipts++},nativeTerminal:(...v)=>terminal.push(v),
+      nativeSetScreenshotState(){},scheduleButtonSync(){},nativeScreenshotInvalidate(){},nativeLookupScreenshot:async()=>({state:"empty",key:"fixture-key"}),nativeScreenshotJournal:async()=>({ok:true}),nativeReceipt:async()=>{receipts++},nativeTerminal:(...v)=>terminal.push(v),
       confirmAll:async entries=>{if(receipt)entries[0].item={id:"actual",ext:"png"};},trackPendingSaveEntries(){}};
     vm.createContext(ctx);vm.runInContext(fn+"\nthis.accept=acceptNative;",ctx);
     return {ctx,call:()=>ctx.accept({token:"t",capture:{},data:"private-png"}),stats:()=>({submits,receipts,terminal})};
@@ -444,6 +445,8 @@ test("every actual permission failure repeats two paths but ordinary failure and
  for(const reason of ["archive","baseline","geometry","capture","submit"])await ctx.listener({kind:"native-error",token:null,reason},sender);
  assert.equal(hints.length,7);assert.ok(toasts.slice(2).every(t=>!t.opts.permission&&/^\d{2} · /.test(t.text)&&!/右键|扩展选项/.test(t.text)));
   const expected={"geometry-drift":"01","recycled":"03","identity-changed":"04","page-changed":"05","expired":"06","viewport":"07","occluded":"08","library-changed":"14"};for(const [reason,code] of Object.entries(expected)){await ctx.listener({kind:"native-error",token:null,reason},sender);assert.ok(toasts.at(-1).text.startsWith(code+" · "));}
+  for(const [reason,code] of Object.entries({"occluded-hit":"08.01","occluded-paint":"08.02","occluded-fixed":"08.03","occluded-dialog":"08.04","occluded-top-layer":"08.05","occluded-behind":"08.06","occluded-pointer-none":"08.07","occluded-pseudo":"08.08","occluded-background":"08.09"})){await ctx.listener({kind:"native-error",token:null,reason,overlap:[1.1,2.2,8.3,9.4]},sender);assert.ok(toasts.at(-1).text.startsWith(code+" · "));assert.match(toasts.at(-1).text,/8.3×9.4 px/);}
+  await ctx.listener({kind:"native-error",token:null,reason:"occluded-fixed",overlap:[1,2,"PRIVATE",4]},sender);assert.doesNotMatch(toasts.at(-1).text,/PRIVATE|交叠/);
 });
 
 test("capture overlay region uses real inward Edge pixels, exact Gecko CSS capture bounds and provably empty inset only",()=>{

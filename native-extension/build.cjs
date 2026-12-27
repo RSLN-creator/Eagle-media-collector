@@ -25,7 +25,7 @@ once("  installNetworkHooks();","  // The MAIN observer is already collecting; d
 // Remove the redraw pipeline from the extension entirely. Keep the shared
 // crop/receipt/transaction helper and original legacy userscript untouched.
 section("  function snapshotRenderedRect(", "  async function submitVisibleSnapshot(", "");
-section("  async function submitVisibleSnapshot(", "  /* =========================== 11. Settings", read(path.join(src,"native-snapshot.js"))+"\n");
+section("  async function submitVisibleSnapshot(", "  /* =========================== 11. Settings", read(path.join(src,"native-snapshot-state.js"))+"\n"+read(path.join(src,"native-snapshot.js"))+"\n");
 once('    document.addEventListener("keydown",handleSnapshotShortcut,true);\n    document.addEventListener("pointerover",noteSnapshotSelection,true);\n    document.addEventListener("focusin",noteSnapshotSelection,true);','');
 // Ordinary auto-open must not create a page-DOM anchor containing a private Eagle ID.
 section("  function openEagleItem(id) {", "  /* =========================== 10. Visible-post snapshot:", '  function openEagleItem(id){if(id)try{window.location.assign("eagle://item/"+encodeURIComponent(String(id)));}catch{}}\n\n');
@@ -129,6 +129,25 @@ once('    showSavePreview(anchor, article, targets, label, ownerValid);\n    let
 once('      status(text, delay) {\n        if (token !== savePreviewSeq || !customNotice()) return;\n        updateSavePreview(text);\n        if (delay != null) hideSavePreview(delay);','      status(text, delay, state="pending") {\n        nativeMediaAttemptStatus(nativeAttempt,state,text);\n        if (token !== savePreviewSeq || !customNotice()){if(customNotice())nativePulseDetachedPreview(token,state,text,nativeWorkStarted);return;}\n        updateSavePreview(text,state);\n        const duration=nativePreviewDelay(state,delay);if(duration!=null)hideSavePreview(duration);');
 once('      current: () => token === savePreviewSeq && !!savePreviewOwner,','      current: () => token === savePreviewSeq && !!savePreviewOwner,\n      started(){nativeWorkStarted=true;},');
 once('        const result = await submitOne(plan.url, plan.name, { ...routed, mediaSource: plan.sourceStatus, mediaTarget: plan, libraryEpoch: expectedEpoch }, article);','        const result = await submitOne(plan.url, plan.name, { ...routed, mediaSource: plan.sourceStatus, mediaTarget: plan, libraryEpoch: expectedEpoch }, article);\n        if(result.started)preview.started?.();');
+// On a trusted click, boundedly resolve the already-visible pending video.
+once('    let media = collectMedia(article);\n    if (media.pending > 0 && !media.targets.length) {\n      btn.classList.add("eagle-waiting");\n      flashButtonTip(btn, waitingTitle(media), 2000);\n      if (quoteScopeStatus.has(article)) beginSavePreview(article, article, [], waitingTitle(media)).status(waitingTitle(media), 2500);\n      return;\n    }',`    let media=collectMedia(article),resolutionPreview=null;
+    if(media.pending>0&&!media.targets.length){
+      const status=getStatusInfo(article),epoch=library.epoch;
+      btn.classList.add("eagle-busy","eagle-waiting");
+      const resolving=actionText("正在解析原始视频…","Resolving original video…");setButtonTip(btn,resolving);
+      resolutionPreview=beginSavePreview(quoteScopeStatus.has(article)?article:btn,article,nativePendingVideoPreview(article),resolving);
+      try{media=await nativeResolvePendingMedia(article,status,epoch);}finally{btn.classList.remove("eagle-busy","eagle-waiting");}
+      if(!media.targets.length){
+        const reason=media.gated?actionText("媒体有内容提示，请先在 X 内主动显示","Media warning: reveal it in X first"):media.cancelled?actionText("原帖或图库已变化，未提交视频","Post or library changed; video not submitted"):actionText("尚未取得原始视频地址，请重试；必要时打开媒体","Original video address unavailable; retry or open media if needed");
+        resolutionPreview.status(reason,2500,"failed");nativeReportPrivateError(reason);btn.classList.add("eagle-fail");setButtonTip(btn,reason);setTimeout(()=>syncButton(btn,article),2500);return;
+      }
+      resolutionPreview.replace(media.targets,"");
+    }`);
+once('    let preview = wasPending ? null : beginSavePreview(quoteScopeStatus.has(article) ? article : btn, article, media.targets, "");','    let preview = wasPending ? null : resolutionPreview || beginSavePreview(quoteScopeStatus.has(article) ? article : btn, article, media.targets, "");');
+// Preview decoded, exact owned poster/frame only; never a remote URL request.
+once('    const owned = (node) => !isInQuotedTweet(node, article) && !isInForeignStatusCard(node, article, ownId);\n    try {\n      if (model.type === "image") {','    const owned = (node) => !isInQuotedTweet(node, article) && !isInForeignStatusCard(node, article, ownId);\n    if(target.previewOnly){const n=target.previewNode;if(n&&article.contains(n)&&owned(n)&&nativeVisibleVideoHint(n)){model.el=n;model.thumb=n.getAttribute("poster")||n.currentSrc||n.getAttribute("src")||"";}return model;}\n    try {\n      if (model.type === "image") {');
+once('        const want = mediaIdOf(target.url);\n        for (const video of article.querySelectorAll("video")) {','        const want=nativeVideoAssetId(target.url),posterId=nativeVideoAssetId(target.poster);\n        const posterImg=Array.from(article.querySelectorAll("img")).find(img=>owned(img)&&nativeVisibleVideoHint(img)&&img.complete&&img.naturalWidth>0&&[want,posterId].filter(Boolean).includes(nativeVideoAssetId(img.currentSrc||img.getAttribute("src"))));\n        if(posterImg){model.thumb=posterImg.currentSrc||posterImg.getAttribute("src");model.el=posterImg;return model;}\n        for (const video of article.querySelectorAll("video")) {');
+once('          const id = mediaIdOf(poster) || mediaIdOf(video.currentSrc || video.getAttribute("src") || "");\n          if (want && id && id !== want) continue;','          const ids=nativeVideoIds(video,owned);\n          if(![...ids].some(id=>id===want||id===posterId))continue;');
 // Preserve the actual outstanding count in the accessible/tooltip reason;
 // never imply that the two resolved items exhaust a partially known album.
 once('  function waitingTitle(media) { return media?.pendingSource ? actionText("等待原始素材来源", "Waiting for original media source") : WAITING_TITLE; }','  function waitingTitle(media) { const reason=media?.pendingSource ? actionText("等待原始素材来源", "Waiting for original media source") : WAITING_TITLE; return media?.pending>0 ? actionText(media.pending+" 项 · ",media.pending+" pending · ")+reason : reason; }');
@@ -159,6 +178,10 @@ once('    const routedBySource = new Map();','    await nativePrepareExactReceip
 once('      const timedOut = () => done("拼图状态未确认，请到 Eagle 查看",true);','      const timedOut=()=>done(typeof EaglePlatform!=="undefined"&&EaglePlatform.chromium&&target.url.length>64*1024*1024?"超大拼图已受理，入库未确认；请先查看 Eagle，勿重复提交":"拼图状态未确认，请到 Eagle 查看",true);');
 // Native camera is independent from original-media saves.
 code=code.replaceAll('.eagle-bar-btn:not(.eagle-gear)', '.eagle-bar-btn:not(.eagle-gear):not(.eagle-native-snapshot)');
+once('      syncButton(wrap.querySelector(".eagle-bar-btn:not(.eagle-gear):not(.eagle-native-snapshot)"), art);','      syncButton(wrap.querySelector(".eagle-bar-btn:not(.eagle-gear):not(.eagle-native-snapshot)"), art);nativeSyncScreenshot(art,wrap.querySelector(".eagle-native-snapshot"));');
+// A text-only article already has camera/settings; reuse it rather than reinjecting on every scan.
+once('    if (saveButton) { syncButton(saveButton, art); return; }','    if (saveButton) { syncButton(saveButton, art);nativeSyncScreenshot(art,existing.querySelector(".eagle-native-snapshot"));return; }\n    if(existing?.querySelector(".eagle-native-snapshot"))nativeSyncScreenshot(art,existing.querySelector(".eagle-native-snapshot"));');
+once('    syncButton(wrap.querySelector(".eagle-bar-btn:not(.eagle-gear):not(.eagle-native-snapshot)"), art);\n  }','    syncButton(wrap.querySelector(".eagle-bar-btn:not(.eagle-gear):not(.eagle-native-snapshot)"), art);nativeSyncScreenshot(art,wrap.querySelector(".eagle-native-snapshot"));\n  }');
 once('    catchVideo: true,','    showNativeScreenshotIcon: true,\n    catchVideo: true,');
 once('    addSwitch(card1, "hidePromoted",','    addSwitch(card1, "showNativeScreenshotIcon", "显示原帖截图按钮", "仅隐藏帖尾相机图标；右键原帖截图、媒体收藏、引用保存和拼图仍可用。", nativeApplyCameraSetting);\n    addSwitch(card1, "hidePromoted",');
 once('    injectCSS();\n    loadLibraryIndex();','    injectCSS();\n    nativeApplyCameraSetting();\n    browser.storage.onChanged.addListener((changes,area)=>{if(area==="local"&&changes.showNativeScreenshotIcon)nativeApplyCameraSetting();});\n    loadLibraryIndex();');
@@ -201,7 +224,7 @@ once("        resolvePendingSaveGroups(arr.slice(0, 100));\n        library.next
 once("        resolvePendingSaveGroups(arr.slice(0, 100));\n        library.lastRefresh = Date.now();","        resolvePendingSaveGroups(arr.slice(0, 100));\n        nativePublishRecent(arr,library.epoch);\n        library.lastRefresh = Date.now();");
 once("        return group.excludedKeys !== null && !group.excludedKeys.has(key) && !pendingClaimedItemKeys.has(key);","        return group.excludedKeys!==null&&!group.excludedKeys.has(key)&&!pendingClaimedItemKeys.has(key)&&!nativeReceiptClaimed(key);");
 once("        pendingClaimedItemKeys.add(key);","        pendingClaimedItemKeys.add(key);nativeRecordReceiptClaim(key);");
-section("  function collectMedia(article) {", "  function collectTargets(article) {", read(path.join(src,"native-video-exact.js"))+"\n"+read(path.join(src,"native-video-lazy.js"))+"\n");
+section("  function collectMedia(article) {", "  function collectTargets(article) {", read(path.join(src,"native-video-exact.js"))+"\n"+read(path.join(src,"native-video-lazy.js"))+"\n"+read(path.join(src,"native-video-resolution.js"))+"\n");
 section("  function queueArticleNode(", "  function processPendingArticles(", read(path.join(src,"native-incremental-scan.js"))+"\n");
 once('    const gear = nativeIconElement("button","eagle-bar-btn eagle-gear",GEAR_SVG);','    wrap.appendChild(nativeSnapshotButton(article));\n    const gear = nativeIconElement("button","eagle-bar-btn eagle-gear",GEAR_SVG);');
 once('    if (!media || (!media.hasMedia && !hasQuote)) return;','    if (!media || (!media.hasMedia && !hasQuote && !nativeStatus(art))) return;');
@@ -242,7 +265,7 @@ if((code.match(/EagleAdapter\.subscribe\(/g)||[]).length!==1||code.indexOf("Eagl
 if(code.includes("nativeQuickActions(")||code.includes("const snapshotBtn="))throw Error("Settings quick actions unexpectedly retained");
 const edgeAPI=text=>edge?text.replace(/\bbrowser\./g,"EagleBrowser."):text;
 fs.writeFileSync(path.join(dist,"collector.js"),edgeAPI(code));
-for(const f of ["manifest.json","policy.js","archive-lock.js","adapter.js","observer.js","background.js","options.html","private.html","frame.html","native-private-frame.js","private-confirm.html","native-private-confirm.js","options.js","migration.js"]){
+for(const f of ["manifest.json","policy.js","archive-lock.js","adapter.js","observer.js","background.js","options.html","private.html","frame.html","native-private-frame.js","private-confirm.html","native-private-confirm.js","native-permission.html","native-permission.js","snapshot-journal.js","options.js","migration.js"]){
   let text=read(path.join(src,f));
   if(f==="background.js")text=read(path.join(src,"native-private-broker.js"))+"\n"+text;
   if(edge&&f==="manifest.json"){
@@ -253,10 +276,10 @@ for(const f of ["manifest.json","policy.js","archive-lock.js","adapter.js","obse
     manifest.background={service_worker:"edge-worker.js"};
     manifest.content_scripts.find(x=>x.world==="ISOLATED").js.unshift("edge-platform.js");
     text=JSON.stringify(manifest,null,2)+"\n";
-  }else if(edge&&f==="private-confirm.html")text=text.replace('<script src="native-private-confirm.js">','<script src="edge-platform.js"></script><script src="native-private-confirm.js">');
+  }else if(edge&&["private-confirm.html","native-permission.html"].includes(f))text=text.replace('<script src="native-'+(f==="private-confirm.html"?"private-confirm":"permission")+'.js">','<script src="edge-platform.js"></script><script src="native-'+(f==="private-confirm.html"?"private-confirm":"permission")+'.js">');
   else if(edge&&["private.html","frame.html"].includes(f))text=text.replace('<script src="policy.js">','<script src="edge-platform.js"></script><script src="policy.js">');
   else if(edge&&f==="options.html")text=text.replace("Firefox/Zen","Edge").replace('<p id="capture-permission-status"','<p>Edge 原帖截图仅限当前完整可见的卡片，不滚动、不自绘；无法核实设备像素、遮挡或边界时不会保存。</p><p id="capture-permission-status"').replace('<script src="migration.js">','<script src="edge-platform.js"></script><script src="migration.js">');
-  else if(["adapter.js","background.js","options.js","native-private-frame.js","native-private-confirm.js"].includes(f))text=edgeAPI(text);
+  else if(["adapter.js","background.js","options.js","native-private-frame.js","native-private-confirm.js","native-permission.js"].includes(f))text=edgeAPI(text);
   fs.writeFileSync(path.join(dist,f),text);
 }
 if(edge)for(const f of ["edge-platform.js","edge-capture.js","edge-worker.js","edge-session.js"])fs.writeFileSync(path.join(dist,f),read(path.join(src,f)));

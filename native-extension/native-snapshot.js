@@ -1,6 +1,6 @@
 /* Inserted inside shared collector's private closure, never page scope. */
   let nativeSelection=null,nativeContext=null,nativeHover=null,nativeInlineIntent=null,nativeToastEl=null,nativeToastTimer=null,nativeNoticeToken=null,nativeDiagnosticEl=null,nativeDiagnosticTimer=null,nativeDiagnosticText="";
-  let nativeSnapshotArticle=null,nativeSnapshotPostId=null,nativeDetachedSnapshot=null;
+  let nativeSnapshotArticle=null,nativeSnapshotPostId=null,nativeDetachedSnapshot=null,nativeLastSelectionStatus=null;
   const nativeDismissedSnapshotTokens=new Set();
   function nativeRememberDismissedSnapshot(token){
     if(typeof token!=="string"||!token)return;
@@ -88,7 +88,12 @@
       tip.style.visibility="hidden";document.body.append(tip);nativeDiagnosticEl=tip;
     }
     tip.classList.toggle("eagle-native-permission-tip",node.dataset.nativePermissionHint==="true");
-    tip.textContent=nativeDiagnosticText;nativePlaceDiagnostic();
+    tip.replaceChildren(document.createTextNode(nativeDiagnosticText));
+    if(node.dataset.nativePermissionHint==="true"&&node.dataset.nativePermissionAction==="true"){
+      const allow=el("button","eagle-native-allow-capture",actionText("授权单击截图","Enable one-click capture"));allow.type="button";
+      allow.addEventListener("click",ev=>{if(!ev.isTrusted)return;ev.preventDefault();ev.stopPropagation();browser.runtime.sendMessage({kind:"native-permission-help"}).catch(()=>{});});tip.append(allow);
+    }
+    nativePlaceDiagnostic();
   }
   function nativeClearToast(){
     clearTimeout(nativeToastTimer);nativeClearDiagnostic();nativeDiagnosticText="";
@@ -187,7 +192,7 @@
     // external protocol from the isolated extension context.
     try{window.location.assign("eagle://item/"+encodeURIComponent(String(id)));}catch{}
   }
-  function nativeToast(text,{failed=false,itemId=null,epoch=null,token=null,duration=6500,permission=false}={}){
+  function nativeToast(text,{failed=false,itemId=null,epoch=null,token=null,duration=6500,permission=false,existing=false,permissionAction=false}={}){
     if(!customNotice()){nativeClearToast();return;}
     if(!document.body)return;
     // A late receipt from a previous capture may still update the browser
@@ -197,9 +202,9 @@
     if(!node?.isConnected){
       nativeClearToast();nativeNoticeToken=token;node=nativeSnapshotNoticeBox(text);
     }
-    node.dataset.nativeState=failed?"error":itemId?"receipt":"pending";
-    node.dataset.nativePermissionHint=permission?"true":"false";
-    nativePreviewStatus(node,text,failed?"failed":itemId?"confirmed":token?"pending":"hint");
+    node.dataset.nativeState=failed?"error":existing?"existing":itemId?"receipt":"pending";
+    node.dataset.nativePermissionHint=permission?"true":"false";node.dataset.nativePermissionAction=permissionAction?"true":"false";
+    nativePreviewStatus(node,text,failed?"failed":existing?"duplicate":itemId?"confirmed":token?"pending":"hint");
     const cue=node.querySelector(".eagle-sp-cue");
     if(failed){
       nativeDiagnosticText=text;
@@ -328,6 +333,17 @@
     // Do not use those ancestors to prove an actual visible overlay empty.
     try{return node.matches(":popover-open,:modal,:fullscreen");}catch{return node===document.fullscreenElement;}
   }
+  function nativeOcclusion(code,text,node,rect,card,hitKind=""){
+    // Private toolbar only: geometric/CSS diagnostics, no local IDs, post
+    // content or raw ancestor class names. Page gets the fixed code alone.
+    const bounds=r=>r?[r.left,r.top,r.right,r.bottom].map(v=>Number(v).toFixed(2)).join(","):"-";
+    let detail="";
+    if(node){try{const c=getComputedStyle(node),tag=String(node.tagName||"?").slice(0,15),test=String(node.getAttribute("data-testid")||"");
+      detail=" node="+tag+( /^[A-Za-z][A-Za-z0-9_]{0,40}$/.test(test)?" test="+test:"")+" position="+c.position+" display="+c.display+" pointer="+c.pointerEvents+" z="+c.zIndex+" rect="+bounds(rect||node.getBoundingClientRect());}catch{}}
+    const r=rect||node?.getBoundingClientRect?.();let overlap=null;
+    if(r&&card){const x=Math.max(r.left,card.left)-card.left,y=Math.max(r.top,card.top)-card.top,w=Math.min(r.right,card.right)-Math.max(r.left,card.left),h=Math.min(r.bottom,card.bottom)-Math.max(r.top,card.top);if([x,y,w,h].every(Number.isFinite)&&w>0&&h>0)overlap=[x,y,w,h].map(v=>Math.round(v*10)/10);}
+    return Object.assign(Error(text+" ["+code+detail+" card="+bounds(card)+(hitKind?" hit="+hitKind:"")+"]"),{nativeReason:code,nativeOverlap:overlap});
+  }
   function nativeExternalOverlay(article,card){
     const nodes=document.querySelectorAll("body *");
     if(nodes.length>20000)throw Error(actionText("页面内容过多，请刷新后再截图","Page too complex; reload before capture"));
@@ -381,10 +397,10 @@
       }
       return false;
     };
-    const obstruction=(node,css)=>{
-      if(css.position==="fixed"||css.position==="sticky")throw Error(actionText("页面固定栏或浮层遮挡了原帖，请移开后重试","A fixed page bar or overlay covers the post"));
-      if(node.closest('[role="dialog"],dialog[open],[aria-modal="true"]'))throw Error(actionText("页面弹窗遮挡原帖，请关闭后重试","A page dialog covers the post"));
-      throw Error(actionText("原帖与其他可见内容重叠，请移开后重试","Separate visible content overlaps this post"));
+    const obstruction=(node,css,r,behind,backgroundOnly,hasPseudo)=>{
+      let top=false;for(let p=node;p&&p!==document.body;p=p.parentElement)if(nativePaintTopLayer(p)){top=true;break;}
+      const code=top?"occluded-top-layer":node.closest('[role="dialog"],dialog[open],[aria-modal="true"]')?"occluded-dialog":css.position==="fixed"||css.position==="sticky"?"occluded-fixed":behind?"occluded-behind":css.pointerEvents==="none"?"occluded-pointer-none":hasPseudo?"occluded-pseudo":backgroundOnly?"occluded-background":"occluded-paint";
+      throw nativeOcclusion(code,actionText("原帖与其他可见内容重叠，请移开后重试","Separate visible content overlaps this post"),node,r,card,behind?"behind":"unconfirmed");
     };
     for(const node of nodes){
       if(article.contains(node)||node.contains(article))continue;
@@ -420,7 +436,7 @@
       // A pointer-events:none sibling cannot be placed behind the card from
       // DOM order alone: CSS grid/flex order and stacking contexts may paint
       // it in front. Keep this uncertain path fail-closed.
-      obstruction(node,css);
+      obstruction(node,css,r,behind,backgroundOnly,pseudo);
     }
   }
   function nativeGeometry(article){
@@ -458,12 +474,12 @@
       const hits=document.elementsFromPoint(rect.x-scrollX+rect.width*fx,visibleStart+(visibleEnd-visibleStart)*fy);
       // Transparent wrappers may intercept hit tests without painting. The
       // chosen card must be present; outside painted nodes are checked below.
-      if(!hits.some(hit=>article.contains(hit)))throw Error(actionText("原帖被其他页面元素遮挡，请移开后重试","Another element overlaps this post"));
+      if(!hits.some(hit=>article.contains(hit)))throw nativeOcclusion("occluded-hit",actionText("原帖被其他页面元素遮挡，请移开后重试","Another element overlaps this post"),hits[0],null,bounds,"own-card-missing");
     }
     // True browser-modal dialogs obscure the page even when their backdrop
     // has no normal DOM rectangle. A merely semantic tooltip/dialog wrapper
     // has no such guarantee: inspect its actual painted descendants below.
-    if(document.querySelector("dialog:modal"))throw Error(actionText("请关闭页面模态窗口后再截图","Close the page modal dialog before capture"));
+    if(document.querySelector("dialog:modal"))throw nativeOcclusion("occluded-top-layer",actionText("请关闭页面模态窗口后再截图","Close the page modal dialog before capture"),document.querySelector("dialog:modal"),null,bounds);
     nativeExternalOverlay(article,bounds);
     return capture;
   }
@@ -494,7 +510,7 @@
     }catch(error){
       // Keep bounded, concrete visibility/occlusion diagnostics; those are
       // not geometry-retry candidates.
-      return {error:String(error?.message||actionText("原帖校验失败，未提交","Post verification failed; not submitted")).slice(0,240),code:"guard"};
+      return {error:String(error?.message||actionText("原帖校验失败，未提交","Post verification failed; not submitted")).slice(0,240),code:error?.nativeReason||"guard",overlap:error?.nativeOverlap||null};
     }
   }
   async function nativeRemeasure(message){
@@ -538,7 +554,15 @@
     const status=nativeStatus(article);
     if(!status&&location.pathname.match(/\/(?:photo|video)\/\d+$/))throw Error(actionText("请先关闭大图/视频查看器，在原帖正文内截图","Close the media viewer and capture the post card"));
     if(!status)throw Error(actionText("找不到原帖：请在帖子正文、图片或操作栏内右键","Post not found; right-click its content"));
-    if(snapshotPending.has(status.id)||snapshotJobs.has(status.id))throw Error(actionText("此原帖的截图已在处理，请稍后查看","Snapshot for this post is already processing"));
+    if(snapshotPending.has(status.id)||snapshotJobs.has(status.id))return {state:"pending"};
+    // Existing receipts do not need screenshot permission or any new pixels.
+    const page=location.href;nativeLastSelectionStatus={status,epoch:library.epoch};
+    let known=await nativeLookupScreenshot(status,{fresh:true});
+    if(known.state==="checking"){await loadLibraryIndex();await waitForLibraryHistory();known=await nativeLookupScreenshot(status,{fresh:true});}
+    if(page!==location.href||!article.isConnected||nativeStatus(article)?.url!==status.url)throw Object.assign(Error(actionText("原帖已切换，请重新截图","Post changed; capture again")),{nativeReason:"identity-changed"});
+    if(known.state==="saved"){nativeSetScreenshotState(status,"saved");nativeToast(actionText("原帖截图已存在（未重复保存）","Screenshot already saved; no duplicate"),{itemId:known.item.id,epoch:known.epoch,existing:true});return {state:"existing"};}
+    if(known.state==="pending"){nativeSetScreenshotState(status,"pending");return {state:"pending"};}
+    if(!known.key||!["empty","failed"].includes(known.state))throw Object.assign(Error(actionText("不能确认此原帖先前的截图状态；请核对 Eagle 或等待索引后重试，未重复提交","Prior screenshot status cannot be verified. Check Eagle or wait for indexing; no duplicate submitted")),{nativeReason:"snapshot-unverified"});
     nativeClearOwnOverlays();
     // Existing extension-owned hover treatment fades naturally, not a page
     // mutation. A short bounded settle prevents a transient tooltip refusal.
@@ -546,7 +570,7 @@
     if(!article.isConnected||nativeStatus(article)?.url!==status.url)throw Error(actionText("原帖已切换，请重新截图","Post changed; capture again"));
     const capture=nativeGeometry(article),token=crypto.randomUUID(),capturedAt=new Date().toISOString();
     const profile=authorProfileFor(article,status),published=publishedDateFor(article,status),clickEpoch=library.epoch;
-    nativeSelection={token,article,status:{...status},capture,page:location.href,expires:Date.now()+9000,capturedAt,profile:{...profile},published:{...published},clickEpoch,
+    nativeSelection={token,article,status:{...status},capture,page:location.href,expires:Date.now()+9000,capturedAt,profile:{...profile},published:{...published},clickEpoch,receiptKey:known.key,
       options:{authorFolderEnabled:!!getCfg("authorFolderEnabled"),authorGroupEnabled:!!getCfg("authorGroupEnabled"),authorQuarterEnabled:!!getCfg("authorQuarterEnabled"),
         authorRootId:String(getCfg("authorRootId")||""),authorTagEnabled:!!getCfg("authorTag"),notification:officialNotice(),autoOpen:!!getCfg("autoOpen"),rememberFolder:!!getCfg("rememberFolder"),lastFolderId:String(getCfg("lastFolderId")||"")}};
     return {token,capture};
@@ -590,37 +614,41 @@
     const privateText=[text,folder,detail,source].filter(Boolean).join(" · ");
     browser.runtime.sendMessage({kind:"native-terminal",token,state,text:String(privateText).slice(0,500)}).catch(()=>{});
   }
-  async function nativeReceipt(token,item,expectedFolder,expectedEpoch,status,autoOpen=false){
-    let record=item;
-    if(library.epoch!==expectedEpoch){nativeTerminal(token,"unconfirmed",actionText("14 · Eagle 库已切换，原快照待确认","14 · Eagle library changed; previous screenshot unconfirmed"),{failed:true});return;}
-    try{
-      const r=await apiGet("/api/item/info?id="+encodeURIComponent(item.id),1500);
-      if(r?.status==="success"&&String(r.data?.id)===String(item.id)&&!r.data.isDeleted&&statusIdOfUrl(r.data.url)===status.id&&String(r.data.ext||"").toLowerCase()==="png")record=r.data;
-    }catch{}
-    if(library.epoch!==expectedEpoch){nativeTerminal(token,"unconfirmed",actionText("14 · Eagle 库已切换，原快照待确认","14 · Eagle library changed; previous screenshot unconfirmed"),{failed:true});return;}
-    if(!record?.id||String(record.ext||"").toLowerCase()!=="png"||statusIdOfUrl(record.url)!==status.id||!isSnapshotItem(record)){
-      nativeTerminal(token,"unconfirmed",actionText("18 · 未确认快照入库，请到 Eagle 查看","18 · Snapshot not confirmed; check Eagle"),{failed:true});return;
-    }
+  async function nativeReceipt(token,item,expectedFolder,expectedEpoch,status,autoOpen=false,receiptKey=null){
+    const unconfirmed=async(text)=>{await nativeScreenshotJournal(receiptKey,"unknown",token);if(library.epoch===expectedEpoch)nativeSetScreenshotState(status,"unknown");nativeTerminal(token,"unconfirmed",text,{failed:true});};
+    if(library.epoch!==expectedEpoch){await unconfirmed(actionText("14 · Eagle 库已切换，原快照待确认","14 · Eagle library changed; previous screenshot unconfirmed"));return;}
+    const verified=item?.id&&await nativeVerifyScreenshotID(String(item.id),status,expectedEpoch,library.identity,false),record=verified?.item;
+    // The recent list is only a candidate. Deletion, changed identity or a
+    // failed current item-info request must never confirm from a stale row.
+    if(verified?.state!=="saved"||!record){await unconfirmed(actionText("18 · 未确认快照入库，请到 Eagle 查看","18 · Snapshot not confirmed; check Eagle"));return;}
     rememberSnapshotReceipt(record,status.id);
+    const journal=await nativeScreenshotJournal(receiptKey,"confirmed",token,String(record.id));
+    if(!journal?.ok){await unconfirmed(actionText("18 · 已找到截图，但回执记录未确认，请到 Eagle 查看","18 · Screenshot found; receipt record not verified. Check Eagle"));return;}
+    nativeSetScreenshotState(status,"saved");
     const ids=Array.isArray(record.folders)?record.folders:null;
     let folder=ids?(ids.length?actionText("目录已确认","Folder confirmed"):actionText("未分类","Unfiled")):actionText("目录待核对","Folder not yet verified");
     if(ids?.length){
-      const paths=await getFolders(true);
-      const names=ids.map(id=>nativeFolderPath(paths,id)||"ID "+String(id));
-      folder=names.join(" / ");
+      try{const paths=await getFolders(true);const names=ids.map(id=>nativeFolderPath(paths,id)||"ID "+String(id));folder=names.join(" / ");}catch{/* Actual item is confirmed; folder name detail is optional. */}
     }
-    if(library.epoch!==expectedEpoch){nativeTerminal(token,"unconfirmed",actionText("14 · Eagle 库已切换，原快照待确认","14 · Eagle library changed; previous screenshot unconfirmed"),{failed:true});return;}
+    if(library.epoch!==expectedEpoch){nativeTerminal(token,"unconfirmed",actionText("14 · 原图库的截图已确认，当前 Eagle 库已切换","14 · Previous library screenshot verified; current library changed"),{failed:true});return;}
     const mismatch=!!expectedFolder&&!!ids&&!ids.includes(expectedFolder)&&!ids.map(String).includes(String(expectedFolder));
     nativeTerminal(token,"receipt",mismatch?actionText("快照已入库（目录与设置不同）","Snapshot saved (different folder)"):actionText("快照已入库","Snapshot saved"),{item:{id:record.id,name:record.name},folder,detail:record.name,source:status.url,epoch:expectedEpoch,duration:7500});
     if(autoOpen)setTimeout(()=>nativeOpenSnapshotItem(record.id,expectedEpoch),300);
   }
   async function submitNativeSnapshot(selection,target,name,extra){
-    const {token,status,article,clickEpoch}=selection,key=status.id;
-    snapshotPending.add(key);
-    const finish=()=>snapshotPending.delete(key);let route=null,stage="baseline";
+    const {token,status,article,clickEpoch,receiptKey}=selection,key=status.id;
+    snapshotPending.add(key);nativeSetScreenshotState(status,"pending");
+    const finish=()=>{snapshotPending.delete(key);scheduleButtonSync();};let route=null,stage="baseline",reserved=false,writing=false;
     try{
       await ensureCurrentLibrary();
       if(library.epoch!==clickEpoch)throw Error(actionText("Eagle 库已切换，未提交","Eagle library changed; not submitted"));
+      const known=await nativeLookupScreenshot(status,{fresh:true});
+      if(known.state==="saved"){finish();nativeSetScreenshotState(status,"saved");nativeToast(actionText("原帖截图已存在（未重复保存）","Screenshot already saved; no duplicate"),{token,itemId:known.item.id,epoch:known.epoch,existing:true});return {ok:true,state:"existing"};}
+      if(known.state==="pending"){finish();nativeToast(actionText("另一标签页正在处理同一快照，未重复提交","Screenshot already processing in another tab; no duplicate"),{token,duration:2500});return {ok:true,state:"pending"};}
+      if(known.key!==receiptKey||!["empty","failed"].includes(known.state))throw Error(actionText("先前截图状态未确认，未重复提交","Prior screenshot unverified; no duplicate submitted"));
+      const reservation=await nativeScreenshotJournal(receiptKey,"reserve",token);
+      if(!reservation?.ok){if(["writing","reserved","confirmed"].includes(reservation?.state)){finish();nativeScreenshotInvalidate();nativeToast(actionText("同一快照正在处理，未重复提交","Screenshot already processing; no duplicate"),{token,duration:2500});return {ok:true,state:"pending"};}throw Error(actionText("截图协调状态未确认，未重复提交","Screenshot coordination unverified; no duplicate submitted"));}
+      reserved=true;
       const preflight=await snapshotReceiptKeys();
       if(!preflight||library.epoch!==clickEpoch)throw Error(actionText("无法读取 Eagle 入库基线，未创建目录","Cannot verify Eagle baseline; no folder created"));
       stage="archive";route=await nativeDirectRoute({...extra,snapshot:true});
@@ -628,15 +656,20 @@
       stage="baseline";const excluded=await snapshotReceiptKeys();
       if(!excluded||library.epoch!==clickEpoch)throw Error(actionText("无法核对 Eagle 入库基线，未提交","Cannot verify Eagle receipt baseline; not submitted"));
       const entry={type:"image",url:target.url,name,snapshot:true,item:null,error:null};
-      stage="submit";const result=await submitOne(target.url,name,{...route,snapshot:true},null);
+      stage="submit";
+      const planned=await nativeScreenshotJournal(receiptKey,"writing",token);
+      if(!planned?.ok)throw Error(actionText("截图提交记录未确认，未重复提交","Screenshot submission record unavailable; no duplicate submitted"));
+      writing=true;
+      if(library.epoch!==clickEpoch)throw Error(actionText("Eagle 库已切换，未提交","Eagle library changed; not submitted"));
+      const result=await submitOne(target.url,name,{...route,snapshot:true},null);
       if(!result.started)throw Error(result.error||actionText("Eagle 未接受截图","Eagle did not accept screenshot"));
       if(token===nativeNoticeToken)try{nativeToast(actionText("快照入库中…","Screenshot importing…"),{token,duration:0});}catch{}
-      const resolved=items=>{finish();nativeReceipt(token,items[0]?.item,route.folderId||"",clickEpoch,status,!!route.autoOpen).catch(()=>nativeTerminal(token,"unconfirmed",actionText("18 · 快照入库待核实","18 · Snapshot receipt unconfirmed"),{failed:true}));};
-      const timeout=()=>{finish();nativeTerminal(token,"unconfirmed",actionText("18 · Eagle 已接收，入库尚未确认","18 · Eagle accepted, receipt not confirmed"),{failed:true});};
+      const resolved=items=>{finish();nativeReceipt(token,items[0]?.item,route.folderId||"",clickEpoch,status,!!route.autoOpen,receiptKey).catch(async()=>{await nativeScreenshotJournal(receiptKey,"unknown",token);if(library.epoch===clickEpoch)nativeSetScreenshotState(status,"unknown");nativeTerminal(token,"unconfirmed",actionText("18 · 快照入库待核实","18 · Snapshot receipt unconfirmed"),{failed:true});});};
+      const timeout=async()=>{finish();await nativeScreenshotJournal(receiptKey,"unknown",token);if(library.epoch===clickEpoch)nativeSetScreenshotState(status,"unknown");nativeTerminal(token,"unconfirmed",actionText("18 · Eagle 已接收，入库尚未确认","18 · Eagle accepted, receipt not confirmed"),{failed:true});};
       const track=()=>trackPendingSaveEntries([entry],status,excluded,resolved,timeout);
       confirmAll([entry],status,excluded).then(()=>{if(entry.item)resolved([entry]);else if(entry.error)timeout();else track();}).catch(track);
       return {ok:true,state:"submitted"};
-    }catch(error){finish();return {ok:false,error:nativeRouteFailure(String(error?.message||error),route),stage};}
+    }catch(error){finish();if(reserved)await nativeScreenshotJournal(receiptKey,writing?"unknown":"failed",token);if(library.epoch===clickEpoch)nativeSetScreenshotState(status,writing?"unknown":"failed");return {ok:false,error:nativeRouteFailure(String(error?.message||error),route),stage};}
   }
   async function acceptNative(message){
     const selection=nativeSelection;nativeSelection=null;
@@ -667,6 +700,7 @@
       if(message.kind==="native-error"){
         const token=typeof message.token==="string"?message.token:null;
         if(token&&nativeDismissedSnapshotTokens.has(token))return Promise.resolve(true);
+        if(typeof nativeLastSelectionStatus!=="undefined"&&nativeLastSelectionStatus?.epoch===library.epoch&&!token&&message.reason!=="permission-granted")nativeSetScreenshotState(nativeLastSelectionStatus.status,"failed");
         nativeTransfer=null;nativeSelection=null;nativeInlineIntent=null;
         // Background retains the precise reason in the toolbar. Only a
         // generic actionable description enters the X page (no folder paths).
@@ -679,6 +713,15 @@
           expired:actionText("06 · 截图校验超时，请重试。","06 · Capture verification timed out."),
           viewport:actionText("07 · 视口、滚动或缩放变化，请重试。","07 · Viewport, scroll or zoom changed."),
           occluded:actionText("08 · 原帖有遮挡，请移开浮层。","08 · Post is occluded. Move overlays."),
+          "occluded-hit":actionText("08.01 · 原帖命中检测被挡。","08.01 · Post hit test blocked."),
+          "occluded-paint":actionText("08.02 · 相邻内容可能覆盖原帖。","08.02 · Nearby painted content overlaps."),
+          "occluded-fixed":actionText("08.03 · 固定栏或悬浮层重叠。","08.03 · Fixed/sticky layer overlaps."),
+          "occluded-dialog":actionText("08.04 · 页面弹窗重叠。","08.04 · Page dialog overlaps."),
+          "occluded-top-layer":actionText("08.05 · 浏览器顶层浮窗重叠。","08.05 · Top-layer element overlaps."),
+          "occluded-behind":actionText("08.06 · 底层内容可见性未核实。","08.06 · Background paint cannot be verified."),
+          "occluded-pointer-none":actionText("08.07 · 非交互浮层可能遮挡。","08.07 · Non-interactive overlay overlaps."),
+          "occluded-pseudo":actionText("08.08 · 相邻元素伪层可能遮挡。","08.08 · Adjacent pseudo-element overlaps."),
+          "occluded-background":actionText("08.09 · 相邻背景绘制范围重叠。","08.09 · Adjacent background overlaps."),
           top:actionText("09 · 请将原帖顶部和完整宽度移入屏幕。","09 · Show post top and full width."),
           clipped:actionText("10 · 原帖被裁切，请调整显示。","10 · Post clipped. Adjust view."),
           transformed:actionText("11 · 原帖变形，无法安全截图。","11 · Post transformed; unsafe capture."),
@@ -697,19 +740,26 @@
           "not-found":actionText("24 · 未找到原帖，请在正文内右键。","24 · Post not found. Right-click its content."),
           dialog:actionText("25 · 请关闭页面弹窗后截图。","25 · Close the page dialog."),
           permission:actionText("26 · 截图权限未授予。\n原帖右键 → 保存原帖截图（当前页）\n扩展选项 → 启用单击截图（长期）","26 · Screenshot permission missing.\nRight-click post → Save screenshot (this tab).\nOptions → Enable one-click capture (persistent)."),
+          "permission-popup":actionText("26 · 请在扩展弹窗中点击授权，再确认浏览器许可。\n或右键原帖截图（当前页）。","26 · Select Allow in the extension popup, then confirm browser permission.\nOr right-click the post (this tab)."),
+          "permission-granted":actionText("已授权单击截图，请再次点击相机。","One-click permission granted. Click the camera again."),
           "mirror-capture":actionText("27 · 镜像页仅支持右键截图。","27 · Mirror page: right-click capture only."),
           "inline-capture":actionText("28 · 截图未完成，请查看扩展工具栏。","28 · Capture incomplete. See toolbar."),
-          request:actionText("29 · 截图请求范围已变化，未提交。","29 · Capture request geometry changed.")
+          request:actionText("29 · 截图请求范围已变化，未提交。","29 · Capture request geometry changed."),
+          "snapshot-unverified":actionText("30 · 先前截图状态待核实；请查看 Eagle 或等索引完成。","30 · Prior screenshot unverified; check Eagle or wait for indexing.")
         };
         // The token identifies the existing preview, not the failure reason.
         // Preserve known safe diagnoses even after native PNG capture; otherwise
         // a preflight/submit failure looks like an unexplained unconfirmed save.
-        const hint=safeReasons[message.reason]||(token&&token===nativeNoticeToken?
+        let hint=safeReasons[message.reason]||(token&&token===nativeNoticeToken?
           actionText("快照保存未确认；详情见扩展工具栏","Snapshot unconfirmed; see browser toolbar"):
           actionText("原帖截图未完成；请查看扩展工具栏","Capture incomplete; see the extension toolbar"));
+        // Only finite relative geometry, never a raw selector/ID/content.
+        if(/^occluded-/.test(message.reason||"")&&Array.isArray(message.overlap)&&message.overlap.length===4&&message.overlap.every(v=>Number.isFinite(v)&&v>=0&&v<=100000)){
+          const [x,y,w,h]=message.overlap;hint+="\n"+actionText("交叠 ","Overlap ")+w+"×"+h+" px · "+actionText("偏移 ","Offset ")+x+", "+y;
+        }
         if(!nativeNoticeToken||token===nativeNoticeToken){
-          const permission=message.reason==="permission"||message.reason==="mirror-capture";
-          nativeToast(hint,{failed:true,token,permission});
+          const permission=["permission","permission-popup","mirror-capture"].includes(message.reason);
+          nativeToast(hint,{failed:message.reason!=="permission-granted",token,permission,permissionAction:["permission","permission-popup"].includes(message.reason)});
           // Every actual authorization failure presents the viable path,
           // not only the first failure in this document.
           if(nativeToastEl?.isConnected)nativeShowDiagnostic(nativeToastEl);
@@ -718,7 +768,7 @@
       }
       if(message.kind==="native-measure"){
         if(location.href!==message.expectedPage||!EaglePolicy.permittedPage(location.href))throw Error(actionText("页面已切换，请重新截图","Page changed; capture again"));
-        return measureNative(message.selection).catch(error=>({error:String(error?.message||error)}));
+        return measureNative(message.selection).catch(error=>({error:String(error?.message||error),code:error?.nativeReason||"",overlap:error?.nativeOverlap||null}));
       }
       if(message.kind==="native-verify"){
         if(nativeSelection?.token!==message.token)return Promise.resolve({error:actionText("截图选取已变化，未提交","Post selection changed; not submitted"),code:"stale-selection"});
@@ -726,7 +776,7 @@
         nativeSelection.retryReady=!!issue?.retryable;
         return Promise.resolve(issue||true);
       }
-      if(message.kind==="native-remeasure")return nativeRemeasure(message).catch(error=>({error:String(error?.message||error),code:error?.nativeReason||""}));
+      if(message.kind==="native-remeasure")return nativeRemeasure(message).catch(error=>({error:String(error?.message||error),code:error?.nativeReason||"",overlap:error?.nativeOverlap||null}));
       if(message.kind==="native-submit-start"){
         if(typeof EaglePlatform==="undefined"||!EaglePlatform.chromium||nativeTransfer||
            nativeSelection?.token!==message.token||

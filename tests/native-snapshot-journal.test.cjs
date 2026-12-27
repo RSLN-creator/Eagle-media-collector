@@ -1,0 +1,19 @@
+const test=require("node:test"),assert=require("node:assert/strict"),vm=require("node:vm"),fs=require("node:fs"),path=require("node:path"),Journal=require("../native-extension/snapshot-journal.js");
+const key="a".repeat(64)+":101:native-png",other="b".repeat(64)+":101:native-png",A={tab:{id:1},documentId:"doc-a"},B={tab:{id:2},documentId:"doc-b"},T="a".repeat(36),U="b".repeat(36);
+const storage=()=>{let state={};return {get:async()=>structuredClone(state),set:async value=>{state=structuredClone(value);}}};
+test("native screenshot journal serializes independent tabs, persists pending/confirmed, blocks uncertain duplicate, clears exact deleted ID only",async()=>{
+ const store=storage(),j=new Journal(store),act=(op,token,itemId,K=key,s=A)=>j.change({op,token,key:K,itemId},s);
+ const [a,b]=await Promise.all([act("reserve",T),act("reserve",U,null,key,B)]);assert.equal(a.ok,true);assert.deepEqual(b,{ok:false,state:"reserved"});
+ assert.equal((await act("writing",T,null,key,B)).ok,false);assert.equal((await act("writing",T)).ok,true);
+ const restart=new Journal(store);assert.deepEqual(await restart.change({op:"reserve",token:U,key},B),{ok:false,state:"writing"});
+ assert.equal((await act("unknown",T)).ok,true);assert.deepEqual(await act("reserve",U,null,key,B),{ok:false,state:"unknown"});
+ assert.equal((await act("observed",U,"receipt",key,B)).ok,true);assert.deepEqual(await act("reserve",T),{ok:false,state:"confirmed"});
+ assert.equal((await act("deleted",U,"wrong",key,B)).ok,false);assert.equal((await act("deleted",U,"receipt",key,B)).ok,true);assert.equal((await act("reserve",T)).ok,true);
+ assert.equal((await act("reserve",U,null,other,B)).ok,true);assert.equal((await act("failed",U,null,other,B)).ok,true);assert.equal((await act("reserve",T,null,other,A)).ok,true);
+});
+test("native exact screenshot type and canonical bare URL; photo ordinal, collage, old redraw, unrelated or deleted PNG excluded",()=>{
+ const source=fs.readFileSync(path.join(__dirname,"../native-extension/native-snapshot-state.js"),"utf8"),body=source.slice(source.indexOf("  function nativeNativeSnapshotSource("),source.indexOf("  async function nativeVerifyScreenshotID(")),P=require("../native-extension/policy.js"),ctx={EaglePolicy:P,statusIdOfUrl:u=>u.match(/status\/(\d+)/)?.[1]};vm.createContext(ctx);vm.runInContext(body+"\nthis.marker=nativeNativeSnapshotMarker;this.source=nativeNativeSnapshotSource",ctx);
+ const row={id:"old",name:"@fixture 101 2026-01-03T00-00-00.000Z 原帖快照",url:"https://x.com/fixture/status/101",ext:"png",isDeleted:false};assert.equal(ctx.marker(row,{id:"101"}),true);
+ for(const bad of [{...row,name:"ordinary PNG"},{...row,name:row.name.replace("原帖快照","可见内容快照")},{...row,name:row.name.replace("原帖快照","拼图")},{...row,url:row.url+"/photo/1"},{...row,url:row.url.replace("101","102")},{...row,isDeleted:true},{...row,ext:"jpg"},{...row,name:row.name.replace("101","102")}])assert.equal(ctx.marker(bad,{id:"101"}),false);
+ assert.equal(ctx.marker({...row,name:"Renamed native screenshot",annotation:"原帖快照 / Native post screenshot\nSource: "+row.url},{id:"101"}),true);
+});
