@@ -709,9 +709,11 @@ try:
  if os.environ.get("EAGLE_TEST_CLIP_ONLY"):
   test_clip_guard();raise SystemExit(0)
  def test_notice_center(selector=".eagle-save-preview.show"):
-  result=m.js("""let p=document.querySelector(arguments[0]),r=p.getBoundingClientRect(),f=p.querySelector('.eagle-sp-footer').getBoundingClientRect(),l=p.querySelector('.eagle-sp-status').getBoundingClientRect(),c=p.querySelector('.eagle-sp-cue').getBoundingClientRect();let tiles=[...p.querySelectorAll('.eagle-sp-thumb,.eagle-sp-more')].map(t=>t.getBoundingClientRect());return {state:p.dataset.previewState,frame:[r.left,r.top,r.right,r.bottom],loader:[(l.left+l.right)/2,(l.top+l.bottom)/2],cue:[(c.left+c.right)/2,(c.top+c.bottom)/2],footer:[(f.left+f.right)/2,(f.top+f.bottom)/2],insets:[Math.min(...tiles.map(t=>t.left))-r.left,r.right-Math.max(...tiles.map(t=>t.right))],topInset:Math.min(...tiles.map(t=>t.top))-r.top,bottomInset:r.bottom-f.bottom }""",[selector])
+  result=m.js("""let p=document.querySelector(arguments[0]),r=p.getBoundingClientRect(),f=p.querySelector('.eagle-sp-footer').getBoundingClientRect(),l=p.querySelector('.eagle-sp-status').getBoundingClientRect(),c=p.querySelector('.eagle-sp-cue').getBoundingClientRect();let tiles=[...p.querySelectorAll('.eagle-sp-thumb,.eagle-sp-more')].map(t=>t.getBoundingClientRect());return {state:p.dataset.previewState,frame:[r.left,r.top,r.right,r.bottom],loader:[(l.left+l.right)/2,(l.top+l.bottom)/2],cue:[(c.left+c.right)/2,(c.top+c.bottom)/2],footer:[(f.left+f.right)/2,(f.top+f.bottom)/2],insets:[Math.min(...tiles.map(t=>t.left))-r.left,r.right-Math.max(...tiles.map(t=>t.right))],topInset:Math.min(...tiles.map(t=>t.top))-r.top,bottomInset:r.bottom-f.bottom,contentBottom:Math.max(...tiles.map(t=>t.bottom),p.querySelector(".eagle-sp-origin")?.getBoundingClientRect().bottom??-Infinity),cueMidpoint:(r.bottom+Math.max(...tiles.map(t=>t.bottom),p.querySelector(".eagle-sp-origin")?.getBoundingClientRect().bottom??-Infinity))/2 }""",[selector])
   assert max(abs(result["loader"][i]-result["cue"][i]) for i in (0,1))<.1,result
-  assert max(abs(result["cue"][i]-result["footer"][i]) for i in (0,1))<.1,result
+  assert abs(result["cue"][0]-result["footer"][0])<.1,result
+  assert abs(result["cue"][1]-result["cueMidpoint"])<.15,result
+  print("PASS exact vertical cue midpoint",selector,result["state"],result["cue"][1]-result["contentBottom"],result["frame"][3]-result["cue"][1],flush=True)
   assert abs((result["frame"][0]+result["frame"][2])/2-result["cue"][0])<.1,result
   assert abs(result["insets"][0]-result["insets"][1])<=1 and min(result["insets"])>=7.5 and abs(result["topInset"]-8)<.1 and abs(result["bottomInset"]-5)<.1,result
   return result
