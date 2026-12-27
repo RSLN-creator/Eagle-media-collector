@@ -47,9 +47,9 @@ browser.runtime.onInstalled.addListener(()=>initMenus().catch(()=>{}));
 // The sender must be our isolated, top-level content script on an explicitly
 // granted host. A page postMessage cannot reach this port.
 browser.runtime.onConnect.addListener(port=>{
-  const sender=port.sender;
-  if(!contentSender(sender)){port.disconnect();return;}
-  if(port.name==="eagle-archive-lock-v1"){archiveLocks.attach(port);return;}
+  const sender=port.sender,privateUI=nativePrivateSender(sender);
+  if(!contentSender(sender)&&!privateUI){port.disconnect();return;}
+  if(port.name==="eagle-archive-lock-v1"&&!privateUI){archiveLocks.attach(port);return;}
   if(port.name!=="eagle-api-v1"){port.disconnect();return;}
   let used=false,closed=false,controller=new AbortController(),upload=null,uploadTimer=null;
   const edge=typeof EaglePlatform!=="undefined"&&EaglePlatform.chromium;
@@ -75,6 +75,9 @@ browser.runtime.onConnect.addListener(port=>{
   };
   port.onMessage.addListener(async message=>{
     if(closed)return;
+    if(privateUI&&(message?.method!=="GET"||!["/api/folder/list","/api/tag/list"].some(path=>message.url===EaglePolicy.API_ORIGIN+path))){
+      send({kind:"error",code:"private-read-only"});return;
+    }
     if(used){if(ack&&message?.kind==="ack"&&message.sequence===ack.sequence&&message.received===ack.received)ack.complete();return;}
     if(edge&&message?.kind==="upload-start"){
       if(upload||message.method!=="POST"||message.url!==EaglePolicy.API_ORIGIN+"/api/item/addFromURL"||
@@ -297,10 +300,16 @@ async function captureSnapshot(tab,selection){
   }
 }
 function contentSender(sender){
-  return sender?.id===browser.runtime.id&&sender.frameId===0&&Number.isInteger(sender.tab?.id)&&EaglePolicy.permittedPage(sender.url);
+  return sender?.id===browser.runtime.id&&sender.frameId===0&&Number.isInteger(sender.tab?.id)&&!sender.tab.incognito&&EaglePolicy.permittedPage(sender.url);
 }
 browser.runtime.onMessage.addListener((message,sender)=>{
+  if(nativePrivateSender(sender))return nativePrivateMessage(message,sender);
   if(!contentSender(sender))return undefined;
+  if(message.kind==="native-private-settings")return browser.tabs.create({url:nativePrivateURL()+"#settings",active:true}).then(()=>true).catch(()=>false);
+  if(message.kind==="native-private-category")return nativeLaunchPrivate(message.payload,sender);
+  if(message.kind==="native-media-error"&&typeof message.text==="string"&&message.text.length<=500){
+    return badge(sender.tab.id,"!",message.text).then(()=>true);
+  }
   if(message.kind==="native-inline-request"&&typeof message.intent==="string"&&/^[a-f0-9-]{36}$/i.test(message.intent)){
     return captureSnapshot({...sender.tab,url:sender.url},{intent:message.intent,documentId:sender.documentId});
   }

@@ -3,7 +3,7 @@
  * canonical userscript. Fail if any expected source anchor has changed. */
 const fs=require("node:fs"),path=require("node:path");
 const root=path.resolve(__dirname,".."),src=path.join(root,"native-extension");
-const edge=process.argv.includes("--edge");
+const edge=process.argv.includes("--edge"),personal=process.argv.includes("--personal");
 const dist=path.join(src,edge?"dist-edge":"dist");
 fs.mkdirSync(dist,{recursive:true});
 const read=f=>fs.readFileSync(f,"utf8").replace(/\r\n/g,"\n");
@@ -17,6 +17,9 @@ function section(from,to,replacement){
   if(a<0||b<=a)throw Error("Integration region changed: "+from);
   code=code.slice(0,a)+replacement+code.slice(b);
 }
+// New standard installs must opt into the optional page ad filter; personal
+// convenience previews retain the owner's requested default. Stored choices prevail.
+if(!personal)once('    hidePromoted: true, // Fallback only. getCfg always respects a stored false.','    hidePromoted: false, // Optional page customization; user can explicitly opt in.');
 // Start after isolated storage initializes, instead of ever falling back
 // to X's localStorage. The document_start metadata observer buffers early data.
 once('(function () {\n  "use strict";','EagleAdapter.ready.then(() => {\n  "use strict";\n  const GM_getValue=EagleAdapter.get,GM_setValue=EagleAdapter.set,GM_xmlhttpRequest=EagleAdapter.request;\n  const GM_info={script:{version:browser.runtime.getManifest().version}};');
@@ -26,6 +29,37 @@ once("  installNetworkHooks();","  // The MAIN observer is already collecting; d
 section("  function snapshotRenderedRect(", "  async function submitVisibleSnapshot(", "");
 section("  async function submitVisibleSnapshot(", "  /* =========================== 11. Settings", read(path.join(src,"native-snapshot.js"))+"\n");
 once('    document.addEventListener("keydown",handleSnapshotShortcut,true);\n    document.addEventListener("pointerover",noteSnapshotSelection,true);\n    document.addEventListener("focusin",noteSnapshotSelection,true);','');
+// Ordinary auto-open must not create a page-DOM anchor containing a private Eagle ID.
+section("  function openEagleItem(id) {", "  /* =========================== 10. Visible-post snapshot:", '  function openEagleItem(id){if(id)try{window.location.assign("eagle://item/"+encodeURIComponent(String(id)));}catch{}}\n\n');
+// Construct text and fixed SVGs with DOM APIs, never interpret data as HTML.
+section("  function el(tag, cls, html) {", "  function escapeHtml(s) {", `  function el(tag,cls,text){
+    const e=document.createElement(tag);if(cls)e.className=cls;
+    if(text!==undefined)e.textContent=String(text).replace(/&(?:amp|lt|gt|quot|#39);/g,v=>({"&amp;":"&","&lt;":"<","&gt;":">","&quot;":'"',"&#39;":"'"}[v]));
+    return e;
+  }
+  function nativeAppendIcon(host,markup){
+    const tags=new Set(["svg","g","path","circle","rect"]),attrs=new Set(["aria-hidden","class","cx","cy","d","fill","focusable","height","r","rx","stroke","stroke-dasharray","stroke-linecap","stroke-linejoin","stroke-width","viewBox","width","x","y"]);
+    const parsed=new DOMParser().parseFromString(String(markup),"text/html");
+    function copy(node){
+      if(!tags.has(node.localName))return null;
+      const e=document.createElementNS("http://www.w3.org/2000/svg",node.localName);
+      for(const attr of node.attributes)if(attrs.has(attr.name)&&!/url\\s*\\(|javascript:|data:/i.test(attr.value))e.setAttribute(attr.name,attr.value);
+      for(const child of node.children){const safe=copy(child);if(safe)e.append(safe);}return e;
+    }
+    for(const child of parsed.body.children){const safe=copy(child);if(safe)host.append(safe);}
+  }
+  function nativeIconElement(tag,cls,markup,label){const e=el(tag,cls);nativeAppendIcon(e,markup);if(label!==undefined)e.append(el("span",null,label));return e;}
+  function nativePanelTitle(head,id,text,flex=false){nativeAppendIcon(head,HEAD_ICON);const title=el("span",null,text);title.id=id;if(flex)title.style.flex="1";head.append(title);}
+`);
+once("el(\"button\", \"eagle-bar-btn\", ICON_SVG)","nativeIconElement(\"button\",\"eagle-bar-btn\",ICON_SVG)");
+once("el(\"button\", \"eagle-bar-btn eagle-gear\", GEAR_SVG)","nativeIconElement(\"button\",\"eagle-bar-btn eagle-gear\",GEAR_SVG)");
+once("el(\"button\", \"eagle-media-action eagle-quote-save eagle-quote-fab\", QUOTE_SAVE_SVG + \"<span>\" + actionText(\"单独保存\", \"Save quote\") + \"</span>\")","nativeIconElement(\"button\",\"eagle-media-action eagle-quote-save eagle-quote-fab\",QUOTE_SAVE_SVG,actionText(\"单独保存\",\"Save quote\"))");
+once("el(\"button\", \"eagle-media-action eagle-collage-fab\", COLLAGE_SVG + \"<span>\" + actionText(\"拼图\", \"Collage\") + \"</span>\")","nativeIconElement(\"button\",\"eagle-media-action eagle-collage-fab\",COLLAGE_SVG,actionText(\"拼图\",\"Collage\"))");
+once("el(\"button\", \"eagle-tag-icon-btn\", TRASH_SVG + \"<span>管理</span>\")","nativeIconElement(\"button\",\"eagle-tag-icon-btn\",TRASH_SVG,\"管理\")");
+once("head.innerHTML = HEAD_ICON + '<span id=\"eagle-collage-title\" style=\"flex:1\">拼接图片预览（' + models.length + \" 张）</span>\";","nativePanelTitle(head,\"eagle-collage-title\",\"拼接图片预览（\"+models.length+\" 张）\",true);");
+once("head.innerHTML = HEAD_ICON + '<span id=\"eagle-settings-title\">收藏设置</span>';","nativePanelTitle(head,\"eagle-settings-title\",\"收藏设置\");");
+once("head.innerHTML = HEAD_ICON + '<span id=\"eagle-cat-title\">保存到 Eagle（' + targets.length + \" 项）</span>\";","nativePanelTitle(head,\"eagle-cat-title\",\"保存到 Eagle（\"+targets.length+\" 项）\");");
+once("item.innerHTML = segIcon(s.key) + '<span class=\"lbl\">' + s.label + \"</span>\";","nativeAppendIcon(item,segIcon(s.key));item.append(el(\"span\",\"lbl\",s.label));");
 // Native capture has its own camera/menu/shortcut; settings is settings only.
 once('    const snapshotBtn=el("button","eagle-btn ghost eagle-snapshot-action",actionText("保存本帖可见内容快照","Save visible post snapshot"));snapshotBtn.type="button";snapshotBtn.disabled=!article||!getStatusInfo(article)?.id;body.appendChild(snapshotBtn);\n','');
 once('    snapshotBtn.addEventListener("click",()=>{close();saveVisibleSnapshot(article).catch(e=>log("快照失败",e?.message));});\n','');
@@ -36,6 +70,19 @@ once('/ \\d{4}-\\d\\d-\\d\\dT\\d\\d-\\d\\d-\\d\\d\\.\\d{3}Z 可见内容快照$/
 once('    return { started: false, error: "Eagle 返回：" + JSON.stringify(r).slice(0, 120) };','    return { started: false, error: nativeRouteFailure("Eagle 返回：" + JSON.stringify(r).slice(0, 120),extra) };');
 once('      return { started: false, error: e.message, rateLimited: !!e.rateLimited };','      return { started: false, error: nativeRouteFailure(e.message,extra), rateLimited: !!e.rateLimited };');
 once('    const excludedKeys = await snapshotReceiptKeys();\n    if (library.epoch !== expectedEpoch) {','    const excludedKeys = await snapshotReceiptKeys();\n    const automaticRoute=getCfg("authorFolderEnabled")&&!(extra&&Object.prototype.hasOwnProperty.call(extra,"folderId")&&!extra.autoAuthorFolder);\n    if(!excludedKeys&&automaticRoute){btn.classList.remove("eagle-busy");preview.status("无法读取 Eagle 入库基线，未创建归档目录",5000,"failed");return;}\n    if (library.epoch !== expectedEpoch) {');
+// Move settings/categories into a true extension-origin tab. No library
+// folder or tag list, filename template or custom note is rendered in X.
+once('  function openSettingsPanel(article) {',read(path.join(src,"native-private-ui.js"))+'\n  function openSettingsPanel(article){nativeOpenPrivateSettings();}\n  function nativePrivateSettingsPanel(article) {\n    if(!nativePrivatePage())return;');
+once('  function openCategoryPanel(targets, article, onConfirm, previewName, snapshot) {','  function openCategoryPanel(targets, article, onConfirm, previewName, snapshot) {nativeOpenPrivateCategory(targets,article,onConfirm,previewName,snapshot);}\n  function nativePrivateCategoryPanel(targets, article, onConfirm, previewName, snapshot) {\n    if(!nativePrivatePage())return;');
+once('    if (targets.length) body.appendChild(createMediaStrip(article, targets));','    if (targets.length && article) body.appendChild(createMediaStrip(article, targets));');
+once('      const tg = collectTargets(article);','      const tg = article?collectTargets(article):[];');
+once('      setCfg("nameTemplate", tpl.value.trim() || DEFAULT_TEMPLATE);\n      mask.remove();','      setCfg("nameTemplate", tpl.value.trim() || DEFAULT_TEMPLATE);\n      mask.remove();browser.runtime.sendMessage({kind:"native-private-close"}).catch(()=>{});');
+once('    function close() {\n      mask.remove();\n      document.removeEventListener("keydown", onKey, true);\n      document.removeEventListener("click", onDocClick);','    function close() {\n      nativeClosePrivateCategory();mask.remove();\n      document.removeEventListener("keydown", onKey, true);\n      document.removeEventListener("click", onDocClick);');
+once('    ok.addEventListener("click", async () => {\n      const extra = {','    ok.addEventListener("click", async () => {\n      nativePrivateCategoryConfirmed=true;\n      const extra = {');
+// Raw failures remain in the isolated collector until sent to browser chrome.
+// Preserve original duplicate and rate-limit checks, then sanitize DOM tips.
+once('    const reason = String(failed[0]?.error || "未知原因").replace(/\\s+/g, " ").trim().slice(0, 60);','    if(failed.length)nativeReportPrivateError(failed[0]?.error);\n    const reason = nativeSafeMediaFailure(failed[0]?.error);');
+once('      setButtonTip(btn, failure);','      setButtonTip(btn, nativeSafeMediaFailure(failure));');
 // Keep the legacy 3.7.4 source intact; extension-only UI/metadata repairs.
 section("  let nativeTipStyle = null", "  function ensureTipBubble()", read(path.join(src,"native-tooltip.js"))+"\n");
 section("  function readNativeButtonMetrics(", "  function applyButtonMetrics(", read(path.join(src,"native-metrics.js"))+"\n");
@@ -68,8 +115,10 @@ once('      document.body.appendChild(savePreviewEl);','      document.body.appe
 section("  function showSavePreview(", "  function hideSavePreview(", read(path.join(src,"native-inline-preview.js"))+"\n"+read(path.join(src,"native-preview.js"))+"\n");
 once('          model.el = img;\n          break;','          model.el = img;\n          if(img.complete&&img.naturalWidth>0&&img.naturalHeight>0)break;');
 once('  function syncButton(btn, article) {','  function syncButton(btn, article) {\n    nativeSyncButton(btn,article);\n    if(btn&&!btn.classList.contains("eagle-busy")&&!btn.classList.contains("eagle-pending")){const error=nativeLastMediaError(article);if(error)setButtonTip(btn,error);}\n  }\n  function nativeSyncButton(btn, article) {');
-once('    showSavePreview(anchor, article, targets, label, ownerValid);\n    let token = savePreviewSeq;','    const nativeAttempt=nativeBeginMediaAttempt(article);\n    showSavePreview(anchor, article, targets, label, ownerValid);\n    let token = savePreviewSeq;');
-once('      status(text, delay) {\n        if (token !== savePreviewSeq || !customNotice()) return;\n        updateSavePreview(text);\n        if (delay != null) hideSavePreview(delay);','      status(text, delay, state="pending") {\n        nativeMediaAttemptStatus(nativeAttempt,state,text);\n        if (token !== savePreviewSeq || !customNotice()) return;\n        updateSavePreview(text,state);\n        const duration=nativePreviewDelay(state,delay);if(duration!=null)hideSavePreview(duration);');
+once('    showSavePreview(anchor, article, targets, label, ownerValid);\n    let token = savePreviewSeq;','    const nativeAttempt=nativeBeginMediaAttempt(article);let nativeWorkStarted=false;\n    showSavePreview(anchor, article, targets, label, ownerValid);\n    let token = savePreviewSeq;');
+once('      status(text, delay) {\n        if (token !== savePreviewSeq || !customNotice()) return;\n        updateSavePreview(text);\n        if (delay != null) hideSavePreview(delay);','      status(text, delay, state="pending") {\n        nativeMediaAttemptStatus(nativeAttempt,state,text);\n        if (token !== savePreviewSeq || !customNotice()){if(customNotice())nativePulseDetachedPreview(token,state,text,nativeWorkStarted);return;}\n        updateSavePreview(text,state);\n        const duration=nativePreviewDelay(state,delay);if(duration!=null)hideSavePreview(duration);');
+once('      current: () => token === savePreviewSeq && !!savePreviewOwner,','      current: () => token === savePreviewSeq && !!savePreviewOwner,\n      started(){nativeWorkStarted=true;},');
+once('        const result = await submitOne(plan.url, plan.name, { ...routed, mediaSource: plan.sourceStatus, mediaTarget: plan, libraryEpoch: expectedEpoch }, article);','        const result = await submitOne(plan.url, plan.name, { ...routed, mediaSource: plan.sourceStatus, mediaTarget: plan, libraryEpoch: expectedEpoch }, article);\n        if(result.started)preview.started?.();');
 // Preserve the actual outstanding count in the accessible/tooltip reason;
 // never imply that the two resolved items exhaust a partially known album.
 once('  function waitingTitle(media) { return media?.pendingSource ? actionText("等待原始素材来源", "Waiting for original media source") : WAITING_TITLE; }','  function waitingTitle(media) { const reason=media?.pendingSource ? actionText("等待原始素材来源", "Waiting for original media source") : WAITING_TITLE; return media?.pending>0 ? actionText(media.pending+" 项 · ",media.pending+" pending · ")+reason : reason; }');
@@ -85,7 +134,8 @@ once('        preview.status(failure ? "部分已保存；" + failure : resolved
 once('        preview.status("Eagle 尚未确认，请到 Eagle 查看" + (failure ? "；" + failure : ""), 6000);','        preview.status("Eagle 尚未确认，请到 Eagle 查看" + (failure ? "；" + failure : ""), 6000,"failed");');
 once('      preview.status(failure, 3200);','      nativeMediaTerminal(preview,results,total,media,failure,expectedEpoch);');
 once('      preview.status(allExisting ? "已存在于 Eagle（未重复下载）" : skipped ? skipped + " 项已存在 · 其余已保存到 Eagle" : "已保存到 Eagle", 1800);','      nativeMediaTerminal(preview,results,total,media,"",expectedEpoch);');
-once('  function collageTerminal(preview,text,failed = false) {\n    preview?.status(text,failed ? 4500 : 1800);','  function collageTerminal(preview,text,failed = false,state=failed?"failed":"pending") {\n    preview?.status(text,failed ? 4500 : 1800,state);');
+once('  function collageTerminal(preview,text,failed = false) {\n    preview?.status(text,failed ? 4500 : 1800);','  function collageTerminal(preview,text,failed = false,state=failed?"failed":"pending") {\n    if(failed){nativeReportPrivateError(text);text=nativeSafeMediaFailure(text);}\n    preview?.status(text,failed ? 4500 : 1800,state);');
+for(const needle of ['setButtonTip(btn,text); setTimeout(()=>{if(uiAllowed())','setButtonTip(btn,text); setTimeout(()=>{if(live())'])once(needle,needle.replace('setButtonTip(btn,text)','setButtonTip(btn,nativeSafeMediaFailure(text))'));
 once('    status.textContent = text;\n    status.classList.toggle("show-error",','    status.replaceChildren(el("span","eagle-sp-announcement"));status.firstChild.textContent=text;\n    const mark=el("span","eagle-collage-failure-mark","×");mark.setAttribute("aria-hidden","true");status.append(mark);status.title=text;\n    status.classList.toggle("show-error",');
 once('    const done = (text, failed) => {\n      pendingCollageIds.delete(key); collageTerminal(preview,text,failed);','    const done = (text, failed,state=failed?"failed":"pending") => {\n      pendingCollageIds.delete(key); collageTerminal(preview,text,failed,state);');
 once('        done("拼图已保存到 Eagle",false);','        if(items.length!==1||!items[0]?.item?.id||items[0].error){done("拼图状态未确认，请到 Eagle 查看",true);return;}\n        done(items[0].existing?"拼图已存在于 Eagle（未新增）":"拼图已保存到 Eagle",false,items[0].existing?"duplicate":"confirmed");');
@@ -143,16 +193,28 @@ once("        return group.excludedKeys !== null && !group.excludedKeys.has(key)
 once("        pendingClaimedItemKeys.add(key);","        pendingClaimedItemKeys.add(key);nativeRecordReceiptClaim(key);");
 section("  function collectMedia(article) {", "  function collectTargets(article) {", read(path.join(src,"native-video-exact.js"))+"\n"+read(path.join(src,"native-video-lazy.js"))+"\n");
 section("  function queueArticleNode(", "  function processPendingArticles(", read(path.join(src,"native-incremental-scan.js"))+"\n");
-once('    const gear = el("button", "eagle-bar-btn eagle-gear", GEAR_SVG);','    wrap.appendChild(nativeSnapshotButton(article));\n    const gear = el("button", "eagle-bar-btn eagle-gear", GEAR_SVG);');
+once('    const gear = nativeIconElement("button","eagle-bar-btn eagle-gear",GEAR_SVG);','    wrap.appendChild(nativeSnapshotButton(article));\n    const gear = nativeIconElement("button","eagle-bar-btn eagle-gear",GEAR_SVG);');
 once('    if (!media || (!media.hasMedia && !hasQuote)) return;','    if (!media || (!media.hasMedia && !hasQuote && !nativeStatus(art))) return;');
 once('    document.addEventListener("keydown", handleCollageShortcut, true);','    document.addEventListener("keydown", handleCollageShortcut, true);\n    nativeTrackSelection();\n    nativeInstallFloatingActions();');
 once('    const work = (typeof navigator !== "undefined" && navigator.locks?.request)\n      ? navigator.locks.request("eagle-author-folder:" + key, task) : task();','    const work=EagleAdapter.lock("author",library.identity,rootId,handle,task);');
 once('    const work=typeof navigator!=="undefined" && navigator.locks?.request\n      ? navigator.locks.request("eagle-quarter-folder:"+key,task) : task();','    const work=EagleAdapter.lock("archive",library.identity,parentId,quarter,task);');
 once('    const work=typeof navigator!=="undefined" && navigator.locks?.request ? navigator.locks.request("eagle-grouped-author:"+rootId+":"+handle,task) : Promise.resolve().then(task);','    const work=EagleAdapter.lock("grouped",library.identity,rootId,handle,task);');
 once('\n`;\n\n  function injectCSS() {','\n'+read(path.join(src,"native-presentation.css"))+'\n`;\n\n  function injectCSS() {');
+// Group only new authors by a verified @handle; use only the
+// new target group and preserve existing folders elsewhere untouched.
+section("  const PINYIN_BOUNDARY", "  function folderAtId(", '  function authorInitialGroup(profile){const handle=validHandle(profile?.handle).replace(/^_+/,"");if(/^[A-Za-z]/.test(handle))return handle[0].toUpperCase();return /^[0-9]/.test(handle)?"0-9":ARCHIVE_OTHERS;}\n');
+once('/^(?:[A-Z]|Others|\\d{4}-Q[1-4]|未知发布日期)$/.test(quarter)','/^(?:[A-Z]|0-9|Others|\\d{4}-Q[1-4]|未知发布日期)$/.test(quarter)');
+once('  async function ensureGroupedAuthorFolder(rootId,profile,epoch) {','  async function ensureGroupedAuthorFolder(rootId,profile,epoch,withGroup=true) {');
+once('    const key=rootId+":"+handle+":"+epoch;\n    if(groupedAuthorJobs.has(key))','    const key=rootId+":"+handle+":"+epoch+":"+(withGroup?"group":"flat");\n    if(groupedAuthorJobs.has(key))');
+
+once("      const groups=root.children.filter(f=>/^(?:[A-Z]|Others)$/.test(String(f.name||\"\"))&&Array.isArray(f.children));\n      const matches=groups.filter(f=>authorChild(f,handle));\n      if(matches.length>1)throw new Error(\"多个分组中已有同一作者，请手动选择\");\n      const parent=matches[0]?.id || await ensureArchiveChild(rootId,authorInitialGroup(profile),epoch);\n      return ensureAuthorFolder(parent,profile,epoch);","      const parent=withGroup?await ensureArchiveChild(rootId,authorInitialGroup(profile),epoch):rootId;\n      return ensureAuthorFolder(parent,profile,epoch);");
+once('    if ((withQuarter||withGroup)&&extra?.libraryEpoch===undefined) await ensureCurrentLibrary();','    if (extra?.libraryEpoch===undefined) await ensureCurrentLibrary();');
+once('    const folderId=withGroup ? await ensureGroupedAuthorFolder(rootId,profile,epoch) : await ensureAuthorFolder(rootId,profile,withQuarter||extra?.collage||extra?.snapshot?epoch:undefined);','    const folderId=await ensureGroupedAuthorFolder(rootId,profile,epoch,withGroup);');
+once("    addSwitch(cardFolders, \"authorGroupEnabled\", \"按作者首字母分组\", \"根目录下 A–Z / Others；重名用 @用户名 区分，不移动旧收藏。\");","    addSwitch(cardFolders, \"authorGroupEnabled\", \"按作者账号首字母分组\", \"按 @用户名（忽略前置下划线）分 A–Z / 0-9 / Others；仅在目标目录内复用，不扫描或移动旧收藏。\");");
 // Browser menu remains a single direct entry.
 section("  // Register Tampermonkey menu entries", '  if (document.readyState === "loading")', "");
 once('  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);','  EagleAdapter.subscribe((text, kind)=>{if(kind==="fetch"){netStats.fetchSeen++;netStats.fetchMatched++;}else{netStats.xhrSeen++;netStats.xhrMatched++;}try{harvest(text);}catch(e){log("Metadata ignored",e?.message);}});\n  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);');
+once('  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);\n  else boot();','  if(nativePrivatePage()){\n    if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",nativeBootPrivatePage,{once:true});else nativeBootPrivatePage();\n  }else{\n    browser.storage.onChanged.addListener((changes,area)=>{if(area!=="local")return;if(["hidePromoted","catchVideo","catchImage","catchQuoteImage","showNativeScreenshotIcon","actionLanguage","notificationMode"].some(k=>Object.hasOwn(changes,k))){nativeApplyCameraSetting();refreshPromotedVisibility();scheduleSync();if(!customNotice()){hideSavePreview(0);nativeClearToast();}}});\n    if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);else boot();\n  }');
 once("    registerMenu();","");
 section("  // The offline browser fixtures", "})();", "");
 // Require a trusted browser click at every direct collection/write entrypoint.
@@ -170,8 +232,9 @@ if((code.match(/EagleAdapter\.subscribe\(/g)||[]).length!==1||code.indexOf("Eagl
 if(code.includes("nativeQuickActions(")||code.includes("const snapshotBtn="))throw Error("Settings quick actions unexpectedly retained");
 const edgeAPI=text=>edge?text.replace(/\bbrowser\./g,"EagleBrowser."):text;
 fs.writeFileSync(path.join(dist,"collector.js"),edgeAPI(code));
-for(const f of ["manifest.json","policy.js","archive-lock.js","adapter.js","observer.js","background.js","options.html","options.js","migration.js"]){
+for(const f of ["manifest.json","policy.js","archive-lock.js","adapter.js","observer.js","background.js","options.html","private.html","options.js","migration.js"]){
   let text=read(path.join(src,f));
+  if(f==="background.js")text=read(path.join(src,"native-private-broker.js"))+"\n"+text;
   if(edge&&f==="manifest.json"){
     const manifest=JSON.parse(text);delete manifest.browser_specific_settings;
     manifest.name="Eagle X Collector – Edge Preview";manifest.description="Independent X media collector and native visible-post screenshots for Microsoft Edge.";
@@ -180,7 +243,8 @@ for(const f of ["manifest.json","policy.js","archive-lock.js","adapter.js","obse
     manifest.background={service_worker:"edge-worker.js"};
     manifest.content_scripts.find(x=>x.world==="ISOLATED").js.unshift("edge-platform.js");
     text=JSON.stringify(manifest,null,2)+"\n";
-  }else if(edge&&f==="options.html")text=text.replace("Firefox/Zen","Edge").replace('<p id="capture-permission-status"','<p>Edge 原帖截图仅限当前完整可见的卡片，不滚动、不自绘；无法核实设备像素、遮挡或边界时不会保存。</p><p id="capture-permission-status"').replace('<script src="migration.js">','<script src="edge-platform.js"></script><script src="migration.js">');
+  }else if(edge&&f==="private.html")text=text.replace('<script src="policy.js">','<script src="edge-platform.js"></script><script src="policy.js">');
+  else if(edge&&f==="options.html")text=text.replace("Firefox/Zen","Edge").replace('<p id="capture-permission-status"','<p>Edge 原帖截图仅限当前完整可见的卡片，不滚动、不自绘；无法核实设备像素、遮挡或边界时不会保存。</p><p id="capture-permission-status"').replace('<script src="migration.js">','<script src="edge-platform.js"></script><script src="migration.js">');
   else if(["adapter.js","background.js","options.js"].includes(f))text=edgeAPI(text);
   fs.writeFileSync(path.join(dist,f),text);
 }
@@ -188,5 +252,6 @@ if(edge)for(const f of ["edge-platform.js","edge-capture.js","edge-worker.js","e
 fs.writeFileSync(path.join(dist,"LICENSE"),read(path.join(root,"LICENSE")));
 fs.writeFileSync(path.join(dist,"README.md"),read(path.join(src,"README.md")));
 fs.writeFileSync(path.join(dist,"PARITY.md"),read(path.join(src,"PARITY.md")));
+for(const doc of ["PRIVACY.md","SOURCE-BUILD.md"])fs.writeFileSync(path.join(dist,doc),read(path.join(src,doc)));
 fs.writeFileSync(path.join(dist,"ATTRIBUTION.txt"),"Derived from Save Twitter/X Media to Eagle (Frostleaf0929), MIT; see LICENSE.\nRSLN-creator fork. Independent preview; not an Eagle or X official extension.\nNo official Eagle extension code is included.\n");
 console.log("Independent "+(edge?"Edge MV3":"Firefox/Zen")+" preview generated in "+dist);

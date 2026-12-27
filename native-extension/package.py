@@ -11,9 +11,9 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 SRC = ROOT / "native-extension"
 DIST = SRC / "dist"
 FILES = sorted((
-    "ATTRIBUTION.txt", "LICENSE", "PARITY.md", "README.md", "adapter.js",
+    "ATTRIBUTION.txt", "LICENSE", "PARITY.md", "README.md", "PRIVACY.md", "SOURCE-BUILD.md", "adapter.js",
     "archive-lock.js", "background.js", "collector.js", "manifest.json",
-    "migration.js", "observer.js", "options.html", "options.js", "policy.js",
+    "migration.js", "observer.js", "options.html", "options.js", "policy.js", "private.html",
 ))
 
 def main():
@@ -24,7 +24,7 @@ def main():
     args = parser.parse_args()
     if args.output.exists():
         parser.error("refusing to overwrite an existing package")
-    subprocess.run(["node", str(SRC / "build.cjs")]+(["--edge"] if args.edge else []), cwd=ROOT, check=True)
+    subprocess.run(["node", str(SRC / "build.cjs")]+(["--edge"] if args.edge else [])+(["--personal"] if args.personal else []), cwd=ROOT, check=True)
     dist=SRC/("dist-edge" if args.edge else "dist")
     files=sorted(FILES+["edge-platform.js","edge-capture.js","edge-worker.js","edge-session.js"]) if args.edge else FILES
     # Use fixed metadata and uncompressed file members so platform-specific

@@ -6,7 +6,15 @@
     try { const v=new URL(u, location.href); return v.origin===location.origin || ["https://api.x.com","https://api.twitter.com"].includes(v.origin); }
     catch { return false; }
   };
-  const matching=(url,ct)=>allowed(url)&&(/json/i.test(ct||"")||/graphql|Tweet|Timeline|Search/i.test(String(url||"")));
+  const matching=(url,ct)=>{
+    if(!allowed(url))return false;
+    // Never inspect login/account settings, direct-message pages or matching
+    // private API operations; only post/media-oriented network responses.
+    let path;try{path=new URL(url,location.href).pathname;}catch{return false;}
+    if(/(?:^|\/)(?:messages|settings|oauth|login|logout)(?:\/|$)|\/i\/flow\//i.test(location.pathname)||
+       /direct.?message|(?:^|\/)(?:dm|messages|oauth|login|logout|account|settings|auth)[^/]*(?:\/|$)/i.test(path))return false;
+    return /graphql|Tweet|Timeline|Search|\/statuses\/|\/timeline\//i.test(path)&&(/json/i.test(ct||"")||/graphql|Tweet|Timeline|Search/i.test(path));
+  };
   const limit=32*1024*1024;
   const send=(text,kind)=>{
     if(typeof text!=="string"||text.length>limit||(!text.includes("twimg.com")&&!text.includes("rest_id")))return;

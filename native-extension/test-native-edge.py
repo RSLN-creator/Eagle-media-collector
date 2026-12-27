@@ -6,6 +6,7 @@ ROOT=pathlib.Path(__file__).resolve().parent.parent
 EDGE=pathlib.Path(sys.argv[1])
 tmp=pathlib.Path(tempfile.mkdtemp(prefix="eagle-edge-fixture-",dir=ROOT.parent))
 sent=[];rows=[];hits=[];folderTree=[{"id":"root","name":"Fixture root","children":[]}];folderCreates=[];folderLock=threading.Lock()
+if os.environ.get("EAGLE_EDGE_PRIVATE_ONLY"):folderTree[0]["name"]="LOCAL_FOLDER_ONLY_E42"
 VIDEO=re.search(r'^VIDEO_FIXTURE="([^"]+)"', (ROOT/"native-extension/test-native-gecko.py").read_text(encoding="utf8"),re.M).group(1)
 def media_url(post,i):return "https://pbs.twimg.com/media/EdgeFixture"+post+str(i)+".png"
 def gif_url(post,i):return "https://video.twimg.com/tweet_video/EdgeGif"+post+str(i)+".mp4"
@@ -69,7 +70,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
   if p.path=="/api/item/info":
    id=q.get("id",[""])[0];return self.obj(next((r for r in rows if r["id"]==id),None))
   if p.path=="/api/folder/list":return self.obj(folderTree)
-  if p.path=="/api/tag/list":return self.obj([])
+  if p.path=="/api/tag/list":return self.obj(["LOCAL_TAG_ONLY_E42"] if os.environ.get("EAGLE_EDGE_PRIVATE_ONLY") else [])
   return self.respond(page_html(q.get("post",["101"])[0]).encode(),"text/html; charset=utf-8")
  def do_POST(self):
   data=json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -82,7 +83,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
   if self.path!="/api/item/addFromURL":self.send_error(404);return
   sent.append(data)
   if "/status/111/" in data.get("website",""):
-   return self.respond(json.dumps({"status":"error","message":"fixture rejection"}).encode(),"application/json")
+   return self.respond(json.dumps({"status":"error","message":"fixture rejection LOCAL_FOLDER_ONLY_E42 C:/private/local-path token-fixture-secret"}).encode(),"application/json")
   if os.environ.get("EAGLE_EDGE_LARGE_ONLY"):print("MOCK POST",len(data.get("url","")),data.get("website"),str(data.get("name",""))[-12:],flush=True)
   typ="png" if data["url"].startswith("data:") else "mp4" if ".mp4" in data["url"] else "png"
   record={"id":"edge-"+str(len(sent)),"name":data["name"],"url":data["website"],"ext":typ,"isDeleted":False,"tags":data.get("tags",[]),"folders":[data["folderId"]] if data.get("folderId") else []}
@@ -146,6 +147,45 @@ with sync_playwright() as playwright:
   def snapshot_state(s,timeout=20):
    page.wait_for_function("s=>document.querySelector('.eagle-native-toast')?.dataset.previewState===s",arg=s,timeout=timeout*1000)
   def click(sel):page.locator(sel).click(timeout=8000)
+  if os.environ.get("EAGLE_EDGE_PRIVATE_ONLY"):
+   nav("101")
+   with ctx.expect_page() as opened:click("#card .eagle-gear")
+   settings=opened.value;settings.locator(".eagle-settings").wait_for(timeout=12000)
+   assert settings.url.startswith("chrome-extension://") and settings.url.endswith("private.html#settings"),settings.url
+   assert not page.locator(".eagle-settings,.eagle-cat-mask").count()
+   settings.locator('[data-section="organize"] summary').click()
+   settings.locator('[data-eagle-setting="authorFolderEnabled"]').locator("xpath=..").click()
+   settings.locator("[data-eagle-setting=authorRootId] option",has_text="LOCAL_FOLDER_ONLY_E42").wait_for(state="attached",timeout=8000)
+   settings.locator('[data-eagle-setting="authorRootId"]').select_option("root")
+   settings.locator('[data-eagle-setting="askCategory"]').locator("xpath=..").click()
+   settings.locator(".eagle-panel-foot .eagle-btn.primary").click()
+   page.bring_to_front()
+   assert "LOCAL_FOLDER_ONLY_E42" not in page.content() and "LOCAL_TAG_ONLY_E42" not in page.content()
+   old=len(sent)
+   with ctx.expect_page() as opened:click(direct)
+   category=opened.value;category.locator("#eagle-cat-mask").wait_for(timeout=12000)
+   assert category.url.startswith("chrome-extension://") and "private.html#category-" in category.url
+   category.locator(".eagle-select-btn").click()
+   category.get_by_text("LOCAL_FOLDER_ONLY_E42",exact=True).click()
+   category.locator(".eagle-tag-input-field").fill("LOCAL_MANUAL_TAG_E42")
+   category.locator(".eagle-tag-input-field").press("Enter")
+   category.locator(".eagle-panel-foot .eagle-btn.primary").click()
+   page.bring_to_front();state("confirmed",20)
+   assert len(sent)==old+1 and sent[-1]["folderId"]=="root" and "LOCAL_MANUAL_TAG_E42" in sent[-1]["tags"]
+   assert not any(secret in page.content() for secret in ("LOCAL_FOLDER_ONLY_E42","LOCAL_TAG_ONLY_E42","LOCAL_MANUAL_TAG_E42"))
+   print("PASS private settings/category origin, real manual routing/tag retained, no local fields in X DOM",flush=True)
+   # Turn off askCategory via private options, then force mock error with a private marker.
+   options=ctx.new_page();options.goto("chrome-extension://"+ext+"/options.html")
+   options.locator("#json").fill(json.dumps({"schema":1,"values":{"askCategory":False,"authorFolderEnabled":False}}));options.locator("#import").click()
+   options.locator("#result",has_text="2").wait_for();options.close()
+   nav("111");old=len(sent);click(direct);state("failed")
+   privateTitle=worker.evaluate("async()=>{let t=(await chrome.tabs.query({active:true,currentWindow:true}))[0];return chrome.action.getTitle({tabId:t.id})}")
+   assert "LOCAL_FOLDER_ONLY_E42" in privateTitle,privateTitle
+   assert not any(secret in page.content() for secret in ("LOCAL_FOLDER_ONLY_E42","C:/private/local-path","token-fixture-secret"))
+   page.wait_for_timeout(3000)
+   assert not any(secret in page.content() for secret in ("LOCAL_FOLDER_ONLY_E42","C:/private/local-path","token-fixture-secret"))
+   print("PASS precise private toolbar failure, only fixed failure class in X DOM after expiry",flush=True)
+   raise SystemExit(0)
   if os.environ.get("EAGLE_EDGE_PREVIEW_ONLY"):
    nav("110");page.wait_for_function("document.querySelectorAll('#gallery img').length===6&&[...document.querySelectorAll('#gallery img')].filter(x=>x.naturalWidth>0).length===5")
    old=len(sent);before=len(thumbnail_hits);click(direct);state("pending")
@@ -164,14 +204,17 @@ with sync_playwright() as playwright:
     box.addEventListener('transitionend',ev=>{if(ev.propertyName==='opacity'&&!box.classList.contains('show'))window.fadeMs=performance.now()-window.fadeStart;});
     window.scrollTo(0,1300);}""")
    page.wait_for_function("!document.querySelector('.eagle-save-preview.show:not(.eagle-native-toast)')",timeout=1000)
-   page.wait_for_function("getComputedStyle(document.querySelector('.eagle-save-preview:not(.eagle-native-toast)')).visibility==='hidden'&&Number.isFinite(window.fadeMs)",timeout=1500)
-   scroll_ms=round(page.evaluate("window.fadeMs"));assert 180<scroll_ms<450,scroll_ms
+   page.wait_for_function("getComputedStyle(document.querySelector('.eagle-save-preview:not(.eagle-native-toast)')).visibility==='hidden'&&Number.isFinite(window.fadeMs)",timeout=2500)
+   scroll_ms=round(page.evaluate("window.fadeMs"));assert 800<scroll_ms<1400,scroll_ms
    deadline=time.monotonic()+15
    while len(rows)<old+6 and time.monotonic()<deadline:page.wait_for_timeout(40)
    assert len(sent)==old+6 and len(rows)==old+6
    assert [x["url"] for x in sent[old:]]==[media_url("110",i)+"?name=orig" for i in range(1,7)]
-   page.wait_for_timeout(1300);assert not page.locator(".eagle-save-preview.show:not(.eagle-native-toast)").count()
-   print("PASS scroll-away fade",scroll_ms,"ms, six originals continue and no stale notice",flush=True)
+   state("confirmed",10)
+   pulse=page.evaluate("""()=>{const p=document.querySelector('.eagle-save-preview.show:not(.eagle-native-toast)');return [p.querySelectorAll('.eagle-sp-thumb canvas').length,p.querySelector('.eagle-sp-more').textContent]}""")
+   assert pulse==[3,"+3"],pulse
+   page.wait_for_function("!document.querySelector('.eagle-save-preview.show:not(.eagle-native-toast)')",timeout=3000)
+   print("PASS scroll-away fade",scroll_ms,"ms, six originals continue, matching confirmed preview pulses and expires",flush=True)
    nav("101");old=len(sent);click(direct);state("confirmed")
    start=time.monotonic();page.wait_for_function("!document.querySelector('.eagle-save-preview.show:not(.eagle-native-toast)')",timeout=2500)
    success_ms=round((time.monotonic()-start)*1000);assert 850<success_ms<1600,success_ms
@@ -242,7 +285,7 @@ with sync_playwright() as playwright:
    options=ctx.new_page();options.goto("chrome-extension://"+ext+"/options.html");options.locator("#export").click()
    cfg=json.loads(options.locator("#json").input_value());assert cfg["values"]["showNativeScreenshotIcon"] is False
    options.locator("#json").fill(json.dumps({"schema":1,"values":{"showNativeScreenshotIcon":True,"authorTag":True}}));options.locator("#import").click()
-   options.wait_for_function("document.querySelector('#result').textContent.includes('2')");options.close()
+   options.locator("#result",has_text="2").wait_for();options.close()
    page.reload();page.locator("#card .eagle-native-snapshot").wait_for();print("PASS Edge real settings export/import",flush=True)
    # Actual opt-in archive in the mock only, with an extension-private journal.
    options=ctx.new_page();options.goto("chrome-extension://"+ext+"/options.html")

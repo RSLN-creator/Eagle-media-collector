@@ -1,4 +1,38 @@
+  // Only fixed messages may enter a content page. Private diagnostics from
+  // Eagle (paths, folder IDs, response bodies, URLs) stay in browser chrome.
+  function nativeSafeMediaFailure(value){
+    const raw=String(value||"");
+    const hint=actionText("；详情见扩展工具栏","; see extension toolbar");
+    if(/library changed|库已切换|图库已切换/i.test(raw))return actionText("Eagle 库已切换，未确认保存","Eagle library changed; save unconfirmed")+hint;
+    if(/folder|归档|目录|文件夹/i.test(raw))return actionText("归档或文件夹处理失败","Folder routing failed")+hint;
+    if(/HTTP\s*429|rate.?limit|限流|暂停提交/i.test(raw))return actionText("Eagle 请求暂缓","Eagle request paused")+hint;
+    if(/network|connection|timeout|网络|连接|超时|HTTP\s*5\d\d/i.test(raw))return actionText("Eagle 连接或处理异常","Eagle connection or processing error")+hint;
+    if(/原始素材|original media|加载|等待/i.test(raw))return actionText("原始媒体尚未全部就绪","Original media not fully ready")+hint;
+    if(/未确认|unconfirmed|not confirmed/i.test(raw))return actionText("保存尚未全部确认，请检查 Eagle","Save not fully confirmed; check Eagle")+hint;
+    if(/部分已保存|partial/i.test(raw))return actionText("部分项目尚未保存","Some items not saved")+hint;
+    return actionText("保存失败或未确认","Save failed or unconfirmed")+hint;
+  }
+  function nativeReportPrivateError(value){
+    const text=String(value||"Save failed").replace(/[\r\n]+/g," ").slice(0,500);
+    browser.runtime.sendMessage({kind:"native-media-error",text}).catch(()=>{});
+  }
   let nativePreviewArticle=null,nativePreviewPostId=null,nativePreviewHydration=null;
+  let nativeVisualGeneration=0,nativeDetachedPreview=null;
+  function nativeDetachPreview(){
+    const box=savePreviewEl;if(!box?.classList.contains("show"))return;
+    nativeDetachedPreview={box,token:savePreviewSeq,after:savePreviewSeq+1,generation:nativeVisualGeneration};
+    box.classList.add("eagle-sp-away");hideSavePreview(0);
+  }
+  function nativePulseDetachedPreview(token,state,label,started){
+    const record=nativeDetachedPreview;
+    if(!record||record.token!==token||record.after!==savePreviewSeq||record.generation!==nativeVisualGeneration||
+       record.box!==savePreviewEl||!record.box.isConnected||!(state==="confirmed"||state==="failed"&&started))return false;
+    nativeDetachedPreview=null;
+    const box=record.box;
+    box.classList.remove("eagle-sp-away");nativePreviewStatus(box,label,state);box.classList.add("show");
+    nativeLayoutPreview(box);nativePositionNotices();hideSavePreview(nativePreviewDelay(state,0));
+    return true;
+  }
   const nativeMediaAttempts=new Map();
   function nativePreviewVisible(article,id){
     if(!article?.isConnected)return false;
@@ -16,7 +50,7 @@
   }
   function nativeMediaAttemptStatus(attempt,state,text){
     if(!attempt||attempt.epoch!==library.epoch||nativeMediaAttempts.get(attempt.id)!==attempt)return;
-    if(state==="failed")attempt.detail=String(text||"").replace(/\s+/g," ").slice(0,160);
+    if(state==="failed")attempt.detail=nativeSafeMediaFailure(text);
     else if(state==="confirmed"||state==="duplicate")attempt.detail="";
   }
   function nativeLastMediaError(article){
@@ -137,7 +171,7 @@
   function nativePreviewFooter(box,label){
     const footer=el("div","eagle-sp-footer");
     const loader=el("div","eagle-sp-label eagle-sp-status");loader.setAttribute("aria-hidden","true");
-    const cue=el("span","eagle-sp-cue",NATIVE_PREVIEW_CUE);cue.setAttribute("aria-hidden","true");
+    const cue=nativeIconElement("span","eagle-sp-cue",NATIVE_PREVIEW_CUE);cue.setAttribute("aria-hidden","true");
     footer.append(loader,cue);box.append(footer);
     const announcement=el("span","eagle-sp-announcement");
     announcement.textContent=label||actionText("正在保存","Saving");
@@ -145,7 +179,7 @@
   }
   function nativePreviewStatus(box,label,state){
     const announcement=box.querySelector(".eagle-sp-announcement"),cue=box.querySelector(".eagle-sp-cue");
-    const message=label||actionText("正在保存","Saving");
+    const message=state==="failed"&&!box.classList.contains("eagle-native-toast")?nativeSafeMediaFailure(label):label||actionText("正在保存","Saving");
     if(announcement&&announcement.textContent!==message)announcement.textContent=message;
     if(cue){
       cue.title=message;
@@ -157,7 +191,7 @@
     box.dataset.previewState=["pending","confirmed","failed","duplicate","hint"].includes(state)?state:"pending";
   }
   function showSavePreview(anchor, article, targets, label, ownerValid) {
-    clearTimeout(savePreviewTimer);nativeResetPreviewAnchor();
+    clearTimeout(savePreviewTimer);nativeResetPreviewAnchor();nativeDetachedPreview=null;nativeVisualGeneration++;
     savePreviewSeq++;
     if(!customNotice())return;
     const box=ensureSavePreview();

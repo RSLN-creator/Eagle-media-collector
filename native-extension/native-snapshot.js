@@ -1,6 +1,12 @@
 /* Inserted inside shared collector's private closure, never page scope. */
   let nativeSelection=null,nativeContext=null,nativeHover=null,nativeInlineIntent=null,nativeToastEl=null,nativeToastTimer=null,nativeNoticeToken=null,nativePermissionHintShown=false,nativeDiagnosticEl=null,nativeDiagnosticTimer=null,nativeDiagnosticText="";
-  let nativeSnapshotArticle=null,nativeSnapshotPostId=null;
+  let nativeSnapshotArticle=null,nativeSnapshotPostId=null,nativeDetachedSnapshot=null;
+  const nativeDismissedSnapshotTokens=new Set();
+  function nativeRememberDismissedSnapshot(token){
+    if(typeof token!=="string"||!token)return;
+    nativeDismissedSnapshotTokens.add(token);
+    if(nativeDismissedSnapshotTokens.size>32)nativeDismissedSnapshotTokens.delete(nativeDismissedSnapshotTokens.values().next().value);
+  }
   const NATIVE_CAMERA='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 5.5h4l1.35-2h4.3l1.35 2h4A2.5 2.5 0 0 1 22 8v11a2.5 2.5 0 0 1-2.5 2.5h-15A2.5 2.5 0 0 1 2 19V8a2.5 2.5 0 0 1 2.5-2.5Zm0 2a.5.5 0 0 0-.5.5v11c0 .28.22.5.5.5h15a.5.5 0 0 0 .5-.5V8a.5.5 0 0 0-.5-.5h-5.07l-1.35-2h-2.16l-1.35 2H4.5ZM12 9a4.5 4.5 0 1 1 0 9 4.5 4.5 0 0 1 0-9Zm0 2a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5Z"/></svg>';
   function nativeStatus(article){
     if(!article?.isConnected)return null;
@@ -86,6 +92,7 @@
   }
   function nativeClearToast(){
     clearTimeout(nativeToastTimer);nativeClearDiagnostic();nativeDiagnosticText="";
+    if(nativeDetachedSnapshot){clearTimeout(nativeDetachedSnapshot.expiry);nativeDetachedSnapshot.node?.remove();nativeDetachedSnapshot=null;}
     nativeToastEl?.remove();nativeToastEl=null;nativeNoticeToken=null;nativeSnapshotArticle=null;nativeSnapshotPostId=null;nativePositionNotices();
   }
   function nativeMaybeDismissSnapshotAway(){
@@ -93,10 +100,13 @@
     if(!node?.classList.contains("show")||!nativeSnapshotArticle||nativePreviewVisible(nativeSnapshotArticle,nativeSnapshotPostId))return;
     // Drop visual ownership now, keep the verified PNG transaction and
     // toolbar receipt alive. A newer snapshot may safely replace this node.
-    clearTimeout(nativeToastTimer);nativeClearDiagnostic();nativeNoticeToken=null;
+    clearTimeout(nativeToastTimer);nativeClearDiagnostic();
+    const token=nativeNoticeToken;nativeRememberDismissedSnapshot(token);nativeNoticeToken=null;
     nativeSnapshotArticle=null;nativeSnapshotPostId=null;
+    const record={token,node,generation:nativeVisualGeneration,expiry:null};
+    nativeDetachedSnapshot=record;record.expiry=setTimeout(()=>{if(nativeDetachedSnapshot===record){record.node.remove();nativeDetachedSnapshot=null;}},180000);
     node.classList.add("eagle-sp-away");node.classList.remove("show");
-    nativeToastTimer=setTimeout(()=>{if(nativeToastEl===node)nativeClearToast();},300);
+    nativeToastTimer=setTimeout(()=>{if(nativeToastEl===node&&!node.classList.contains("show")){node.remove();nativeToastEl=null;nativePositionNotices();}},1020);
   }
   function nativeSnapshotNoticeBox(text,visual="generic",ratio=1){
     const node=el("div","eagle-save-preview eagle-native-toast show");
@@ -104,7 +114,7 @@
     node.dataset.nativeVisual=visual;
     const row=el("div","eagle-sp-thumbs"),thumb=el("div","eagle-sp-thumb single");
     thumb.dataset.nativeRatio=String(ratio);
-    const icon=el("span","eagle-native-generic-icon",NATIVE_CAMERA);icon.setAttribute("aria-hidden","true");thumb.append(icon);row.append(thumb);node.append(row);
+    const icon=nativeIconElement("span","eagle-native-generic-icon",NATIVE_CAMERA);icon.setAttribute("aria-hidden","true");thumb.append(icon);row.append(thumb);node.append(row);
     nativePreviewFooter(node,text);document.body.append(node);nativeToastEl=node;
     hideButtonTip();nativeLayoutPreview(node);nativePositionNotices();
     return node;
@@ -118,9 +128,11 @@
     const [w,h]=dimensions,ratio=Math.min(1,220/Math.max(w,h));
     const size=[Math.max(1,Math.round(w*ratio)),Math.max(1,Math.round(h*ratio))];
     let bitmap;
+    const visualCurrent=()=>nativeNoticeToken===token&&nativeToastEl===box||
+      nativeDetachedSnapshot?.token===token&&nativeDetachedSnapshot.node===box&&nativeDetachedSnapshot.generation===nativeVisualGeneration;
     try{
       await new Promise(resolve=>setTimeout(resolve,0));
-      if(nativeNoticeToken!==token||nativeToastEl!==box||!box.isConnected)return;
+      if(!visualCurrent())return;
       const raw=data.slice("data:image/png;base64,".length);
       let bytes;
       if(typeof Uint8Array.fromBase64==="function")bytes=Uint8Array.fromBase64(raw);
@@ -134,7 +146,7 @@
         }
       }
       bitmap=await createImageBitmap(new Blob([bytes],{type:"image/png"}),{resizeWidth:size[0],resizeHeight:size[1],resizeQuality:"high"});
-      if(nativeNoticeToken!==token||nativeToastEl!==box||!box.isConnected)return;
+      if(!visualCurrent())return;
       const canvas=document.createElement("canvas");canvas.width=size[0];canvas.height=size[1];
       const ctx=canvas.getContext("2d");if(!ctx)return;
       ctx.drawImage(bitmap,0,0,size[0],size[1]);
@@ -147,7 +159,7 @@
     finally{try{bitmap?.close();}catch{}}
   }
   function nativeStartSnapshotNotice(token,data,article){
-    nativeClearToast();nativeNoticeToken=token;
+    nativeClearToast();nativeVisualGeneration++;nativeNoticeToken=token;
     nativeSnapshotArticle=article||null;nativeSnapshotPostId=article&&getStatusInfo(article)?.id;
     if(!document.body||!customNotice())return;
     const dimensions=EaglePolicy.pngDimensions(data);
@@ -264,7 +276,7 @@
     return candidates.length===1?candidates[0]:null;
   }
   function nativeSnapshotButton(article){
-    const button=el("button","eagle-bar-btn eagle-native-snapshot",NATIVE_CAMERA);
+    const button=nativeIconElement("button","eagle-bar-btn eagle-native-snapshot",NATIVE_CAMERA);
     button.type="button";setButtonTip(button,actionText("保存原帖截图","Save post screenshot"));bindButtonTip(button);
     button.addEventListener("click",ev=>{
       if(!ev.isTrusted)return;
@@ -501,9 +513,18 @@
     const path=nativeFolderPath(foldersCache||[],extra.folderId)||"ID "+String(extra.folderId);
     return String(message||"提交失败")+actionText(" · 入库未确认，已确认目录保留："," · Import unconfirmed, folder retained: ")+path;
   }
+  function nativePulseDetachedSnapshot(token,state){
+    const record=nativeDetachedSnapshot;
+    if(state!=="receipt"||!record||record.token!==token||record.generation!==nativeVisualGeneration||nativeNoticeToken||
+       nativeToastEl&&nativeToastEl!==record.node)return false;
+    clearTimeout(nativeToastTimer);clearTimeout(record.expiry);nativeDetachedSnapshot=null;
+    nativeToastEl=record.node;nativeNoticeToken=token;record.node.classList.remove("eagle-sp-away");record.node.classList.add("show");
+    if(!record.node.isConnected)document.body.append(record.node);
+    nativePositionNotices();return true;
+  }
   function nativeTerminal(token,state,text,opts){
     const {folder="",detail="",source="",item,epoch}=opts||{};
-    if(token===nativeNoticeToken)try{nativeToast(text,{token,failed:state!=="receipt",itemId:item?.id,epoch,duration:opts?.duration||6500});}catch{}
+    if(token===nativeNoticeToken||nativePulseDetachedSnapshot(token,state))try{nativeToast(text,{token,failed:state!=="receipt",itemId:item?.id,epoch,duration:opts?.duration||6500});}catch{}
     // Detailed receipt is visible only in the browser extension's private
     // toolbar title. Do not expose its library folder/name to the X DOM.
     const privateText=[text,folder,detail,source].filter(Boolean).join(" · ");
@@ -583,8 +604,9 @@
     try{
       if(message.kind==="native-settings"){openSettingsPanel(collectPostArticles()[0]||null);return Promise.resolve(true);}
       if(message.kind==="native-error"){
-        nativeTransfer=null;nativeSelection=null;nativeInlineIntent=null;
         const token=typeof message.token==="string"?message.token:null;
+        if(token&&nativeDismissedSnapshotTokens.has(token))return Promise.resolve(true);
+        nativeTransfer=null;nativeSelection=null;nativeInlineIntent=null;
         // Background retains the precise reason in the toolbar. Only a
         // generic actionable description enters the X page (no folder paths).
         const safeReasons={
@@ -606,7 +628,7 @@
           changed:actionText("原帖位置或状态已变化，请重新截图。","Post position or state changed; capture again."),
           "not-found":actionText("找不到原帖，请在帖子内容内右键截图。","Post not found; right-click its content."),
           dialog:actionText("请关闭页面弹层或模态窗口后再截图。","Close overlays or dialogs before capture."),
-          permission:actionText("首次需在原帖内右键截图，或悬停按 Alt+Shift+S；扩展选项可启用单击截图。","First capture: right-click the post or hover and press Alt+Shift+S; enable direct capture in extension options."),
+          permission:actionText("首次截图：原帖内右键，或悬停按 Alt+Shift+S。扩展选项可启用单击。","First capture: right-click the post or hover and press Alt+Shift+S; enable direct capture in extension options."),
           "inline-capture":actionText("相机截图未完成，请在原帖内右键重试；仍失败请查看扩展工具栏。","Camera capture incomplete; right-click the post, then check the toolbar if it still fails.")
         };
         // The token identifies the existing preview, not the failure reason.

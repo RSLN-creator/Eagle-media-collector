@@ -28,7 +28,7 @@
     if(savePreviewEl?.classList.contains("show")&&
        (savePreviewOwnerValid&&!savePreviewOwnerValid()||
         nativePreviewArticle&&!nativePreviewVisible(nativePreviewArticle,nativePreviewPostId))){
-      savePreviewEl.classList.add("eagle-sp-away");hideSavePreview(0);
+      nativeDetachPreview();
     }
     nativeMaybeDismissSnapshotAway();
     if(savePreviewEl?.classList.contains("show"))nativeLayoutPreview(savePreviewEl);

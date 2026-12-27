@@ -1,0 +1,7 @@
+Eagle X Collector 4.0.12 is an independent MIT-licensed extension for saving user-selected X posts/media to the user's local Eagle desktop application, via its local HTTP API (localhost:41595). Not an official Eagle/X add-on.
+
+Please use a test Eagle library. Supported desktop Firefox/Zen 142+. On a supported X post, click Save to Eagle; files retain original source URLs. The settings and category/folder/tag/name/note UI open in a non-web-accessible extension-origin tab, not in the website. Direct native screenshot is optional and may use activeTab via the browser context menu/shortcut. Enable optional all-sites capture only in extension options if direct capture is desired; default capture uses temporary tab access. No broad content-script scope. Private browsing is disabled.
+
+Required Firefox data categories reflect selected post content, social post text, canonical URL, author name/handle and explicitly initiated save/capture activity sent to the local Eagle app. No telemetry or developer server; see PRIVACY.md for exact scope. Optional ad hiding is disabled by default in the standard build. The raw private diagnostics stay in browser chrome. The extension does not ship a remote code loader.
+
+The source package contains all exact build inputs and an independent reproduction guide (SOURCE-BUILD.md), under MIT. Build with Node 24 and Python 3 standard library; no npm dependency installation needed. This is an unsigned self-distribution candidate. No personal account credentials or private Eagle library are supplied.

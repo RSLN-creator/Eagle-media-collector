@@ -5,9 +5,9 @@ function get(url,extra={}){return P.request({method:"GET",url,...extra})}
 function post(path,payload){return P.request({method:"POST",url:"http://localhost:41595"+path,data:JSON.stringify(payload)})}
 test("native permission scope and request allowlist",()=>{
   const manifest=JSON.parse(fs.readFileSync(path.join(ext,"manifest.json"),"utf8"));
-  assert.equal(manifest.version,"4.0.11");
+  assert.equal(manifest.version,"4.0.12");
   assert.equal(manifest.manifest_version,3);
-  assert.equal(manifest.browser_specific_settings.gecko.strict_min_version,"128.0");
+  assert.equal(manifest.browser_specific_settings.gecko.strict_min_version,"142.0");
   assert.ok(manifest.permissions.includes("activeTab"));
   assert.equal(manifest.commands["save-native-post"].suggested_key.default,"Alt+Shift+S");
   assert.ok(!manifest.permissions.includes("tabs")&&!manifest.permissions.includes("cookies")&&!manifest.permissions.includes("webRequest"));
@@ -237,7 +237,7 @@ test("native inline progress crop respects fit/position, clips only real tile, n
 test("snapshot full private receipt only reaches browser action and serialized visual state stays generic",()=>{
  const vm=require("node:vm"),src=fs.readFileSync(path.join(ext,"native-snapshot.js"),"utf8");
  const part=src.slice(src.indexOf("  function nativeTerminal("),src.indexOf("  async function nativeReceipt("));
- const msgs=[],cards=[],ctx={nativeNoticeToken:"latest",nativeToast:(...v)=>cards.push(v),browser:{runtime:{sendMessage:m=>{msgs.push(m);return Promise.resolve();}}}};
+ const msgs=[],cards=[],ctx={nativeNoticeToken:"latest",nativePulseDetachedSnapshot:()=>false,nativeToast:(...v)=>cards.push(v),browser:{runtime:{sendMessage:m=>{msgs.push(m);return Promise.resolve();}}}};
  vm.createContext(ctx);vm.runInContext(part+"\nthis.terminal=nativeTerminal;",ctx);
  ctx.terminal("latest","receipt","快照已入库",{folder:"private folder",detail:"file name",source:"https://x.com/a/status/1",item:{id:"private item"},epoch:1});
  assert.equal(cards.length,1);assert.equal(cards[0][0],"快照已入库");assert.ok(!("folder" in cards[0][1]));assert.ok(!("detail" in cards[0][1]));
@@ -329,10 +329,69 @@ test("preview ownership, retry details and expiry are isolated from the actual r
  const first=ctx.begin(article),other=ctx.begin(second),newer=ctx.begin(article);
  ctx.status(first,"failed","old request");assert.equal(ctx.last(article),"");
  ctx.status(other,"failed","second post");ctx.status(newer,"failed","new request");
- assert.match(ctx.last(article),/new request/);assert.match(ctx.last(second),/second post/);
+ assert.ok(ctx.last(article));assert.ok(ctx.last(second));assert.doesNotMatch(ctx.last(article),/new request/);assert.doesNotMatch(ctx.last(second),/second post/);
  ctx.status(newer,"confirmed","saved");assert.equal(ctx.last(article),"");library.epoch++;
  assert.equal(ctx.last(second),"");
  assert.equal(ctx.delay("failed",6000),2500);assert.equal(ctx.delay("confirmed",1800),1200);
  ctx.matchMedia=()=>({matches:true});assert.equal(ctx.delay("confirmed",1800),600);
  assert.equal(ctx.delay("pending",undefined),undefined);
+});
+
+test("signing manifest declares actual local-app data and forbids private windows",()=>{
+ const m=JSON.parse(fs.readFileSync(path.join(ext,"manifest.json"),"utf8"));
+ assert.equal(m.incognito,"not_allowed");assert.equal(m.browser_specific_settings.gecko.strict_min_version,"142.0");
+ assert.deepEqual(m.browser_specific_settings.gecko.data_collection_permissions.required,["websiteContent","personalCommunications","browsingActivity","personallyIdentifyingInfo","websiteActivity"]);
+ assert.equal(m.web_accessible_resources,undefined);assert.ok(!m.host_permissions.includes("<all_urls>"));
+});
+test("private one-shot category is bound to exact extension tab, closes or expires without a second choice",async()=>{
+ const vm=require("node:vm"),source=fs.readFileSync(path.join(ext,"native-private-broker.js"),"utf8"),urls=[],closed=[];
+ const ctx={crypto:require("node:crypto").webcrypto,setTimeout:()=>1,clearTimeout:()=>{},
+  browser:{runtime:{id:"own",getURL:p=>"moz-extension://unit/"+p},tabs:{onRemoved:{addListener(){}},create:async o=>(urls.push(o.url),{id:10}),remove:async id=>closed.push(id)}}};
+ vm.createContext(ctx);vm.runInContext(source+"\nthis.launch=nativeLaunchPrivate;this.message=nativePrivateMessage;this.requests=nativePrivateRequests;",ctx);
+ const p={count:2,previewName:"name",annotation:"note",author:null,mixedSources:true,authorFolderEnabled:true};
+ const pending=ctx.launch(p,{tab:{id:3}});await new Promise(r=>setImmediate(r));
+ const token=urls[0].split("#category-")[1],valid={id:"own",frameId:0,url:urls[0],tab:{id:10}};
+ assert.equal(await ctx.message({kind:"native-private-get",token},{...valid,url:"https://x.com/"}),false);
+ assert.equal(await ctx.message({kind:"native-private-get",token},{...valid,tab:{id:11}}),false);
+ assert.equal((await ctx.message({kind:"native-private-get",token},valid)).annotation,"note");
+ const choice={folderId:"folder",autoAuthorFolder:false,tags:["tag"],annotation:"edited",name:"named"};
+ assert.equal(await ctx.message({kind:"native-private-confirm",token,choice},valid),true);
+ assert.deepEqual(await pending,choice);assert.deepEqual(closed,[10]);
+ assert.equal(await ctx.message({kind:"native-private-confirm",token,choice},valid),false);
+ assert.equal(ctx.requests.size,0);
+});
+test("detached latest notice pulses only real terminal status and never clobbers a newer operation",()=>{
+ const vm=require("node:vm"),s=fs.readFileSync(path.join(ext,"native-preview.js"),"utf8");
+ const fn=s.slice(s.indexOf("  let nativePreviewArticle"),s.indexOf("  const nativeMediaAttempts"));
+ const classes=new Set(["show"]),box={isConnected:true,classList:{contains:c=>classes.has(c),add:c=>classes.add(c),remove:c=>classes.delete(c)}};
+ const ctx={savePreviewSeq:3,savePreviewEl:box,nativeLayoutPreview(){},nativePositionNotices(){},nativePreviewDelay:()=>1200,
+  nativePreviewStatus:(box,label,state)=>ctx.seen.push([label,state]),seen:[]};
+ ctx.hideSavePreview=()=>{classes.delete("show");ctx.savePreviewSeq++;};
+ vm.createContext(ctx);vm.runInContext(fn+"\nthis.detach=nativeDetachPreview;this.pulse=nativePulseDetachedPreview;this.newIntent=()=>nativeVisualGeneration++;",ctx);
+ ctx.detach();assert.equal(classes.has("show"),false);
+ assert.equal(ctx.pulse(3,"failed","preflight",false),false);assert.equal(ctx.pulse(3,"pending","waiting",true),false);
+ assert.equal(ctx.pulse(3,"confirmed","received",true),true);assert.equal(JSON.stringify(ctx.seen),JSON.stringify([["received","confirmed"]]));
+ assert.equal(ctx.pulse(3,"confirmed","again",true),false);
+ classes.add("show");const token=ctx.savePreviewSeq;ctx.detach();ctx.newIntent();
+ assert.equal(ctx.pulse(token,"confirmed","old completion",true),false);
+});
+test("handle archive picks strict target groups and never reuses wrong-group/direct legacy folders",async()=>{
+ const vm=require("node:vm"),code=fs.readFileSync(path.join(ext,"dist","collector.js"),"utf8");
+ const range=(a,b)=>code.slice(code.indexOf(a),code.indexOf(b,code.indexOf(a)+1));
+ const source=range("  const ARCHIVE_OTHERS","  async function currentFolderTree")+range("  const groupedAuthorJobs","  async function prepareSaveExtra");
+ const existing={id:"existing-z",name:"异名 (@alice)",children:[]},direct={id:"old-direct",name:"Bob (@bob)",children:[]};
+ const tree=[{id:"root",children:[{id:"groupZ",name:"Z",children:[existing]},direct]}],created=[];
+ const ctx={validHandle:v=>/^[A-Za-z0-9_]{1,15}$/.test(String(v||"").replace(/^@/,""))?String(v).replace(/^@/,""):"",
+  library:{epoch:1,identity:"lib"},ensureCurrentLibrary:async()=>{},currentFolderTree:async()=>tree,
+  ensureArchiveChild:async(parent,name)=>(created.push([parent,name]),"new-"+name),
+  ensureAuthorFolder:async(parent,profile)=>(created.push([parent,profile.handle]),parent+"-author"),
+  EagleAdapter:{lock:async(kind,lib,root,handle,fn)=>fn()}};
+ vm.createContext(ctx);vm.runInContext(source+"\nthis.initial=authorInitialGroup;this.group=ensureGroupedAuthorFolder;",ctx);
+ for(const [handle,initial] of [["__zebra","Z"],["_7user","0-9"],["123","0-9"],["___","Others"],["???","Others"],["Alice","A"]])assert.equal(ctx.initial({handle,display:"非ASCII"}),initial);
+ assert.equal(await ctx.group("root",{handle:"alice",display:"新名字"},1,true),"new-A-author");
+ assert.equal(await ctx.group("root",{handle:"bob",display:"新名字"},1,true),"new-B-author");
+ assert.equal(await ctx.group("root",{handle:"alice"},1,false),"root-author");
+ assert.deepEqual(created,[["root","A"],["new-A","alice"],["root","B"],["new-B","bob"],["root","alice"]]);
+ created.length=0;assert.equal(await ctx.group("root",{handle:"_7new"},1,true),"new-0-9-author");
+ assert.deepEqual(created,[["root","0-9"],["new-0-9","_7new"]]);
 });

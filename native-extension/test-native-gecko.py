@@ -56,6 +56,7 @@ held=[];rows=[];sent=[];hits=[];creates=[];timings=[];v2_read_metrics=[];
 if os.environ.get("EAGLE_TEST_V2_BENCH"):
  rows.extend({"id":"v2-old-"+str(i),"name":"Synthetic history "+str(i),"url":"https://x.com/fixture/status/"+str(8000+i)+"/photo/1","ext":"jpg","annotation":"x"*4096,"isDeleted":False} for i in range(95))
 snapshot_submit_gate=threading.Event();baseline_refuse=threading.Event();oversize_api_gate=threading.Event();folders=[{"id":"root","name":"Root","children":[]}];tree_lock=threading.Lock()
+if os.environ.get("EAGLE_TEST_PRIVATE_ONLY"):folders[0]["name"]="LOCAL_FOLDER_ONLY_GECKO"
 def find_folder(id,tree=folders):
  for f in tree:
   if f["id"]==id:return f
@@ -281,7 +282,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
   if p.path=="/api/folder/list":
    with tree_lock:tree=json.loads(json.dumps(folders))
    return self.obj(tree)
-  if p.path=="/api/tag/list":return self.obj([])
+  if p.path=="/api/tag/list":return self.obj(["LOCAL_TAG_ONLY_GECKO"] if os.environ.get("EAGLE_TEST_PRIVATE_ONLY") else [])
   if p.path=="/api/item/info":
    id=urllib.parse.parse_qs(p.query).get("id",[""])[0]
    return self.obj(next((r for r in rows if r["id"]==id),None))
@@ -395,7 +396,7 @@ collector=(addon/"collector.js").read_text(encoding="utf8").replace('const EAGLE
 assert "http://localhost:41595" not in collector
 # Only the fixture install receives these real extension storage settings.
 bg=addon/"background.js"
-if not (os.environ.get("EAGLE_TEST_DEFAULTS_ONLY") or os.environ.get("EAGLE_TEST_TIMING_ONLY") or os.environ.get("EAGLE_TEST_GIF_ONLY") or os.environ.get("EAGLE_TEST_RECEIPT_WAKE_ONLY") or os.environ.get("EAGLE_TEST_LARGE_BLOB_ONLY") or os.environ.get("EAGLE_TEST_STRESS_ONLY") or os.environ.get("EAGLE_TEST_DECODE_STRESS_ONLY")):bg.write_text(bg.read_text(encoding="utf8")+'\n browser.runtime.onInstalled.addListener(()=>browser.storage.local.set({authorFolderEnabled:true,authorGroupEnabled:true,authorQuarterEnabled:true,authorRootId:"root",askCategory:false,rememberFolder:true,notificationMode:"both",showSavePostIcon:false}));\n',encoding="utf8")
+if not (os.environ.get("EAGLE_TEST_PRIVATE_ONLY") or os.environ.get("EAGLE_TEST_DEFAULTS_ONLY") or os.environ.get("EAGLE_TEST_TIMING_ONLY") or os.environ.get("EAGLE_TEST_GIF_ONLY") or os.environ.get("EAGLE_TEST_RECEIPT_WAKE_ONLY") or os.environ.get("EAGLE_TEST_LARGE_BLOB_ONLY") or os.environ.get("EAGLE_TEST_STRESS_ONLY") or os.environ.get("EAGLE_TEST_DECODE_STRESS_ONLY")):bg.write_text(bg.read_text(encoding="utf8")+'\n browser.runtime.onInstalled.addListener(()=>browser.storage.local.set({authorFolderEnabled:true,authorGroupEnabled:true,authorQuarterEnabled:true,authorRootId:"root",askCategory:false,rememberFolder:true,notificationMode:"both",showSavePostIcon:false}));\n',encoding="utf8")
 bg.write_text(bg.read_text(encoding="utf8")+'\n browser.webRequest.onBeforeRequest.addListener(d=>{const m=d.url.match(/FixturePreview00([1-7])\\.jpg$/);if(m)return {redirectUrl:"'+origin+'/fixture-png?i="+m[1]};return {};},{urls:["https://pbs.twimg.com/media/FixturePreview00*.jpg"],types:["image"]},["blocking"]);\n',encoding="utf8")
 if os.environ.get("EAGLE_TEST_STRESS_ONLY"):
  # Test-only instrumentation, neither production code nor page bridge. Count
@@ -456,6 +457,43 @@ try:
  def status_contains(text):
   return m.js("return document.querySelector('.eagle-native-toast')?.textContent||''").find(text)>=0
  direct="#card .eagle-bar-btn:not(.eagle-gear):not(.eagle-native-snapshot)"
+ if os.environ.get("EAGLE_TEST_PRIVATE_ONLY"):
+  def handles():
+   h=m.call("WebDriver:GetWindowHandles")
+   return h.get("value",h) if isinstance(h,dict) else h
+  def open_private(selector):
+   before=set(handles());pointer(selector)
+   fresh=poll(lambda:next((h for h in handles() if h not in before),None),10)
+   m.call("WebDriver:SwitchToWindow",{"handle":fresh})
+   poll(lambda:m.js("return location.protocol==='moz-extension:'&&!!document.querySelector('.eagle-panel')"),10)
+   return fresh
+  m.call("WebDriver:Navigate",{"url":origin+"/?post=601"})
+  poll(lambda:m.js("return !!document.querySelector(arguments[0])",[direct]),8)
+  settings=open_private("#card .eagle-gear")
+  pointer('[data-section=organize] summary');pointer('[data-eagle-setting=authorFolderEnabled]')
+  poll(lambda:m.js("return [...document.querySelectorAll('[data-eagle-setting=authorRootId] option')].some(o=>o.textContent==='LOCAL_FOLDER_ONLY_GECKO')"),8)
+  m.js("let select=document.querySelector('[data-eagle-setting=authorRootId]');select.value='root';select.dispatchEvent(new Event('change',{bubbles:true}));")
+  pointer('[data-eagle-setting=askCategory]');pointer(".eagle-panel-foot .eagle-btn.primary")
+  poll(lambda:settings not in handles(),8)
+  m.call("WebDriver:SwitchToWindow",{"handle":handle})
+  assert m.js("return !document.querySelector('.eagle-settings,.eagle-cat-mask')&&!document.documentElement.outerHTML.includes('LOCAL_FOLDER_ONLY_GECKO')")
+  before=len(sent);category=open_private(direct)
+  poll(lambda:m.js("return !!document.querySelector('#eagle-cat-mask')"),6)
+  pointer(".eagle-select-btn")
+  poll(lambda:m.js("let f=[...document.querySelectorAll('.eagle-select-option')].find(x=>x.textContent==='LOCAL_FOLDER_ONLY_GECKO');if(!f)return false;f.dataset.fixtureChoice='1';return true"),8)
+  pointer("[data-fixture-choice]")
+  pointer(".eagle-tag-input-field")
+  keys=[c for c in "LOCAL_MANUAL_TAG_GECKO"]+["\ue007"]
+  m.call("WebDriver:PerformActions",{"actions":[{"type":"key","id":"private-kbd","actions":[{"type":action,"value":c} for c in keys for action in ("keyDown","keyUp")]}]})
+  poll(lambda:m.js("return document.querySelector('.eagle-tag-input')?.textContent.includes('LOCAL_MANUAL_TAG_GECKO')"),5)
+  pointer(".eagle-panel-foot .eagle-btn.primary")
+  poll(lambda:category not in handles(),8);m.call("WebDriver:SwitchToWindow",{"handle":handle})
+  poll(lambda:len(sent)==before+1,10)
+  poll(lambda:m.js("return document.querySelector('.eagle-save-preview.show:not(.eagle-native-toast)')?.dataset.previewState==='confirmed'"),15)
+  assert sent[-1]["folderId"]=="root" and "LOCAL_MANUAL_TAG_GECKO" in sent[-1]["tags"],sent[-1]
+  assert m.js("return !['LOCAL_FOLDER_ONLY_GECKO','LOCAL_TAG_ONLY_GECKO','LOCAL_MANUAL_TAG_GECKO'].some(s=>document.documentElement.outerHTML.includes(s))")
+  print("PASS Gecko actual private-origin settings and category, exact folder/tag write to mock, no X DOM fields",flush=True)
+  raise SystemExit(0)
  if os.environ.get("EAGLE_TEST_DECODE_STRESS_ONLY"):
   import psutil
   from PIL import Image

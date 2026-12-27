@@ -1,12 +1,21 @@
 {
   "manifest_version": 3,
   "name": "Eagle X Collector — Native Preview",
-  "version": "4.0.11",
-  "description": "Experimental unified X media collector and browser-native post capture for Firefox/Zen.",
+  "version": "4.0.12",
+  "description": "Save selected X posts and original media to the local Eagle desktop app; capture exact browser screenshots.",
   "browser_specific_settings": {
     "gecko": {
       "id": "eagle-x-collector-native-preview@rsln-creator.invalid",
-      "strict_min_version": "128.0"
+      "strict_min_version": "142.0",
+      "data_collection_permissions": {
+        "required": [
+          "websiteContent",
+          "personalCommunications",
+          "browsingActivity",
+          "personallyIdentifyingInfo",
+          "websiteActivity"
+        ]
+      }
     }
   },
   "permissions": [
@@ -79,5 +88,6 @@
   },
   "optional_host_permissions": [
     "<all_urls>"
-  ]
+  ],
+  "incognito": "not_allowed"
 }
