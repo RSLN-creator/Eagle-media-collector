@@ -4501,22 +4501,66 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
   const snapshotJobs=new Set(), snapshotPending=new Set();
   let snapshotSelection=null;
 
-  function snapshotRenderedRect(node,article,viewport=true) {
-    if (!node?.isConnected || !article?.contains(node)) return null;
-    const raw=node.getBoundingClientRect();
-    if (!(raw.width>0 && raw.height>0)) return null;
-    let left=raw.left,right=raw.right,top=raw.top,bottom=raw.bottom;
-    for (let p=node; p; p=p.parentElement) {
+  // Determine an observable rectangular clip, fail closed for effects whose
+  // visibility we cannot prove. In particular, a single visible parent does
+  // NOT make opaque-zero descendants or accessibility-only text visible.
+  function snapshotClipBounds(node,article,viewport=true) {
+    if(!node?.isConnected||!article?.contains(node))return null;
+    const card=article.getBoundingClientRect();
+    let left=card.left,right=card.right,top=card.top,bottom=card.bottom;
+    const intersect=(l,t,r,b)=>{left=Math.max(left,l);top=Math.max(top,t);right=Math.min(right,r);bottom=Math.min(bottom,b);};
+    const valid=()=>right-left>=1&&bottom-top>=1;
+    let effectiveOpacity=1;
+    if(viewport)intersect(0,0,innerWidth,innerHeight);
+    if(!valid())return null;
+    const measure=(token,size)=>{
+      if(token==="0")return 0;
+      if(/^-?(?:\d+(?:\.\d+)?|\.\d+)px$/.test(token))return parseFloat(token);
+      if(/^-?(?:\d+(?:\.\d+)?|\.\d+)%$/.test(token))return parseFloat(token)*size/100;
+      return NaN;
+    };
+    for(let p=node;p;p=p.parentElement){
       const c=getComputedStyle(p);
-      if (p.hidden || c.display==="none" || c.visibility==="hidden" || Number(c.opacity)===0) return null;
-      if (p===article || (p!==node && /hidden|clip|auto|scroll/.test(c.overflowX+" "+c.overflowY))) {
-        const r=p.getBoundingClientRect();
-        left=Math.max(left,r.left);right=Math.min(right,r.right);top=Math.max(top,r.top);bottom=Math.min(bottom,r.bottom);
+      effectiveOpacity*=Number(c.opacity);
+      if(effectiveOpacity<.02)return null;
+      if(p.hidden||c.display==="none"||c.visibility!=="visible"||c.contentVisibility==="hidden"||c.contentVisibility==="auto"&&typeof p.checkVisibility==="function"&&!p.checkVisibility({contentVisibilityAuto:true})||Number(c.opacity)<=0||
+        /opacity\(\s*0(?:\.0+)?%?\s*\)/i.test(c.filter||"")||
+        c.maskImage&&c.maskImage!=="none"||c.webkitMaskImage&&c.webkitMaskImage!=="none")return null;
+      const r=p.getBoundingClientRect();
+      if(/hidden|clip|auto|scroll/.test(c.overflowX))intersect(r.left,-Infinity,r.right,Infinity);
+      if(/hidden|clip|auto|scroll/.test(c.overflowY))intersect(-Infinity,r.top,Infinity,r.bottom);
+      // Legacy rect() and inset() cover common sr-only rules. A circle,
+      // polygon, SVG clip or unknown mask is not safely reconstructable.
+      if(c.clip&&c.clip!=="auto"){
+        const m=c.clip.match(/^rect\(([^)]+)\)$/);
+        if(!m)return null;
+        const v=m[1].split(/[,\s]+/).filter(Boolean);
+        if(v.length!==4)return null;
+        const n=v.map((x,i)=>x==="auto"?(i===1?r.width:i===2?r.height:0):measure(x,i%2?r.width:r.height));
+        if(!n.every(Number.isFinite))return null;
+        intersect(r.left+n[3],r.top+n[0],r.left+n[1],r.top+n[2]);
       }
-      if (p===article) break;
+      if(c.clipPath&&c.clipPath!=="none"){
+        const m=c.clipPath.match(/^inset\(([^)]+)\)$/);
+        if(!m||/round/i.test(m[1]))return null;
+        let v=m[1].trim().split(/\s+/);
+        if(v.length<1||v.length>4)return null;
+        v=v.length===1?[v[0],v[0],v[0],v[0]]:v.length===2?[v[0],v[1],v[0],v[1]]:v.length===3?[v[0],v[1],v[2],v[1]]:v;
+        const n=v.map((x,i)=>measure(x,i%2?r.width:r.height));
+        if(!n.every(Number.isFinite))return null;
+        intersect(r.left+n[3],r.top+n[0],r.right-n[1],r.bottom-n[2]);
+      }
+      if(!valid())return null;
+      if(p===article)break;
     }
-    if (viewport) { left=Math.max(0,left);right=Math.min(innerWidth,right);top=Math.max(0,top);bottom=Math.min(innerHeight,bottom); }
-    return right-left>=1 && bottom-top>=1 ? {left,right,top,bottom,width:right-left,height:bottom-top,raw} : null;
+    return {left,right,top,bottom};
+  }
+  function snapshotRenderedRect(node,article,viewport=true) {
+    const clip=snapshotClipBounds(node,article,viewport);
+    if(!clip)return null;
+    const raw=node.getBoundingClientRect(),left=Math.max(raw.left,clip.left),right=Math.min(raw.right,clip.right),
+      top=Math.max(raw.top,clip.top),bottom=Math.min(raw.bottom,clip.bottom);
+    return right-left>=1&&bottom-top>=1?{left,right,top,bottom,width:right-left,height:bottom-top,raw}:null;
   }
 
   function snapshotPublicThumbnail(raw) {
@@ -4593,36 +4637,62 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
   }
 
   function snapshotVisibleText(node,article) {
-    const rect=snapshotRenderedRect(node,article,false);
-    if(!rect)return "";
-    const c=getComputedStyle(node);
-    const constrained=rect.height+1<rect.raw.height || rect.width+1<rect.raw.width ||
-      (/hidden|clip/.test(c.overflowY) && node.scrollHeight>node.clientHeight+1) ||
-      Number.parseInt(c.webkitLineClamp,10)>0;
-    if(!constrained)return String(node.innerText||"").replace(/\r\n?/g,"\n").trim();
-    // CSS line-clamp can leave hidden text in innerText. Read only graphemes
-    // whose rendered boxes fall within this selected post's visible text box.
-    const full=String(node.innerText||"");
-    if(Array.from(full).length>12000)throw new Error("可见内容过长，未截断保存");
-    const walker=document.createTreeWalker(node,NodeFilter.SHOW_TEXT),range=document.createRange();
-    let text="",lastTop=null,scanned=0;
+    if(!node||!snapshotClipBounds(node,article,false))return "";
+    const walker=document.createTreeWalker(node,NodeFilter.SHOW_ELEMENT|NodeFilter.SHOW_TEXT),range=document.createRange();
+    const segmenter=typeof Intl.Segmenter==="function"?new Intl.Segmenter(undefined,{granularity:"grapheme"}):null;
+    let out="",lastTop=null,lastLineHeight=0,breaks=0,scanned=0;
+    const paintVisible=c=>{
+      const clear=value=>value==="transparent"||/^rgba\([^)]*,\s*0(?:\.0+)?\s*\)$/.test(value||"")||/\/\s*0(?:\.0+)?%?\s*\)$/.test(value||"");
+      return parseFloat(c.fontSize)>0&&!clear(c.color)&&!clear(c.webkitTextFillColor);
+    };
     for(let n=walker.nextNode();n;n=walker.nextNode()){
-      const parent=n.parentElement,allowed=parent&&snapshotRenderedRect(parent,article,false);
-      if(!allowed)continue;
+      if(n.nodeType===1){
+        if(n.tagName==="BR"&&snapshotClipBounds(n,article,false))breaks++;
+        continue;
+      }
+      const parent=n.parentElement;
+      if(!parent)continue;
+      const clip=snapshotClipBounds(parent,article,false),c=getComputedStyle(parent);
+      if(!clip||!paintVisible(c))continue;
       const value=n.nodeValue||"";
-      for(let i=0;i<value.length;){
-        const cp=String.fromCodePoint(value.codePointAt(i)),next=i+cp.length;scanned++;
-        if(scanned>16000)throw new Error("可见内容过长，未截断保存");
-        range.setStart(n,i);range.setEnd(n,next);i=next;
-        const visible=Array.from(range.getClientRects()).find(b=>b.width>0&&b.height>0&&
-          (b.left+b.right)/2>=Math.max(rect.left,allowed.left)-.5&&(b.left+b.right)/2<=Math.min(rect.right,allowed.right)+.5&&
-          (b.top+b.bottom)/2>=Math.max(rect.top,allowed.top)-.5&&(b.top+b.bottom)/2<=Math.min(rect.bottom,allowed.bottom)+.5);
+      let offset=0;const segments=segmenter?segmenter.segment(value):Array.from(value,segment=>{const index=offset;offset+=segment.length;return {segment,index};});
+      for(const {segment,index} of segments){
+        if(++scanned>16000)throw new Error("可见内容过长，未截断保存");
+        range.setStart(n,index);range.setEnd(n,index+segment.length);
+        const visible=Array.from(range.getClientRects()).find(b=>{
+          if(!(b.width>0&&b.height>=4))return false;
+          const w=Math.max(0,Math.min(b.right,clip.right)-Math.max(b.left,clip.left)),h=Math.max(0,Math.min(b.bottom,clip.bottom)-Math.max(b.top,clip.top));
+          // A tiny clipped sliver (e.g. sr-only width:1px) is not readable.
+          const paintedLine=Math.min(b.height,parseFloat(c.lineHeight)||b.height);
+          return w>=b.width*.8&&h>=paintedLine*.8&&h>=4&&(b.top+b.bottom)/2>=clip.top&&(b.top+b.bottom)/2<=clip.bottom;
+        });
         if(!visible)continue;
-        if(lastTop!==null&&Math.abs(visible.top-lastTop)>10&&!text.endsWith("\n"))text+="\n";
-        text+=cp;lastTop=visible.top;
+        const lineHeight=parseFloat(c.lineHeight)||visible.height;
+        const newLine=lastTop!==null&&visible.top-lastTop>Math.max(8,lastLineHeight*.55);
+        if(newLine||breaks){
+          if(out&&!out.endsWith("\n"))out+="\n";
+          if(breaks>1&&out)out+="\n".repeat(Math.min(8,breaks-1));
+        }
+        out+=segment;lastTop=visible.top;lastLineHeight=lineHeight;breaks=0;
       }
     }
-    return text.trim();
+    return out.replace(/\r\n?/g,"\n").trim();
+  }
+
+  function snapshotSafeMetricLabel(label,kind){
+    // Visible numeric text is read separately. Accessible state is included
+    // only for recognized action-label grammar, not arbitrary hidden strings.
+    const words={
+      reply:"repl(?:y|ies)|回复|回覆",
+      repost:"reposts?|retweets?|reposted|转发|轉發|已转发|已轉發",
+      like:"likes?|liked|unlike|喜欢|喜歡|已喜欢|已喜歡|点赞|已点赞",
+      bookmark:"bookmarks?|bookmarked|remove bookmark|书签|書籤|已收藏",
+      views:"views?|view post analytics|view analytics|浏览量?|查看次数|瀏覽量?"
+    }[kind];
+    const number="[0-9][0-9,.\\s]*(?:[KMBkmb万亿萬億])?\\s*(?:条|次|个|條|個)?\\s*";
+    const phrase="(?:"+number+")?(?:"+words+")";
+    const re=new RegExp("^(?:"+phrase+")(?:[.,，。]\\s*(?:"+phrase+"))?$","i");
+    return words&&re.test(label)?label:"";
   }
 
   function captureVisiblePost(article) {
@@ -4630,15 +4700,23 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     if(!article?.isConnected || !status?.id || !snapshotRenderedRect(article,article,true))return null;
     refreshQuoteScopes(article);
     const owned=node=>!isInQuotedTweet(node,article)&&!isInsideQuoteScope(node,article)&&!isInForeignStatusCard(node,article,status.id);
-    const displayed=node=>!!snapshotRenderedRect(node,article,false);
+    const displayed=node=>{const r=snapshotRenderedRect(node,article,false);return !!(r&&r.width>=2&&r.height>=5);};
     const nameBox=ownQuery(article,'[data-testid="User-Name"],[id$="-author"]');
-    const profile=authorProfileFor(article,status);
-    const authorLink=nameBox && Array.from(nameBox.querySelectorAll("a")).find(n=>displayed(n)&&n.innerText?.trim()&&!n.innerText.trim().startsWith("@"));
-    const displayName=authorLink?.innerText?.trim() || (nameBox&&displayed(nameBox)&&profile.displayKnown?profile.display:"作者名未显示");
+    const linkedHandle=node=>{
+      try { const u=new URL(node.getAttribute("href")||"",location.href);return /^(?:www\.)?(?:x|twitter)\.com$/i.test(u.hostname)?validHandle(u.pathname.match(/^\/([A-Za-z0-9_]+)$/)?.[1]):validHandle((node.getAttribute("href")||"").match(/^\/([A-Za-z0-9_]+)$/)?.[1]); } catch(e){return "";}
+    };
+    const visibleLinks=nameBox?Array.from(nameBox.querySelectorAll("a")).filter(n=>owned(n)&&displayed(n)).map(n=>({handle:linkedHandle(n),text:snapshotVisibleText(n,article)})).filter(x=>x.handle&&x.text):[];
+    const handle=validHandle(status.handle)||visibleLinks.find(x=>x.text.toLowerCase()==="@"+x.handle.toLowerCase())?.handle||"";
+    const authorLinks=visibleLinks.filter(x=>x.handle.toLowerCase()===handle.toLowerCase()).map(x=>x.text);
+    const visibleBox=nameBox&&displayed(nameBox)?snapshotVisibleText(nameBox,article):"";
+    const visibleName=authorLinks.find(name=>name&&!name.startsWith("@"))||(visibleBox.split("\n")[0].split("@"+handle)[0].trim())||"";
+    const displayName=visibleName||"作者名未显示";
+    const profile={handle,display:visibleName||handle,displayKnown:!!visibleName};
     const texts=Array.from(article.querySelectorAll('[data-testid="tweetText"],[id$="-text"]')).filter(n=>owned(n)&&displayed(n));
     const topTexts=texts.filter(n=>!texts.some(p=>p!==n&&p.contains(n)));
     const body=topTexts.map(n=>snapshotVisibleText(n,article)).filter(Boolean).join("\n\n");
-    const published=publishedDateFor(article,status);
+    const published=publishedDateFor(article,status),timeNode=ownQuery(article,"time[datetime]");
+    if(published.display)published.display=timeNode?snapshotVisibleText(timeNode,article):"";
     const metrics=[];
     const bar=findActionBar(article),seen=new Set();
     for(const b of bar?.querySelectorAll('button,a,[role="button"]')||[]){
@@ -4647,9 +4725,9 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
       const key=String(b.getAttribute("data-engagement-action")||b.getAttribute("data-testid")||"").toLowerCase();
       const kind=/reply|回复|回覆/i.test(key+" "+label)?"reply":/repost|retweet|转发|轉發/i.test(key+" "+label)?"repost":/like|喜欢|喜歡|点赞/i.test(key+" "+label)?"like":/bookmark|书签|書籤/i.test(key+" "+label)?"bookmark":/analytics|views|view count|查看次数|浏览量/i.test(key+" "+label)?"views":"";
       if(!kind||seen.has(kind))continue;
-      const visible=String(b.innerText||"").trim();
-      if(!label&&!visible)continue;
-      seen.add(kind);metrics.push({kind,label,visible,pressed:b.hasAttribute("aria-pressed")?b.getAttribute("aria-pressed"):""});
+      const visible=snapshotVisibleText(b,article),safeLabel=snapshotSafeMetricLabel(label,kind);
+      if(!safeLabel&&!visible)continue;
+      seen.add(kind);metrics.push({kind,label:safeLabel,visible,pressed:b.hasAttribute("aria-pressed")?b.getAttribute("aria-pressed"):""});
     }
     const gated=Array.from(article.querySelectorAll('[data-testid="mediaWarning"],[data-testid="contentWarning"],[data-testid="sensitiveMediaWarning"],[aria-label*="sensitive content" i]')).some(n=>owned(n)&&displayed(n));
     const media=[];let omitted=0;

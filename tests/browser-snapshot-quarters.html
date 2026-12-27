@@ -2,14 +2,14 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none';script-src 'unsafe-inline' 'self' file:;style-src 'unsafe-inline';img-src data:;connect-src 'none'">
 <title>Visible post snapshots and quarterly author routing</title><output id="result">RUNNING</output>
 <style>article{width:420px;margin:8px;padding:8px;border:1px solid #ccc;background:white}.media{width:120px;height:64px;overflow:hidden;display:flex}.media img{width:120px;flex:none;height:64px}button{min-height:22px}</style>
-<article id="photo"><div data-testid="User-Name"><a href="/zeta">Zoe</a><a href="/zeta">@zeta</a></div><a href="/zeta/status/101"><time datetime="2026-04-01T00:30:00+01:00">Mar 31</time></a><div data-testid="tweetText">First visible line<br>Second visible line<span style="display:none">HIDDEN INSIDE</span></div><div style="display:none">HIDDEN SECRET</div><div class="media"><img id="visible"></div><div role="group"><button data-engagement-action="reply" aria-label="5 Replies. Reply">5</button><button data-engagement-action="like" aria-pressed="true" aria-label="292 Likes. Liked">292</button><button data-engagement-action="share" aria-label="Share post">Share</button></div></article>
+<article id="photo"><div data-testid="User-Name"><a href="/zeta">Zoe<span style="opacity:0">AUTHOR_HIDDEN_SECRET</span></a><a href="/zeta">@zeta</a></div><a href="/zeta/status/101"><time datetime="2026-04-01T00:30:00+01:00">Mar 31<span style="visibility:hidden">TIME_HIDDEN_SECRET</span></time></a><div data-testid="tweetText">First visible line<span style="opacity:0"><b>OPACITY_SECRET</b></span><span style="visibility:hidden">VISIBILITY_SECRET</span><span style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);clip-path:inset(50%)">SR_ONLY_SECRET</span><span style="position:absolute;left:-12000px">OFF_CARD_SECRET</span><span style="clip-path:circle(0%)">CLIP_SECRET</span><span style="color:transparent">TRANSPARENT_SECRET</span><br>Second visible line<span style="display:none">HIDDEN INSIDE</span></div><div style="display:none">HIDDEN SECRET</div><div class="media"><img id="visible"></div><div role="group"><button data-engagement-action="reply" aria-label="5 Replies. Reply">5<span style="opacity:0">METRIC_HIDDEN_SECRET</span></button><button data-engagement-action="bookmark" style="opacity:0" aria-label="999999 Bookmarks">999999</button><button data-engagement-action="like" aria-pressed="true" aria-label="292 Likes. Liked">292</button><button data-engagement-action="share" aria-label="Share post">Share</button></div></article>
 <article id="text"><div data-testid="User-Name"><a href="/alpha">Zoe</a><a href="/alpha">@alpha</a></div><a href="/alpha/status/102"><time datetime="2026-10-01T00:00:00Z">Oct 1</time></a><div data-testid="tweetText" style="height:17px;overflow:hidden;line-height:17px">Text-only snapshot<br>UNSEEN CLAMPED TEXT</div><div role="group"><button data-engagement-action="reply" aria-label="Reply">Reply</button></div></article>
 <article id="other"><div data-testid="tweetText">UNRELATED FEED</div></article>
 <span id="spacer" style="display:block;height:1000px"></span>
 <script>
 const result=document.querySelector('#result'),rows=[],sent=[],created=[],thumbGets=[],held=[];
 const cfg={authorFolderEnabled:true,authorQuarterEnabled:true,authorRootId:'root',authorTag:true,preventResave:true,notificationMode:'custom'};
-let libraryPath='fixture-A.library',hold=true;
+let libraryPath='fixture-A.library',hold=true;const paintedTexts=[];const realFillText=CanvasRenderingContext2D.prototype.fillText;CanvasRenderingContext2D.prototype.fillText=function(text,...args){paintedTexts.push(String(text));return realFillText.call(this,text,...args);};
 const root={id:'root',name:'Root',children:[{id:'z_old',name:'Zoe (@other)',children:[]},{id:'a_old',name:'Alpha (@other2)',children:[]}]},manual={id:'manual',name:'Manual',children:[]};
 const folders=[root,manual];function find(id,list=folders){for(const f of list){if(f.id===id)return f;const child=find(id,f.children);if(child)return child;}}
 window.addEventListener('error',e=>result.textContent='FAIL: '+e.message);
@@ -21,6 +21,8 @@ const img=document.querySelector('#visible');img.srcset=data+' 1x';img.src=pbs;O
 const hidden=document.createElement('img');hidden.id='clipped';color.fillStyle='#10d734';color.fillRect(0,0,120,64);
 hidden.srcset=can.toDataURL()+' 1x';hidden.src='https://pbs.twimg.com/media/FixtureClipped.png?name=small';
 Object.defineProperty(hidden,'currentSrc',{get:()=>hidden.src});document.querySelector('.media').appendChild(hidden);
+const invisibleImg=document.createElement('img');invisibleImg.id='invisible-photo';invisibleImg.style.cssText='position:absolute;opacity:0;left:24px;top:72px;width:40px;height:40px';
+color.fillStyle='#124fe9';color.fillRect(0,0,120,64);invisibleImg.srcset=can.toDataURL()+' 1x';invisibleImg.src='https://pbs.twimg.com/media/InvisibleFixture.png?name=small';Object.defineProperty(invisibleImg,'currentSrc',{get:()=>invisibleImg.src});document.querySelector('#photo').appendChild(invisibleImg);
 window.fetch=async()=>new Response(JSON.stringify({data:{one:{rest_id:'101',core:{user_results:{result:{legacy:{screen_name:'zeta',name:'Zoe'}}}},legacy:{id_str:'101',full_text:'GraphQL hidden full version',created_at:'Tue Mar 31 23:30:00 +0000 2026',extended_entities:{media:[{type:'photo',id_str:'18001',expanded_url:'https://x.com/zeta/status/101/photo/1',media_url_https:pbs}]}}}}}),{headers:{'content-type':'application/json'}});
 window.GM_xmlhttpRequest=({method,url,data,onload,onerror,anonymous})=>{
  const path=new URL(url).pathname;const ok=value=>onload({status:200,responseText:JSON.stringify({status:'success',data:value})});
@@ -52,11 +54,14 @@ addEventListener('load',async()=>{try{
  const p=sent[0],zGroup=root.children.find(f=>f.name==='Z'),authorFolder=zGroup?.children.find(f=>f.name==='Zoe (@zeta)');
  check(marker(p)&&p.url.startsWith('data:image/png;base64,')&&p.website==='https://x.com/zeta/status/101','snapshot canonical identity or PNG absent');
  check(root.children.some(f=>f.id==='z_old')&&root.children.some(f=>f.id==='a_old')&&zGroup&&authorFolder&&authorFolder.children.some(f=>f.name==='2026-Q1'&&f.id===p.folderId),'snapshot did not route to original publication quarter');
- check(p.tags.join(',')==='@zeta'&&p.annotation.includes('First visible line\nSecond visible line')&&p.annotation.includes('2026-03-31T23:30:00.000Z')&&p.annotation.includes('5 Replies. Reply')&&p.annotation.includes('Liked')&&!p.annotation.includes('HIDDEN SECRET')&&!p.annotation.includes('HIDDEN INSIDE')&&!p.annotation.includes('UNRELATED FEED')&&!p.annotation.includes('GraphQL hidden full version'),'visible state or privacy incorrect');
+ check(p.tags.join(',')==='@zeta'&&p.annotation.replace(/\s+/g,' ').includes('First visible line Second visible line')&&p.annotation.includes('\nSecond visible line')&&p.annotation.includes('2026-03-31T23:30:00.000Z')&&p.annotation.includes('5 Replies. Reply')&&p.annotation.includes('Liked')&&!p.annotation.includes('HIDDEN SECRET')&&!p.annotation.includes('HIDDEN INSIDE')&&!p.annotation.includes('UNRELATED FEED')&&!p.annotation.includes('GraphQL hidden full version'),'visible state or privacy incorrect');
+ for(const secret of ['OPACITY_SECRET','VISIBILITY_SECRET','SR_ONLY_SECRET','OFF_CARD_SECRET','CLIP_SECRET','TRANSPARENT_SECRET','AUTHOR_HIDDEN_SECRET','TIME_HIDDEN_SECRET','METRIC_HIDDEN_SECRET','999999','HIDDEN INSIDE']){
+   const token=secret.replace(/\s/g,'');check(!p.annotation.replace(/\s/g,'').includes(token)&&!paintedTexts.join('').replace(/\s/g,'').includes(token),'hidden content in PNG or annotation: '+secret);
+ }
  check(!thumbGets.length,'cached data screenshot downloaded thumbnail again');
  const canvas=await png(p.url),buf=canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data;
- let red=0,green=0;for(let i=0;i<buf.length;i+=4){if(buf[i]>205&&buf[i+1]<45&&buf[i+2]<80)red++;if(buf[i]<45&&buf[i+1]>205&&buf[i+2]<80)green++;}
- check(red>2000&&green===0,'snapshot PNG missed visible preview or included clipped carousel image');hidden.remove();
+ let red=0,green=0,blue=0;for(let i=0;i<buf.length;i+=4){if(buf[i]>205&&buf[i+1]<45&&buf[i+2]<80)red++;if(buf[i]<45&&buf[i+1]>205&&buf[i+2]<80)green++;if(buf[i]<45&&buf[i+1]<100&&buf[i+2]>205)blue++;}
+ check(red>2000&&green===0&&blue===0,'snapshot PNG missed visible preview or included hidden image');hidden.remove();invisibleImg.remove();
  check(!document.querySelector('#eagle-collage-result')?.textContent.includes('已保存'),'snapshot falsely confirmed before receipt');
  check(!(await api.saveSnapshot(photo))&&sent.length===1,'duplicate pending snapshot write');
  rows.unshift(...held.splice(0));hold=false;await api.refreshLibrary();await until(()=>document.querySelector('#eagle-collage-result')?.textContent==='帖子快照已保存到 Eagle','delayed snapshot receipt lost');
@@ -65,7 +70,7 @@ addEventListener('load',async()=>{try{
  check(sent[1].url.includes('name=orig')&&sent[1].website==='https://x.com/zeta/status/101/photo/1'&&sent[1].folderId===p.folderId&&!marker(sent[1]),'original save changed quality or folder');
  check(created.length===3,'same author quarter recreated');
  text.scrollIntoView({block:'center'});document.querySelector('#eagle-collage-result').textContent='';await api.saveSnapshot(text);await until(()=>sent.length===3,'text-only snapshot absent');
- check(sent[2].annotation.includes('Text-only snapshot')&&!sent[2].annotation.includes('UNSEEN CLAMPED TEXT'),'clamped unseen text captured');const other=zGroup.children.find(f=>f.name==='Zoe (@alpha)');check(other&&other.id!==authorFolder.id&&other.children.some(f=>f.name==='2026-Q4'&&f.id===sent[2].folderId),'same display-name distinct handle conflated or quarter wrong');
+ check(sent[2].annotation.includes('Text-only snapshot')&&!sent[2].annotation.includes('UNSEEN CLAMPED TEXT'),'clamped unseen text captured or visible text lost');const other=zGroup.children.find(f=>f.name==='Zoe (@alpha)');check(other&&other.id!==authorFolder.id&&other.children.some(f=>f.name==='2026-Q4'&&f.id===sent[2].folderId),'same display-name distinct handle conflated or quarter wrong');
  await until(()=>document.querySelector('#eagle-collage-result')?.textContent==='帖子快照已保存到 Eagle','text snapshot receipt absent');
  document.querySelector('#eagle-collage-result').textContent='';cfg.askCategory=true;text.querySelector("time").removeAttribute("datetime");
  text.scrollIntoView({block:"center"});const beforeManual=created.length;

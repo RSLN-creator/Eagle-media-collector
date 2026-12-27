@@ -60,3 +60,5 @@ node tests/run-browser-fixtures.cjs "C:/Program Files (x86)/Microsoft/Edge/Appli
 - browser-action-layout.html: 中英文长短提示框内容 Range 在背景框内；四分类独立、快照按钮焦点循环。
 
 - browser-tooltip-narrow.html: 真正 320px 浏览器视口的 4 个中英文短/长文本提示，文本边界不越黑色背景及视口。
+
+- 3.7.4 独立复审：opacity:0/祖先隐藏、visibility:hidden、sr-only、clip-path、off-card、透明/截断文本、隐藏作者/时间/计数和隐藏媒体不进入 PNG 的绘制文字、提交备注或媒体像素。
