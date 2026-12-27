@@ -167,7 +167,9 @@ async function nativeLiveCaptureTab(tab,selection){
   // MessageSender.url may describe the document's original URL after a
   // same-document pushState. Never use it as a fresh click's route baseline.
   const live=await browser.tabs.get(tab.id);
-  const page=selection.page||live.url;
+  // Inline gestures supply current page; browser menu/shortcut gestures
+  // must instead retain their original trusted event route.
+  const page=selection.page||tab.url;
   if(!Number.isInteger(live.id)||live.id!==tab.id||live.windowId!==tab.windowId||live.incognito||!sameCaptureOrigin(tab.url,page)||live.url!==page||selection.intent&&typeof selection.documentId!=="string")return null;
   return {...live,url:page};
 }
