@@ -235,8 +235,9 @@ test("category revalidation with only duplicates and unresolved originals is nev
 test("native screenshot rejects foreign pages before capture and a busy gesture cannot clear active selection", async()=>{
   const vm=require("node:vm"),src=fs.readFileSync(path.join(ext,"background.js"),"utf8");
   const body=src.slice(src.indexOf("async function captureSnapshot("),src.indexOf("browser.runtime.onMessage.addListener(",src.indexOf("async function captureSnapshot(")));
-  const events=[],ctx={EaglePolicy:P,captures:new Set([1]),notify:async(...args)=>events.push(["error",...args]),badge:async(...args)=>events.push(["badge",...args]),
-    browser:{runtime:{id:"collector"},permissions:{contains:async()=>true}}};
+  const events=[],listeners={addListener(){},removeListener(){}},ctx={EaglePolicy:P,captures:new Set([1]),notify:async(...args)=>events.push(["error",...args]),badge:async(...args)=>events.push(["badge",...args]),
+    browser:{runtime:{id:"collector"},permissions:{contains:async()=>true},tabs:{onActivated:listeners,onUpdated:listeners,onZoomChange:listeners},windows:{onFocusChanged:listeners}},
+    activeUnchanged:async()=>false,pendingReceipts:new Map()};
   vm.createContext(ctx);vm.runInContext(body+"\nthis.capture=captureSnapshot;this.sender=contentSender;",ctx);
   const foreign={id:1,windowId:2,url:"https://x.com.attacker.invalid/"};
   assert.match((await ctx.capture(foreign,{intent:"i"})).error,/不支持/);
@@ -249,7 +250,26 @@ test("native screenshot rejects foreign pages before capture and a busy gesture 
   // Optional grant cannot make a third-party alias' page button a persistent capture path.
   const alias={id:2,windowId:2,url:"https://fixupx.com/a/status/1"};
   assert.match((await ctx.capture(alias,{intent:"i"})).error,/右键/);
-  assert.equal(events.at(-1)[0],"error");
+  assert.equal(events.at(-1)[0],"error");assert.equal(ctx.captures.has(alias.id),false);
+  // Existing capture: the optional permission branch cannot run or notify.
+  ctx.captures.add(alias.id);let queried=0;
+  ctx.browser.permissions.contains=async()=>{queried++;return true;};
+  assert.match((await ctx.capture(alias,{intent:"later"})).error,/处理中/);
+  assert.equal(queried,0);assert.equal(events.at(-1)[0],"badge");
+  ctx.captures.delete(alias.id);
+  // First alias gesture waits for an actual async permission result and
+  // owns the reservation throughout; a later menu cannot launch or clear it.
+  for(const allowed of [true,false]){
+    let release;
+    ctx.browser.permissions.contains=()=>new Promise(r=>{release=r;});
+    const first=ctx.capture(alias,{intent:"first"});
+    assert.ok(ctx.captures.has(alias.id));
+    assert.match((await ctx.capture(alias,{command:true})).error,/处理中/);
+    assert.equal(events.at(-1)[0],"badge");
+    release(allowed);
+    assert.match((await first).error,allowed?/右键/:/标签页已变化/);
+    assert.equal(events.at(-1)[0],"error");assert.equal(ctx.captures.has(alias.id),false);
+  }
 });
 
 test("native verification preserves precise existing guard refusal for toolbar diagnostics",()=>{

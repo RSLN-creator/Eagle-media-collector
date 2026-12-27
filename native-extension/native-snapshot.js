@@ -172,8 +172,9 @@
   function nativeTrackSelection(){
     document.addEventListener("contextmenu",ev=>{
       if(!ev.isTrusted||ev.button!==2&&ev.button!==0)return;
+      // Record the context target only. A right-click (even one that never
+      // chooses our menu) must not discard a pending first receipt.
       nativeContext=nativeRecord(nativeFromEvent(ev));
-      if(nativeContext)nativeClearOwnOverlays();
     },true);
     document.addEventListener("pointerover",ev=>{
       if(!ev.isTrusted)return;const article=nativeFromEvent(ev);if(article===nativeHover?.article&&nativeHover.page===location.href&&Date.now()-nativeHover.at<900){nativeHover.at=Date.now();return;}nativeHover=nativeRecord(article);
@@ -203,13 +204,17 @@
     return button;
   }
   function requestNativeInline(article){
+    // While a gesture is awaiting the background's reservation, preserve its
+    // exact intent rather than replacing it. Only accepted measureNative
+    // clears overlays, so a rejected duplicate cannot erase a first receipt.
+    if(nativeInlineIntent)return;
     const record=nativeRecord(article);
-    if(!record){nativeToast(actionText("未找到这条原帖，请在帖子正文内右键截图","Post not found; right-click its content"),{failed:true});return;}
-    if(nativeInlineIntent&&Date.now()-nativeInlineIntent.at<2000)return;
+    if(!record){if(!nativeNoticeToken&&!nativeSelection)nativeToast(actionText("未找到这条原帖，请在帖子正文内右键截图","Post not found; right-click its content"),{failed:true});return;}
     const intent=crypto.randomUUID();
     nativeInlineIntent={...record,intent};
-    nativeClearOwnOverlays();
-    browser.runtime.sendMessage({kind:"native-inline-request",intent}).catch(()=>nativeToast(actionText("浏览器截图入口暂不可用，请在原帖内右键截图","Browser capture unavailable; right-click the post"),{failed:true}));
+    browser.runtime.sendMessage({kind:"native-inline-request",intent}).catch(()=>{
+      if(!nativeNoticeToken&&!nativeSelection)nativeToast(actionText("浏览器截图入口暂不可用，请在原帖内右键截图","Browser capture unavailable; right-click the post"),{failed:true});
+    }).finally(()=>{if(nativeInlineIntent?.intent===intent)nativeInlineIntent=null;});
   }
   function nativeTranslationOnly(css){
     if(css.scale&&css.scale!=="none"&&!/^1(?: 1){0,2}$/.test(css.scale))return false;

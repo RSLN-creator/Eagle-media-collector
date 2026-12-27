@@ -42,7 +42,7 @@ class Marionette:
  def context(self,ctx):return self.call("Marionette:SetContext",{"value":ctx})
  def click(self,x,y,button=0):
   return self.call("WebDriver:PerformActions",{"actions":[{"type":"pointer","id":"mouse","parameters":{"pointerType":"mouse"},"actions":[{"type":"pointerMove","duration":0,"origin":"viewport","x":int(x),"y":int(y)},{"type":"pointerDown","button":button},{"type":"pointerUp","button":button}]}]})
-held=[];rows=[];sent=[];hits=[];creates=[];timings=[];folders=[{"id":"root","name":"Root","children":[]}];tree_lock=threading.Lock()
+held=[];rows=[];sent=[];hits=[];creates=[];timings=[];snapshot_submit_gate=threading.Event();folders=[{"id":"root","name":"Root","children":[]}];tree_lock=threading.Lock()
 def find_folder(id,tree=folders):
  for f in tree:
   if f["id"]==id:return f
@@ -267,6 +267,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
    timings.append(("accepted",site,time.monotonic()))
    threading.Timer(.55,remote_and_index).start()
   else:rows.insert(0,record)
+  # Controlled first snapshot POST: keep the background reservation active
+  # while real duplicate camera/menu gestures occur, then leave indexing
+  # separately held to exercise both the busy and accepted-pending phases.
+  if site.endswith("/status/651"):snapshot_submit_gate.wait(15)
   self.obj({})
 server=http.server.ThreadingHTTPServer(("127.0.0.1",0),Handler);port=server.server_address[1]
 threading.Thread(target=server.serve_forever,daemon=True).start()
@@ -590,7 +594,23 @@ try:
   colors={rgb for count,rgb in crop.getcolors(crop.width*crop.height)}
   assert {(252,252,252),(0,225,161),(255,232,130)}.issubset(colors),(before,colors)
   assert (207,17,0) not in colors and (17,34,204) not in colors
+  # Trusted click and actual one-level context menu while the first
+  # request is held before HTTP acceptance, then again after acceptance
+  # but before its actual library row. Both attempts must leave the
+  # first pixel preview/token untouched, and make zero duplicate writes.
+  m.js("window.fixtureFirstNativeToast=document.querySelector('.eagle-native-toast');window.fixtureFirstNativePixels=document.querySelector('.eagle-native-snapshot-pixels')")
+  def intact():
+   return m.js("return document.querySelector('.eagle-native-toast')===window.fixtureFirstNativeToast&&document.querySelector('.eagle-native-snapshot-pixels')===window.fixtureFirstNativePixels&&window.fixtureFirstNativeToast.dataset.nativeState==='pending'") and len(sent)==old+1
+  pointer('#card .eagle-native-snapshot');time.sleep(.3);assert intact(),"busy camera discarded first capture"
+  native_menu();time.sleep(.3);assert intact(),"busy menu discarded first capture"
+  snapshot_submit_gate.set()
+  poll(lambda:m.js("return document.querySelector('.eagle-native-toast .eagle-sp-announcement')?.textContent.includes('快照入库中')"),8)
+  assert intact()
+  pointer('#card .eagle-native-snapshot');time.sleep(.35);assert intact(),"accepted-pending camera discarded first capture"
+  native_menu();time.sleep(.35);assert intact(),"accepted-pending menu discarded first capture"
   rows[0:0]=held;held.clear();poll(lambda:m.js("return document.querySelector('.eagle-native-toast')?.dataset.nativeState==='receipt'"),10)
+  assert len(sent)==old+1 and m.js("return document.querySelector('.eagle-native-toast')===window.fixtureFirstNativeToast&&document.querySelector('.eagle-native-snapshot-pixels')===window.fixtureFirstNativePixels"),"first true receipt replaced or duplicated"
+  print("PASS actual busy and accepted-pending camera/menu duplicates preserve first pixel preview and receipt; exactly one write",flush=True)
   after=geom();cue_after=test_notice_center(".eagle-native-toast");assert cue_before["cue"]==cue_after["cue"];assert after["frame"]==before["frame"] and after["thumb"]==before["thumb"] and after["open"],(before,after)
   assert "快照已入库" in after["text"] and "Root /" not in after["text"] and sent[-1]["name"] not in after["text"]
   assert m.js("return !document.querySelector('.eagle-native-toast').outerHTML.includes('folder-3')&&!document.querySelector('.eagle-native-toast').outerHTML.includes('eagle://item/')&&getComputedStyle(document.querySelector('.eagle-native-toast .eagle-sp-spin')).animationIterationCount==='1'")

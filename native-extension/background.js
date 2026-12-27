@@ -132,17 +132,9 @@ async function notify(tab,text,token=null,reasonOverride=null){
 async function captureSnapshot(tab,selection){
   if(!Number.isInteger(tab?.id)||!Number.isInteger(tab.windowId))return {error:"浏览器标签页不可用"};
   if(!EaglePolicy.permittedPage(tab.url))return {error:"当前页面不支持 X 原帖截图"};
-  // With the optional all-sites authorization, an in-page request is still
-  // limited to the actual X origins. Browser-native menu/command gestures
-  // retain their previous exact host allowlist and temporary authorization.
-  if(selection.intent&&!EaglePolicy.directCapturePage(tab.url)){
-    const widened=await browser.permissions.contains({origins:["<all_urls>"]}).catch(()=>true);
-    if(widened){
-      await notify(tab,"此站点请使用右键截图，不使用可选单击截图权限。",null,"inline-capture");return {error:"此站点请使用右键截图"};
-    }
-  }
-  // A second menu/camera gesture must not send native-error to the current
-  // capture; that would clear the active content selection/token mid-flight.
+  // Reserve before every asynchronous operation, including the optional
+  // alias permission check. A second gesture must never send native-error
+  // to the current capture or clear its content selection/token.
   if(captures.has(tab.id)){await badge(tab.id,"…","已有截图在处理中，请稍后");return {error:"已有截图在处理中"};}
   let interrupted=false,token="";
   const activate=info=>{if(info.windowId===tab.windowId&&info.tabId!==tab.id)interrupted=true;};
@@ -155,6 +147,14 @@ async function captureSnapshot(tab,selection){
   browser.windows.onFocusChanged.addListener(focus);
   browser.tabs.onZoomChange.addListener(zoomChanged);
   try{
+    // With optional all-sites authorization, in-page capture is restricted
+    // to the actual X origin. Existing browser gestures retain their exact
+    // allowlist. Holding the reservation across this await prevents an
+    // alias permission denial from racing an accepted native menu capture.
+    if(selection.intent&&!EaglePolicy.directCapturePage(tab.url)){
+      const widened=await browser.permissions.contains({origins:["<all_urls>"]}).catch(()=>true);
+      if(widened){const failure=Error("此站点请使用右键截图，不使用可选单击截图权限。");failure.nativeReason="inline-capture";throw failure;}
+    }
     const current=()=>!interrupted&&activeUnchanged(tab);
     if(!await current())throw Error("标签页已变化，未截图，请重试");
     const send=(kind,extra={})=>browser.tabs.sendMessage(tab.id,{kind,...extra},{frameId:0});
