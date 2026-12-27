@@ -1,0 +1,774 @@
+import os,json,socket,sys,time,tempfile,shutil,subprocess,pathlib,threading,http.server,urllib.parse,base64,struct,io
+# Isolated integration test. No real X or Eagle, no existing browser profile.
+ROOT=pathlib.Path(__file__).resolve().parent.parent
+GECKO=pathlib.Path(sys.argv[1])
+tmp=pathlib.Path(tempfile.mkdtemp(prefix="eagle-native-fixture-",dir=ROOT.parent))
+profile=tmp/"profile";profile.mkdir()
+log=open(tmp/"gecko.log","w",encoding="utf8")
+def poll(f,timeout=15):
+ end=time.monotonic()+timeout
+ while time.monotonic()<end:
+  try:
+   v=f()
+   if v:return v
+  except Exception:pass
+  time.sleep(.15)
+ raise RuntimeError("timed out")
+class Marionette:
+ def __init__(self,port):
+  self.sock=poll(lambda:socket.create_connection(("127.0.0.1",port),.5),25)
+  self.sock.settimeout(30);self.seq=0;print("Marionette",self.recv(),flush=True)
+ def recv(self):
+  size=b""
+  while not size.endswith(b":"):
+   c=self.sock.recv(1)
+   if not c:raise RuntimeError("connection closed")
+   size+=c
+  remain=int(size[:-1]);chunks=[]
+  while remain:
+   data=self.sock.recv(remain)
+   if not data:raise RuntimeError("connection closed")
+   chunks.append(data);remain-=len(data)
+  return json.loads(b"".join(chunks))
+ def call(self,name,p=None):
+  self.seq+=1;b=json.dumps([0,self.seq,name,p or {}]).encode()
+  self.sock.sendall(str(len(b)).encode()+b":"+b)
+  r=self.recv()
+  if r[2]:raise RuntimeError(name+": "+str(r[2]))
+  return r[3]
+ def js(self,script,args=None,async_=False):
+  r=self.call("WebDriver:ExecuteAsyncScript" if async_ else "WebDriver:ExecuteScript",{"script":script,"args":args or [],"newSandbox":True})
+  return r.get("value") if isinstance(r,dict) else r
+ def context(self,ctx):return self.call("Marionette:SetContext",{"value":ctx})
+ def click(self,x,y,button=0):
+  return self.call("WebDriver:PerformActions",{"actions":[{"type":"pointer","id":"mouse","parameters":{"pointerType":"mouse"},"actions":[{"type":"pointerMove","duration":0,"origin":"viewport","x":int(x),"y":int(y)},{"type":"pointerDown","button":button},{"type":"pointerUp","button":button}]}]})
+held=[];rows=[];sent=[];hits=[];creates=[];timings=[];folders=[{"id":"root","name":"Root","children":[]}];tree_lock=threading.Lock()
+def find_folder(id,tree=folders):
+ for f in tree:
+  if f["id"]==id:return f
+  child=find_folder(id,f.get("children",[]))
+  if child:return child
+ return None
+HTML='''<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline';script-src 'unsafe-inline';connect-src 'self';img-src data:"><title>Native capture fixture</title>
+<style>body{margin:0;background:#cf1100;color:black}article{box-sizing:border-box;width:352px;height:250px;margin:12px 20px;background:#fcfcfc;padding:13px;border:2px solid #000}#other{height:130px;background:#1122cc;color:white}.tile{width:120px;height:50px;background:#00e1a1;margin:6px 0}button{font-size:13px}a{color:black}.quote{background:#ffe882;padding:4px}#quoted{height:auto;width:auto;margin:2px 0;padding:4px;border:0}.block{height:1200px}</style>
+<article id="card"><div data-testid="User-Name"><a href="/fixture">Fixture author</a> <a href="/fixture">@fixture</a></div><a href="https://x.com/fixture/status/101"><time datetime="2026-01-02T12:00:00Z">Jan 2</time></a><div data-testid="tweetText">Real rendered card<br>Translated text</div><div class="tile">Media pixels</div><a href="https://x.com/fixture/status/101/photo/1"><img src="https://pbs.twimg.com/media/FixtureNative001.jpg"></a><article id="quoted" class="quote" data-testid="tweet"><a href="https://x.com/quoted/status/991"><time datetime="2026-01-01T00:00:00Z">Quote</time></a> Visible quote</article><div role="group"><button data-engagement-action="reply">Reply</button></div></article>
+<article id="other">UNRELATED ADJACENT CARD</article><div class="block"></div>
+<script>window.hasGM=typeof GM_getValue;window.hasEagleAdapter=typeof EagleAdapter;fetch("/graphql").catch(()=>{});</script>'''
+# Solid-color 32×32 one-second silent VP8/WebM, generated once by FFmpeg.
+VIDEO_FIXTURE="GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAJEEU2bdLpNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHYTbuMU6uEElTDZ1OsggElTbuMU6uEHFO7a1OsggIu7AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmsirXsYMPQkBNgI1MYXZmNjIuMTIuMTAxV0GNTGF2ZjYyLjEyLjEwMUSJiECPQAAAAAAAFlSua8iuAQAAAAAAAD/XgQFzxYhjTMA+rOTk15yBACK1nIN1bmSIgQCGhVZfVlA4g4EBI+ODhA7msoDgkLCBILqBIJqBAlWwhFW5gQESVMNn/HNzoGPAgGfImkWjh0VOQ09ERVJEh41MYXZmNjIuMTIuMTAxc3PWY8CLY8WIY0zAPqzk5NdnyKFFo4dFTkNPREVSRIeUTGF2YzYyLjI4LjEwMSBsaWJ2cHhnyKFFo4hEVVJBVElPTkSHkzAwOjAwOjAxLjAwMDAwMDAwMAAfQ7Z1QILngQCjuIEAAICQAgCdASogACAAAEcIhYWIhYSIAgICdaoCB/kiTCD+84d/UjDF2P/+djf/Oxv/nY3/nMgAo5WBAPoAsQEAARAQABgAGFgv9AAIcACjlYEB9ACxAQABEBAAGAAYWC/0AAhwAKOVgQLuALEBAAEQEAAYABhYL/QACHAAHFO7a5G7j7OBALeK94EB8YIBpvCBAw=="
+def poster(id):return "https://pbs.twimg.com/ext_tw_video_thumb/300000000000000"+id+"/pu/img/fixture.jpg"
+def video_url(id,quality="1280x720"):return "https://video.twimg.com/ext_tw_video/300000000000000"+id+"/pu/vid/avc1/"+quality+"/fixture.mp4?tag=12"
+def video_graphql(id):
+ result={"rest_id":id,"legacy":{"id_str":id,"full_text":"Synthetic video fixture","extended_entities":{"media":[{"type":"video","id_str":"300000000000000"+id,"expanded_url":"https://x.com/fixture/status/"+id+"/video/1","media_url_https":poster(id),"video_info":{"variants":[{"content_type":"application/x-mpegURL","url":"https://video.twimg.com/ext_tw_video/300000000000000"+id+"/pu/pl/fixture.m3u8"},{"content_type":"video/mp4","bitrate":256000,"url":video_url(id,"320x180")},{"content_type":"video/mp4","bitrate":2176000,"url":video_url(id)}]}}]}}}
+ if id in ("304","307"):
+  result["legacy"]["entities"]=result["legacy"].pop("extended_entities")
+ return result
+def video_page(page,id):
+ page=page.replace("img-src data:","img-src data:;media-src blob: data:").replace('id="card"','id="card" style="height:360px"')
+ start=page.index('<a href="https://x.com/fixture/status/'+id+'/photo/1">');end=page.index('</a>',start)+4
+ if id in ("301","304","305","306","307","308"):
+  player='<div data-testid="videoPlayer"><video id="fixture-player" controls preload="auto" width="160" height="80" poster="'+poster(id)+'"></video></div>'
+  if id in ("304","305","306"):player=player.replace(' poster="'+poster(id)+'"','')
+  elif id=="308":player=player.replace(poster(id),poster("999"))
+  if id=="306":player=player.replace('</video></div>','</video><video controls preload="auto" width="160" height="80"></video></div>')
+  script='for(const v of document.querySelectorAll("video")){v.src=URL.createObjectURL(new Blob([Uint8Array.from(atob("'+VIDEO_FIXTURE+'"),c=>c.charCodeAt(0))],{type:"video/webm"}));v.load();}'
+ elif id=="302":
+  player='<div data-testid="videoPlayer" style="height:60px"><img style="width:100px;height:40px" src="'+poster(id)+'"><button id="fake-play" aria-label="Play video">Play</button></div><button id="load-meta">Receive metadata</button>'
+  script='document.getElementById("load-meta").onclick=()=>{const xhr=new XMLHttpRequest();xhr.open("GET","/graphql?post=302");xhr.send();};'
+  page=page.replace('fetch("/graphql?post=302").catch(()=>{});','')
+ else:
+  player='<div data-testid="mediaWarning" style="height:60px">Sensitive content warning</div><div data-testid="videoPlayer" style="height:40px"><img src="'+poster(id)+'"></div>'
+  script=''
+ page=page[:start]+player+page[end:] if id!="302" else page.replace('<a href="https://x.com/fixture/status/302/photo/1"><img src="https://pbs.twimg.com/media/FixtureNative302.jpg"></a>',player)
+ return page+'<script>'+script+'</script>'
+def ui_page(page,id,layout):
+ # Recorded live X geometry, synthetic labels/pixels, not an online X claim.
+ def action(name,size,wrap=""):
+  svg='<svg width="'+str(size)+'" height="'+str(size)+'" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="#536471"/></svg>'
+  disk='<span class="fixture-native-disk" style="position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:'+str(size+16)+'px;height:'+str(size+16)+'px;border-radius:9999px;pointer-events:none"></span>'
+  button='<button class="fixture-native-action" type="button" data-engagement-action="'+name+'" aria-label="'+name.title()+'" style="position:relative;display:flex;align-items:center;justify-content:center;padding:0;border:0;background:transparent;width:'+str(size)+'px;height:'+str(size)+'px">'+disk+svg+'</button>'
+  return '<div style="'+wrap+'">'+button+'</div>' if wrap else button
+ size=18.75 if layout=="timeline" else 22.5
+ head=''.join(action(n,size,"flex:1;min-width:24px") for n in ["reply","retweet","like"])
+ if layout=="timeline":
+  tail='<div style="display:flex;align-items:center;gap:12.75px">'+''.join(action(n,size) for n in ["grok","bookmark","share"])+'</div>'
+ else:
+  tail=action("bookmark",size,"flex:1;min-width:24px")+action("share",size,"display:grid")
+ group='<div id="native-row" role="group" style="display:flex;align-items:center;justify-content:space-between;column-gap:4px;height:48px;width:100%">'+head+tail+'</div>'
+ page=page.replace('<div role="group"><button data-engagement-action="reply">Reply</button></div>',group).replace('id="card"','id="card" style="width:min(596px,calc(100vw - 40px));height:270px"')
+ # Delayed non-role native tooltip fixture tests sampling rather than defaults.
+ script="""<script>
+ let t,tip;const native=document.querySelector('[data-engagement-action=bookmark]');
+ native.addEventListener('pointerenter',()=>{t=setTimeout(()=>{const r=native.getBoundingClientRect();tip=document.createElement('div');tip.id='fixture-native-tip';tip.textContent='Bookmark';tip.style.cssText='position:fixed;pointer-events:none;z-index:5000;font:400 10.5px/13px Arial,sans-serif;border-radius:99px;padding:3px 8px;background:rgb(49,48,48);color:white;white-space:nowrap;left:'+(r.left+r.width/2)+'px;top:'+(r.top+r.height/2+(r.height+16)/2+5)+'px;transform:translateX(-50%)';document.body.append(tip)},450)});
+ native.addEventListener('pointerleave',()=>{clearTimeout(t);tip?.remove()});
+ </script>"""
+ return page+'<style>.fixture-native-action:hover .fixture-native-disk{background:rgba(29,155,240,.1)}.fixture-native-action svg{position:relative}</style>'+script
+def preview_page(page,id):
+ page=page.replace("img-src data:","img-src data: 'self' https://pbs.twimg.com").replace('id="card"','id="card" style="height:440px"')
+ page=page.replace('<a href="https://x.com/fixture/status/'+id+'/photo/1"><img src="https://pbs.twimg.com/media/FixtureNative'+id+'.jpg"></a>','<div id="fixture-album" style="display:flex;gap:5px;flex-wrap:wrap"></div>')
+ script="""<script>let album=document.querySelector('#fixture-album');for(let i=1;i<=COUNT;i++){let link=document.createElement('a');link.href='https://x.com/fixture/status/POSTID/photo/'+i;let image=document.createElement('img');image.dataset.testid='tweetPhoto';image.style.cssText='width:65px;height:60px;object-fit:contain';image.src='https://pbs.twimg.com/media/FixturePreview00'+i+'.jpg';link.append(image);album.append(link)}</script>"""
+ return page+script.replace("POSTID",id).replace("COUNT",str(7 if id=="501" else 3 if id=="604" else 2 if id in ("503","551") else 1))
+def hover_page(page):
+ page=preview_page(page,"551").replace('height:440px','height:530px')
+ page=page.replace('Visible quote</article>','<div id="quote-text">Visible quote</div><a href="https://x.com/quoted/status/991/photo/1"><img id="quote-image" src="https://pbs.twimg.com/media/FixturePreview003.jpg" style="display:block;width:100px;height:70px"></a></article>')
+ page=page.replace('<div id="fixture-album" style="display:flex;gap:5px;flex-wrap:wrap"></div>','<div id="fixture-album" style="display:flex;gap:5px;flex-wrap:wrap;position:relative"><button id="fixture-edit" aria-label="Edit image" style="position:absolute;right:0;bottom:0">Edit image</button></div>')
+ return page+'<style>#fixture-edit{visibility:hidden}#fixture-album:hover #fixture-edit{visibility:visible}</style>'
+class Handler(http.server.BaseHTTPRequestHandler):
+ def log_message(self,*args):pass
+ def respond(self,content,typ):
+  self.send_response(200);self.send_header("Content-Type",typ);self.send_header("Content-Length",str(len(content)));self.end_headers();self.wfile.write(content)
+ def obj(self,data):self.respond(json.dumps({"status":"success","data":data}).encode(),"application/json")
+ def do_GET(self):
+  p=urllib.parse.urlparse(self.path);hits.append(("GET",p.path+"?"+p.query if p.path=="/fixtureTrace" else p.path))
+  if p.path=="/fixture-png":
+   from PIL import Image,ImageDraw
+   i=int(urllib.parse.parse_qs(p.query)["i"][0]);w,h=[(200,800),(800,200),(480,480),(400,300),(240,540),(840,240),(500,500)][i-1]
+   im=Image.new("RGB",(w,h),(100,80,120));d=ImageDraw.Draw(im);edge=max(8,round(min(w,h)*.2))
+   d.rectangle((0,0,w-1,edge-1),fill=(255,0,0));d.rectangle((0,h-edge,w-1,h-1),fill=(255,255,0))
+   d.rectangle((0,edge,edge-1,h-edge-1),fill=(0,255,0));d.rectangle((w-edge,edge,w-1,h-edge-1),fill=(0,0,255))
+   buf=io.BytesIO();im.save(buf,format="PNG");return self.respond(buf.getvalue(),"image/png")
+  if p.path in ("/api/v2/library/info","/api/library/info"):return self.obj({"path":"only-fixture.library"})
+  if p.path=="/api/item/list":return self.obj(rows)
+  if p.path=="/api/folder/list":
+   with tree_lock:tree=json.loads(json.dumps(folders))
+   return self.obj(tree)
+  if p.path=="/api/tag/list":return self.obj([])
+  if p.path=="/api/item/info":
+   id=urllib.parse.parse_qs(p.query).get("id",[""])[0]
+   return self.obj(next((r for r in rows if r["id"]==id),None))
+  id=urllib.parse.parse_qs(p.query).get("post",["101"])[0]
+  if p.path=="/graphql" and id in ("301","302","303","304","305","306","307","308"):return self.obj(video_graphql(id))
+  if p.path=="/graphql":return self.obj({"rest_id":id,"legacy":{"id_str":id,"full_text":"Fixture GraphQL observed","extended_entities":{"media":[{"type":"photo","id_str":"123"+id,"expanded_url":"https://x.com/fixture/status/"+id+"/photo/1","media_url_https":"https://pbs.twimg.com/media/FixtureNative"+id+".jpg"}]}}})
+  page=HTML.replace("status/101","status/"+id).replace("FixtureNative001","FixtureNative"+id).replace('fetch("/graphql")','fetch("/graphql?post='+id+'")')
+  if id in ("301","302","303","304","305","306","307","308"):page=video_page(page,id)
+  layout=urllib.parse.parse_qs(p.query).get("layout",[""])[0]
+  if layout in ("timeline","detail"):page=ui_page(page,id,layout)
+  if id in ("501","502","503","504","601","602","603","604"):page=preview_page(page,id)
+  if id=="551":page=hover_page(page)
+  return self.respond(page.encode(),"text/html; charset=utf-8")
+ def do_POST(self):
+  body=json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+  if self.path=="/api/folder/create":
+   # Simulate delay so a second real tab can contend for the same parent.
+   time.sleep(.65)
+   with tree_lock:
+    parent=find_folder(body["parent"])
+    if parent is None:self.send_error(404);return
+    creates.append(dict(body))
+    child={"id":"folder-"+str(len(creates)),"name":body["folderName"],"children":[]};parent["children"].append(child)
+   return self.obj(child)
+  if self.path!="/api/item/addFromURL":self.send_error(404);return
+  sent.append(body)
+  clock=time.monotonic();site=body["website"];is_timing=any("/status/"+i+"/photo/" in site for i in ("601","602","603","604"))
+  if is_timing:
+   timings.append(("submit",site,clock));time.sleep(.20) # controlled client acceptance latency
+  if "/status/502/photo/" in body["website"] or "/status/503/photo/2" in body["website"]:
+   time.sleep(.6);return self.respond(json.dumps({"status":"error","message":"fixture rejected media"}).encode(),"application/json")
+  record={"id":"fixture-"+str(len(sent)),"name":body["name"],"ext":"png" if body["url"].startswith("data:") else "mp4" if ".mp4" in body["url"] else "jpg","url":body["website"],"tags":body.get("tags",[]),"folders":[body["folderId"]] if body.get("folderId") else []}
+  if "/status/501/photo/" in body["website"]:held.append(record)
+  elif is_timing:
+   def remote_and_index():
+    timings.append(("mock_original_ready",site,time.monotonic()))
+    def index():
+     rows.insert(0,record);timings.append(("record",site,time.monotonic()))
+    threading.Timer(.25,index).start()
+   timings.append(("accepted",site,time.monotonic()))
+   threading.Timer(.55,remote_and_index).start()
+  else:rows.insert(0,record)
+  self.obj({})
+server=http.server.ThreadingHTTPServer(("127.0.0.1",0),Handler);port=server.server_address[1]
+threading.Thread(target=server.serve_forever,daemon=True).start()
+origin=f"http://127.0.0.1:{port}"
+with socket.socket() as s:s.bind(("127.0.0.1",0));marionette_port=s.getsockname()[1]
+prefs={
+ "marionette.port":marionette_port,"marionette.enabled":True,"browser.shell.checkDefaultBrowser":False,"browser.startup.page":0,
+ "browser.startup.homepage":"about:blank","browser.startup.homepage_override.mstone":"ignore","browser.aboutwelcome.enabled":False,
+ "browser.newtabpage.enabled":False,"browser.tabs.warnOnClose":False,"app.update.enabled":False,"app.update.auto":False,
+ "datareporting.policy.dataSubmissionEnabled":False,"toolkit.telemetry.enabled":False,"browser.discovery.enabled":False,
+ "extensions.update.enabled":False,"extensions.blocklist.enabled":False,"extensions.getAddons.cache.enabled":False,
+ "network.captive-portal-service.enabled":False,"network.connectivity-service.enabled":False,"network.prefetch-next":False,
+ "network.dns.disablePrefetch":True,"browser.region.update.enabled":False,"browser.safebrowsing.phishing.enabled":False,
+ "browser.safebrowsing.malware.enabled":False,"browser.search.update":False,
+ "network.proxy.type":1,"network.proxy.http":"127.0.0.1","network.proxy.http_port":9,"network.proxy.ssl":"127.0.0.1","network.proxy.ssl_port":9,
+ "network.proxy.no_proxies_on":"127.0.0.1,localhost","network.proxy.allow_hijacking_localhost":False,
+ "dom.disable_open_during_load":True,"extensions.webextensions.keepStorageOnUninstall":False
+}
+if os.environ.get("EAGLE_TEST_ZOOM_ONLY"):
+ prefs["layout.css.devPixelsPerPx"]=os.environ.get("EAGLE_TEST_DEVICE_SCALE","1.25")
+(profile/"user.js").write_text("\n".join("user_pref("+json.dumps(k)+","+json.dumps(v)+");" for k,v in prefs.items()),encoding="utf8")
+variant=os.environ.get("EAGLE_COMPARE_VARIANT","")
+previous=os.environ.get("EAGLE_COMPARE_403_DIR")
+source_dir=pathlib.Path(os.environ["EAGLE_TEST_TIMING_DIR"]) if os.environ.get("EAGLE_TEST_TIMING_DIR") else pathlib.Path(previous) if variant in ("legacy","403") and previous else ROOT/"native-extension"/"dist"
+addon=tmp/"addon";shutil.copytree(source_dir,addon)
+if variant=="legacy":
+ # Compare *the exact stable preview CSS, show/status/anchor functions* in
+ # the isolated native adapter. No prior production script or profile touched.
+ old_css=subprocess.check_output(["git","show","d35443e74bc4e353710232210f52f4526962e317:native-extension/native-presentation.css"],cwd=ROOT).decode("utf8").replace("\r\n","\n")
+ stable=(ROOT/"save-twitter-media-to-eagle.user.js").read_text(encoding="utf8")
+ prior=(addon/"collector.js").read_text(encoding="utf8")
+ assert old_css in prior
+ prior=prior.replace(old_css,"",1)
+ a=prior.index("  function placeSavePreview(");b=prior.index("  function nativeApplyCameraSetting(",a)
+ x=stable.index("  function placeSavePreview(");y=stable.index("  function makeBarButton(",x)
+ prior=prior[:a]+stable[x:y]+prior[b:]
+ (addon/"collector.js").write_text(prior,encoding="utf8")
+manifest=json.loads((addon/"manifest.json").read_text(encoding="utf8"))
+manifest["host_permissions"]=["http://127.0.0.1/*","https://pbs.twimg.com/*"]
+# Only the disposable test manifest: redirect four synthetic img requests to
+# local PNGs, retaining the actual DOM's requested CDN URL. Production does
+# not have webRequest or blocking permissions; proxy denies all other hosts.
+manifest["permissions"]+=["webRequest","webRequestBlocking"]
+for content in manifest["content_scripts"]:content["matches"]=["http://127.0.0.1/*"]
+(addon/"manifest.json").write_text(json.dumps(manifest),encoding="utf8")
+policy=(addon/"policy.js").read_text(encoding="utf8").replace('const FIXTURE_ORIGIN = "";',f'const FIXTURE_ORIGIN = "{origin}";').replace('const API_ORIGIN = "http://localhost:41595";',f'const API_ORIGIN = "{origin}";')
+(addon/"policy.js").write_text(policy,encoding="utf8")
+collector=(addon/"collector.js").read_text(encoding="utf8").replace('const EAGLE_API = "http://localhost:41595";',f'const EAGLE_API = "{origin}";')
+(addon/"collector.js").write_text(collector,encoding="utf8")
+assert "http://localhost:41595" not in collector
+# Only the fixture install receives these real extension storage settings.
+bg=addon/"background.js"
+if not (os.environ.get("EAGLE_TEST_DEFAULTS_ONLY") or os.environ.get("EAGLE_TEST_TIMING_ONLY")):bg.write_text(bg.read_text(encoding="utf8")+'\n browser.runtime.onInstalled.addListener(()=>browser.storage.local.set({authorFolderEnabled:true,authorGroupEnabled:true,authorQuarterEnabled:true,authorRootId:"root",askCategory:false,rememberFolder:true,notificationMode:"both",showSavePostIcon:false}));\n',encoding="utf8")
+bg.write_text(bg.read_text(encoding="utf8")+'\n browser.webRequest.onBeforeRequest.addListener(d=>{const m=d.url.match(/FixturePreview00([1-7])\\.jpg$/);if(m)return {redirectUrl:"'+origin+'/fixture-png?i="+m[1]};return {};},{urls:["https://pbs.twimg.com/media/FixturePreview00*.jpg"],types:["image"]},["blocking"]);\n',encoding="utf8")
+p=subprocess.Popen([str(GECKO),"-headless","-no-remote","-new-instance","-profile",str(profile),"-marionette","-remote-allow-system-access","about:blank"],stdout=log,stderr=log,creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0),env={**os.environ,"MOZ_REMOTE_ALLOW_SYSTEM_ACCESS":"1"})
+try:
+ m=Marionette(marionette_port)
+ print("session",m.call("WebDriver:NewSession",{"capabilities":{"alwaysMatch":{"acceptInsecureCerts":False},"firstMatch":[{}]}}),flush=True)
+ m.context("chrome")
+ print("install",m.call("Addon:Install",{"path":str(addon),"temporary":True}),flush=True)
+ m.context("content")
+ new=m.call("WebDriver:NewWindow",{"type":"tab"});print("new tab",new,flush=True)
+ handle=new.get("handle") or new.get("value",{}).get("handle");m.call("WebDriver:SwitchToWindow",{"handle":handle})
+ m.call("WebDriver:Navigate",{"url":origin+"/"})
+ print("collector boot",poll(lambda:m.js("return document.querySelectorAll('.eagle-native-snapshot').length"),10),flush=True)
+ isolation=m.js("return [window.hasGM,window.hasEagleAdapter]");print("page isolation",isolation,flush=True);assert isolation==["undefined","undefined"]
+ def pointer(selector,button=0):
+  pt=m.js("let e=document.querySelector(arguments[0]),r=e.getBoundingClientRect();if(r.top<0||r.bottom>innerHeight||r.left<0||r.right>innerWidth){e.scrollIntoView({block:'center',inline:'nearest'});r=e.getBoundingClientRect()}return [r.x+r.width/2,r.y+r.height/2]",[selector])
+  m.click(*pt,button=button)
+ def status_contains(text):
+  return m.js("return document.querySelector('.eagle-native-toast')?.textContent||''").find(text)>=0
+ direct="#card .eagle-bar-btn:not(.eagle-gear):not(.eagle-native-snapshot)"
+ def native_menu(selector="#card #quoted"):
+  m.context("content");pointer(selector,button=2);m.context("chrome")
+  result=poll(lambda:m.js("let e=[...document.querySelectorAll('menuitem')].find(e=>(e.label||'').includes('保存原帖截图到 Eagle'));return e?.id"),7)
+  assert m.js("return ![...document.querySelectorAll('menuitem')].some(e=>(e.label||'').includes('Eagle 收藏设置'))"),"duplicate browser context entry"
+  m.js("document.getElementById(arguments[0]).doCommand();document.getElementById('contentAreaContextMenu')?.hidePopup();",[result]);m.context("content")
+ def move(selector):
+  pt=m.js("let r=document.querySelector(arguments[0]).getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]",[selector])
+  m.call("WebDriver:PerformActions",{"actions":[{"type":"pointer","id":"mouse","parameters":{"pointerType":"mouse"},"actions":[{"type":"pointerMove","duration":0,"origin":"viewport","x":int(pt[0]),"y":int(pt[1])}]}]})
+ def test_hover():
+  # Real mouse/scroll/recycling checks with a parent album plus a quote.
+  # CSS :hover reference represents a native-style control, not X source.
+  m.call("WebDriver:Navigate",{"url":origin+"/?post=551"})
+  poll(lambda:m.js("return document.querySelector('#quote-image')?.naturalWidth>0&&[...document.querySelectorAll('#fixture-album img')].filter(i=>i.complete&&i.naturalWidth>0).length===2"),15)
+  poll(lambda:m.js("return !!document.querySelector(arguments[0])",[direct]),8)
+  def shown(kind):return m.js("return !!document.querySelector('.eagle-'+arguments[0]+'-fab.show')",[kind])
+  def hidden(kind):
+   return m.js("let e=document.querySelector('.eagle-'+arguments[0]+'-fab');return !e||(!e.classList.contains('show')&&getComputedStyle(e).visibility==='hidden'&&getComputedStyle(e).pointerEvents==='none')",[kind])
+  move('#quote-image');poll(lambda:shown("quote"),5);assert hidden("collage")
+  move('#card [data-testid=tweetText]');assert hidden("quote"),"quote stayed on outer post text"
+  move('#quote-text');m.js("window.scrollTo(0,15)");time.sleep(.25);assert hidden("quote")
+  m.js("window.scrollTo(0,0)");time.sleep(.2);assert hidden("quote")
+  move('#quote-image');poll(lambda:shown("quote"),5)
+  m.js("window.scrollTo(0,50)");poll(lambda:hidden("quote"),2);time.sleep(.3);assert hidden("quote")
+  m.js("window.scrollTo(0,0)");time.sleep(.3);assert hidden("quote"),"stationary pointer re-armed on scroll return"
+  move('#quote-text');poll(lambda:shown("quote"),5)
+  # A still-hovered quote button after its target recycles must vanish.
+  m.js("document.querySelector('#quoted a').href='https://x.com/quoted/status/992';document.querySelector('#quote-image').parentElement.href='https://x.com/quoted/status/992/photo/1'")
+  poll(lambda:hidden("quote"),2);time.sleep(.35);assert hidden("quote")
+  move('#quote-image');poll(lambda:shown("quote"),5)
+  old=len(sent);pointer('.eagle-quote-fab');poll(lambda:len(sent)==old+1,12)
+  assert sent[-1]["website"]=="https://x.com/quoted/status/992/photo/1",sent[-1]
+  # A nested scroller cancels reveal even if the card stays below the pointer.
+  m.js("let a=document.querySelector('#card'),sc=document.createElement('div');sc.id='fixture-scroll';sc.style.cssText='height:570px;overflow:auto';a.before(sc);sc.append(a);let spacer=document.createElement('div');spacer.style.height='400px';sc.append(spacer)")
+  move('#quote-image');poll(lambda:shown("quote"),5)
+  m.js("document.querySelector('#fixture-scroll').scrollTop=15");poll(lambda:hidden("quote"),2)
+  m.js("document.querySelector('#fixture-scroll').scrollTop=0");time.sleep(.25);assert hidden("quote")
+  move('#quote-text');poll(lambda:shown("quote"),5);m.js("document.querySelector('#quoted').remove()");poll(lambda:hidden("quote"),2)
+  move('#fixture-album img');poll(lambda:shown("collage"),5)
+  assert m.js("return getComputedStyle(document.querySelector('#fixture-edit')).visibility==='visible'") and hidden("quote")
+  move('#card [data-testid=tweetText]');assert hidden("collage")
+  move('#fixture-album a:nth-of-type(2) img');poll(lambda:shown("collage"),5)
+  m.js("document.querySelector('#fixture-scroll').scrollTop=20");poll(lambda:hidden("collage"),2)
+  m.js("document.querySelector('#fixture-scroll').scrollTop=0");time.sleep(.25);assert hidden("collage")
+  m.js("document.querySelector('#fixture-album').style.minHeight='90px'")
+  move('#fixture-album img');poll(lambda:shown("collage"),5)
+  # Same post ID and same connected media container; React can remove one
+  # or both images in place, not necessarily delete/recycle the outer root.
+  m.js("window.secondTile=document.querySelector('#fixture-album a:nth-of-type(2)');window.secondTile.remove()")
+  assert m.js("return document.querySelector('#fixture-album').isConnected&&document.querySelectorAll('#fixture-album img').length===1")
+  poll(lambda:hidden("collage"),2)
+  m.js("document.querySelector('#fixture-album').append(window.secondTile)")
+  move('#fixture-album a:nth-of-type(2) img');poll(lambda:shown("collage"),5)
+  m.js("window.firstTile=document.querySelector('#fixture-album a:nth-of-type(1)');window.firstTile.remove();window.secondTile.remove()")
+  assert m.js("return document.querySelector('#fixture-album').isConnected&&document.querySelectorAll('#fixture-album img').length===0")
+  poll(lambda:hidden("collage"),2)
+  m.js("document.querySelector('#fixture-album').append(window.firstTile,window.secondTile)")
+  move('#fixture-album img');poll(lambda:shown("collage"),5)
+  # Still two tiles; a URL/source replacement in place also invalidates the
+  # prior hover selection, until a genuine movement finds the fresh album.
+  m.js("document.querySelector('#fixture-album a:nth-of-type(2) img').src='https://pbs.twimg.com/media/FixturePreview004.jpg'")
+  poll(lambda:hidden("collage"),2)
+  time.sleep(.25);assert hidden("collage")
+  move('#fixture-album a:nth-of-type(2) img');poll(lambda:shown("collage"),5)
+  m.js("document.querySelector('#fixture-album').remove()");poll(lambda:hidden("collage"),2)
+  print("PASS same-ID connected collage container 2 to 1, 2 to 0, 2 to 2 URL replacement",flush=True)
+  print("PASS real quote and collage pointer/outer-card leave; scrolling cancels stationary marker; exact recycled quote target, removal, nested scroll, new movement",flush=True)
+ if os.environ.get("EAGLE_TEST_HOVER_ONLY"):
+  test_hover();raise SystemExit(0)
+ if os.environ.get("EAGLE_TEST_TIMING_ONLY"):
+  for id in ("601","602","603","604"):
+   m.call("WebDriver:Navigate",{"url":origin+"/?post="+id})
+   n=3 if id=="604" else 1
+   poll(lambda:m.js("return [...document.querySelectorAll('#fixture-album img')].filter(i=>i.complete&&i.naturalWidth>0).length===arguments[0]",[n]),15)
+   poll(lambda:m.js("return !!document.querySelector(arguments[0])",[direct]),8)
+   time.sleep(.5)
+   start=time.monotonic();before=len(sent);pointer(direct)
+   poll(lambda:len(sent)==before+n,12)
+   poll(lambda:m.js("return document.querySelector('.eagle-save-preview.show')?.dataset.previewState==='confirmed'||document.querySelector('.eagle-save-preview.show .eagle-sp-status')?.textContent.includes('已保存到 Eagle')"),12)
+   displayed=time.monotonic()
+   trace=[x for x in timings if "/status/"+id+"/photo/" in x[1]]
+   first=min(x[2] for x in trace if x[0]=="submit");last=max(x[2] for x in trace if x[0]=="accepted");record=max(x[2] for x in trace if x[0]=="record")
+   phase={k:round(v*1000) for k,v in {"click_to_first_submit":first-start,"first_submit_to_last_accept":last-first,"last_accept_to_last_record":record-last,"last_record_to_observed_check":displayed-record,"total":displayed-start}.items()}
+   assert len([x for x in trace if x[0]=="mock_original_ready"])==n
+   assert all(p["url"].endswith("?name=orig") for p in sent[before:])
+   print("TIMING",manifest["version"],id,n,json.dumps(phase),flush=True)
+  raise SystemExit(0)
+ if os.environ.get("EAGLE_TEST_DEFAULTS_ONLY"):
+  pointer("#card .eagle-gear");poll(lambda:m.js("return !!document.querySelector('.eagle-settings')"),5)
+  names=["authorFolderEnabled","authorGroupEnabled","authorQuarterEnabled","authorTag"]
+  def values():return m.js("return arguments[0].map(k=>document.querySelector('[data-eagle-setting='+k+']').checked)",[names])
+  assert values()==[False,False,False,True],values()
+  geometry=m.js("return [...document.querySelectorAll('.eagle-settings-group summary')].map(e=>{let r=e.getBoundingClientRect();return [e.textContent,r.width,r.height,e.parentElement.open]})")
+  assert [x[0] for x in geometry]==["浏览收藏","通知归档","标签命名","原文备注"] and len({(x[1],x[2]) for x in geometry})==1 and not any(x[3] for x in geometry),geometry
+  pointer('[data-section=organize] summary');pointer('[data-eagle-setting=authorGroupEnabled]');pointer('[data-eagle-setting=authorFolderEnabled]');pointer('[data-eagle-setting=authorQuarterEnabled]')
+  pointer('[data-section=names] summary');pointer('[data-eagle-setting=authorTag]')
+  assert values()==[True,True,True,False],values()
+  m.call("WebDriver:Navigate",{"url":origin+"/?post=102"});poll(lambda:m.js("return !!document.querySelector('#card .eagle-gear')"),8)
+  pointer("#card .eagle-gear");poll(lambda:m.js("return !!document.querySelector('.eagle-settings')"),5)
+  assert values()==[True,True,True,False],values()
+  print("PASS fresh unset defaults, four identical closed disclosure headers, stored opt-in/OFF preserved after reload",geometry,flush=True)
+  raise SystemExit(0)
+ if variant:
+  from PIL import Image
+  m.call("WebDriver:Navigate",{"url":origin+"/?post=501"})
+  poll(lambda:m.js("return [...document.querySelectorAll('#fixture-album img')].filter(i=>i.complete&&i.naturalWidth>0).length===7"),15)
+  poll(lambda:m.js("return !!document.querySelector(arguments[0])",[direct]),8)
+  pointer(direct)
+  poll(lambda:m.js("return document.querySelector('.eagle-save-preview.show')?.querySelectorAll('.eagle-sp-thumb canvas').length===3"),8);time.sleep(.24)
+  meta=m.js("""let p=document.querySelector('.eagle-save-preview.show'),r=p.getBoundingClientRect(),ts=[...p.querySelectorAll('.eagle-sp-thumb')].map(e=>{let q=e.getBoundingClientRect(), c=e.querySelector('canvas');return {w:q.width,h:q.height,x:q.x,y:q.y,fit:getComputedStyle(c).objectFit}});return {rect:[r.left,r.top,r.right,r.bottom],dpr:devicePixelRatio,viewport:[innerWidth,innerHeight],thumbs:ts,badge:p.querySelector('.eagle-sp-more').textContent}""")
+  raw=m.call("WebDriver:TakeScreenshot",{"full":False});png=base64.b64decode(raw.get("value") if isinstance(raw,dict) else raw)
+  out=pathlib.Path(os.environ.get("EAGLE_COMPARE_OUT",str(tmp)));out.mkdir(parents=True,exist_ok=True)
+  Image.open(io.BytesIO(png)).convert("RGB").crop(tuple(round(v*meta["dpr"]) for v in meta["rect"])).save(out/("preview-"+variant+".png"))
+  (out/("viewport-"+variant+".png")).write_bytes(png)
+  (out/("metrics-"+variant+".json")).write_text(json.dumps(meta,ensure_ascii=False),encoding="utf8")
+  print("PASS actual comparison",variant,meta,flush=True)
+  raise SystemExit(0)
+ if os.environ.get("EAGLE_TEST_PIXEL_ONLY"):
+  from PIL import Image,ImageChops
+  import math
+  # Exact native post capture vs the browser viewport's actual raster of the
+  # same synthetic fine stripe target. No original image resampling.
+  m.call("WebDriver:Navigate",{"url":origin+"/?post=645"})
+  poll(lambda:m.js("return !!document.querySelector('#card .eagle-native-snapshot')"),8)
+  info=m.js("""let a=document.querySelector('#card');a.style.position='relative';let target=document.createElement('div');target.id='sharpness';target.style.cssText='position:absolute;left:120px;top:72px;width:100px;height:32px;background:repeating-linear-gradient(to right,#000 0px,#000 1px,#fff 1px,#fff 2px);';a.append(target);let r=a.getBoundingClientRect(),t=target.getBoundingClientRect();return {card:[r.left,r.top,r.right,r.bottom],target:[t.left,t.top,t.right,t.bottom],dpr:devicePixelRatio,scrollX,scrollY}""")
+  raw=m.call("WebDriver:TakeScreenshot",{"full":False});viewport=Image.open(io.BytesIO(base64.b64decode(raw.get("value") if isinstance(raw,dict) else raw))).convert("RGB")
+  old=len(sent);native_menu();poll(lambda:len(sent)==old+1,15)
+  native=Image.open(io.BytesIO(base64.b64decode(sent[-1]["url"].split(",",1)[1]))).convert("RGB")
+  d=info["dpr"];l,t,r,b=info["card"];x,y,xx,yy=info["target"];origin_x=math.ceil(l+info["scrollX"])-info["scrollX"];origin_y=math.ceil(t+info["scrollY"])-info["scrollY"]
+  box_a=tuple(round(v*d) for v in (x,y,xx,yy))
+  box_b=tuple(round(v*d) for v in (x-origin_x,y-origin_y,xx-origin_x,yy-origin_y))
+  a=viewport.crop(box_a);b=native.crop(box_b)
+  assert a.size==b.size and ImageChops.difference(a,b).getbbox() is None,(info,viewport.size,native.size,box_a,box_b)
+  assert {(0,0,0),(255,255,255)}.issubset({rgb for _,rgb in b.getcolors(b.width*b.height)})
+  print("PASS pixel-exact native PNG vs actual viewport raster for fine stripes",info,"viewport",viewport.size,"native",native.size,"patch",b.size,flush=True)
+  raise SystemExit(0)
+ if os.environ.get("EAGLE_TEST_ZOOM_ONLY"):
+  from PIL import Image
+  # Device scale is configured only inside this disposable browser profile.
+  # The capture itself uses the real trusted native menu, not instrumentation.
+  for index,(zoom,height) in enumerate([(1,251.4),(1.1,251.4),(1.25,1251.4),(1.1,2601.4),(1.33,1251.4),(.9,1251.4),(.8,1251.4),(.7,1251.4),(1.5,251.4)]):
+   id=str(620+index)
+   m.call("WebDriver:Navigate",{"url":origin+"/?post="+id})
+   poll(lambda:m.js("return !!document.querySelector('#card .eagle-native-snapshot')"),8)
+   m.context("chrome");applied=m.js("let b=gBrowser.selectedBrowser;ZoomManager.setZoomForBrowser(b,arguments[0]);return b.fullZoom",[zoom]);m.context("content")
+   assert abs(applied-zoom)<.01,(zoom,applied)
+   info=m.js("""let a=document.querySelector('#card');document.body.style.paddingTop='181.6px';a.style.cssText='position:relative;width:353.4px;height:'+arguments[0]+'px;margin-left:20.3px;margin-top:12.3px';let band=document.createElement('div');band.style.cssText='position:absolute;left:17px;bottom:25px;width:130px;height:14px;background:rgb(131,36,201)';a.append(band);window.scrollTo(0,160);let r=a.getBoundingClientRect();return {dpr:devicePixelRatio,rect:[r.left,r.top,r.right,r.bottom],scrollX,scrollY,innerHeight}""",[height])
+   old=len(sent);native_menu()
+   try:poll(lambda:len(sent)==old+1,15)
+   except Exception:print("zoom error",zoom,info,m.js("return document.querySelector('.eagle-native-toast')?.textContent"),flush=True);raise
+   import math
+   l,t,r,b=info["rect"];sw=info["scrollX"];sy=info["scrollY"];dpr=info["dpr"]
+   ew=(math.floor(r+sw)-math.ceil(l+sw))*dpr;eh=(math.floor(b+sy)-math.ceil(t+sy))*dpr
+   record=sent[-1];data=base64.b64decode(record["url"].split(",",1)[1]);w,h=struct.unpack(">II",data[16:24])
+   colors={rgb:n for n,rgb in Image.open(io.BytesIO(data)).convert("RGB").getcolors(w*h)}
+   assert abs(w-ew)<=1 and abs(h-eh)<=1,(zoom,dpr,ew,eh,w,h)
+   assert colors.get((207,17,0),0)==0 and colors.get((17,34,204),0)==0 and colors.get((131,36,201),0)>100
+   assert record["website"]=="https://x.com/fixture/status/"+id and m.js("return scrollY")==sy
+   poll(lambda:status_contains("快照已入库"),10)
+   print("PASS native zoom",zoom,"device DPR",dpr,"expected",(round(ew,2),round(eh,2)),"PNG",(w,h),"inside band",colors[(131,36,201)],flush=True)
+  print("PASS all nine native zoom/HiDPI/long fractional-rect captures, no adjacent pixels or scroll movement",flush=True)
+  raise SystemExit(0)
+ # Real ordinary-save click and second same-author tab while folder operations
+ # are active; verify the background coordinator, exact creates and reuse.
+ direct="#card .eagle-bar-btn:not(.eagle-gear):not(.eagle-native-snapshot)"
+ m.js("document.querySelector(arguments[0]).click()",[direct]);time.sleep(.4);assert not sent
+ first=handle
+ pointer(direct)
+ second=m.call("WebDriver:NewWindow",{"type":"tab"}).get("handle")
+ m.call("WebDriver:SwitchToWindow",{"handle":second});m.call("WebDriver:Navigate",{"url":origin+"/?post=102"})
+ poll(lambda:m.js("return !!document.querySelector(arguments[0])",[direct]),8);pointer(direct)
+ try:poll(lambda:len(sent)==2,22)
+ except Exception:
+  print("archive errors",creates,hits,m.js("return document.body.innerText"),flush=True);raise
+ assert [c["folderName"] for c in creates]==["F","Fixture author (@fixture)","2026-Q1"],creates
+ assert all(p["folderId"]=="folder-3" and p["url"].endswith("?name=orig") for p in sent),sent
+ assert set(p["website"] for p in sent)=={"https://x.com/fixture/status/101/photo/1","https://x.com/fixture/status/102/photo/1"}
+ print("PASS actual two-tab automatic folder routing, exactly F / author / 2026-Q1 creates",flush=True)
+ # Fresh tab has no browser-native capture action granted. A direct trusted
+ # camera click may either be genuinely supported by the browser, or refuse
+ # with the explicit first-use instruction, but never silently post on denial.
+ pointer("#card .eagle-native-snapshot")
+ poll(lambda:m.js("return !!document.querySelector('.eagle-native-toast')"),8)
+ poll(lambda:len(sent)>2 or m.js("return document.querySelector('.eagle-native-toast')?.dataset.nativeState==='error'"),8)
+ if len(sent)==2:
+  denial=m.js("return document.querySelector('.eagle-native-toast').textContent")
+  assert "右键" in denial and "Alt+Shift+S" in denial,denial
+  print("PASS first direct click denied safely with native menu/shortcut instruction",denial,flush=True)
+ else:
+  assert len(sent)==3 and sent[-1]["url"].startswith("data:image/png;base64,")
+  poll(lambda:m.js("return document.querySelector('.eagle-native-toast')?.dataset.nativeState==='receipt'"),10)
+  print("PASS browser supported direct native capture without prior context menu",flush=True)
+ baseline=len(sent)
+ m.call("WebDriver:SwitchToWindow",{"handle":first})
+ # Enable the existing ask-category setting via trusted UI. Native screenshots
+ # remain one-click and use configured author archive instead of showing a modal.
+ pointer(direct,button=2)
+ pointer("#card .eagle-gear")
+ poll(lambda:m.js("return !!document.querySelector('[data-eagle-setting=askCategory]')"),6)
+ assert m.js("return document.querySelector('[data-eagle-setting=askCategory]').checked"),"actual category setting did not change"
+ m.call("WebDriver:PerformActions",{"actions":[{"type":"key","id":"key","actions":[{"type":"keyDown","value":"\ue00c"},{"type":"keyUp","value":"\ue00c"}]}]})
+ poll(lambda:m.js("return !document.querySelector('.eagle-panel-mask')"),5)
+ m.js("document.body.style.paddingTop='240px';window.scrollTo(0,200);")
+ assert m.js("return window.scrollY")>=200
+ native_menu()
+ try:poll(lambda:len(sent)==baseline+1,12)
+ except Exception:print("native error",m.js("return document.querySelector('.eagle-native-toast')?.textContent"),flush=True);raise
+ snapshot=sent[-1];data=base64.b64decode(snapshot["url"].split(",",1)[1]);w,h=struct.unpack(">II",data[16:24])
+ assert snapshot["website"]=="https://x.com/fixture/status/101" and "原帖快照" in snapshot["name"] and snapshot["folderId"]=="folder-3"
+ assert [w,h]==m.js("let a=document.querySelector('#card').getBoundingClientRect();return [Math.floor(a.right+scrollX)-Math.ceil(a.left+scrollX),Math.floor(a.bottom+scrollY)-Math.ceil(a.top+scrollY)].map(n=>Math.round(n*devicePixelRatio))")
+ from PIL import Image
+ def colors_of(data):
+  im=Image.open(io.BytesIO(data)).convert("RGB");return {rgb:count for count,rgb in im.getcolors(im.width*im.height)}
+ palette=colors_of(data)
+ assert palette.get((252,252,252),0)>1000 and palette.get((0,225,161),0)>1000 and palette.get((255,232,130),0)>1000
+ assert palette.get((207,17,0),0)==0 and palette.get((17,34,204),0)==0
+ (tmp/"synthetic-native-card.png").write_bytes(data)
+ poll(lambda:status_contains("快照已入库"),10)
+ receipt=m.js("return document.querySelector('.eagle-native-toast')?.textContent")
+ assert "Root / F / Fixture author (@fixture) / 2026-Q1" in receipt,receipt
+ assert m.js("return !!document.querySelector('.eagle-native-toast-open')&&!document.querySelector('.eagle-panel-mask')")
+ assert m.js("return ![...document.querySelectorAll('img')].some(e=>e.src.includes('data:image/png;base64,iVBORw0KGgo')&&e.src.length>5000)")
+ print("PASS native",w,h,"nonzero scroll, one entry, no category; actual receipt",receipt,flush=True)
+ # ActiveTab was granted through the browser menu. A physical camera click
+ # can reuse it; synthetic page clicks must never trigger capture.
+ m.js("document.querySelector('#card .eagle-native-snapshot').click()");time.sleep(.6);assert len(sent)==baseline+1
+ pointer("#card .eagle-native-snapshot")
+ try:poll(lambda:len(sent)==baseline+2,10)
+ except Exception:print("inline error",m.js("return document.querySelector('.eagle-native-toast')?.textContent"),flush=True);raise
+ poll(lambda:status_contains("快照已入库"),10)
+ print("PASS trusted direct in-post click after browser activeTab grant",flush=True)
+ # A tall card extending below the viewport must use native document rect,
+ # capture distinctive below-viewport band, and not adjacent card pixels.
+ dimensions=m.js("let a=document.querySelector('#card');a.style.height='1250px';let band=document.createElement('div');band.id='offscreen-band';band.style.cssText='position:absolute;left:16px;top:1040px;width:200px;height:110px;background:rgb(131,36,201)';a.style.position='relative';a.append(band);window.scrollTo(0,200);return [a.getBoundingClientRect().top,a.getBoundingClientRect().bottom,innerHeight,scrollY]")
+ assert dimensions[0]>=0 and dimensions[1]>dimensions[2],dimensions
+ native_menu()
+ try:poll(lambda:len(sent)==baseline+3,12)
+ except Exception:print("tall native error",m.js("return document.querySelector('.eagle-native-toast')?.textContent"),flush=True);raise
+ tall_data=base64.b64decode(sent[-1]["url"].split(",",1)[1]);tw,th=struct.unpack(">II",tall_data[16:24]);tall=colors_of(tall_data)
+ print("tall dimensions",tw,th,"offscreen color",tall.get((131,36,201),0),flush=True)
+ assert (tw,th)==(352,1250) and tall.get((131,36,201),0)>10000,"Browser native offscreen band missing"
+ assert tall.get((207,17,0),0)==0 and tall.get((17,34,204),0)==0,"Unrelated pixels in tall capture"
+ assert m.js("return scrollY")==dimensions[3],"Screenshot moved browser scroll"
+ (tmp/"synthetic-native-tall-card.png").write_bytes(tall_data)
+ poll(lambda:status_contains("快照已入库"),10)
+ print("PASS complete native tall card with actual offscreen pixels, no adjacent content or scrolling",flush=True)
+ m.js("let a=document.querySelector('#card');a.style.height='250px';document.querySelector('#offscreen-band').remove();a.style.position='';let r=a.getBoundingClientRect();let e=document.createElement('div');e.id='fixture-overlay';e.style.cssText='position:fixed;pointer-events:none;z-index:9000;width:4px;height:4px;background:#f0f;left:'+(r.left+101)+'px;top:'+(r.top+87)+'px';document.body.append(e)")
+ native_menu();poll(lambda:status_contains("遮挡"),6);assert len(sent)==baseline+3
+ print("PASS pointer-events:none overlap rejected",flush=True)
+ m.js("document.querySelector('#fixture-overlay').remove();document.querySelector('#card').style.transform='rotate(1deg)'")
+ native_menu();poll(lambda:status_contains("旋转"),6);assert len(sent)==baseline+3
+ print("PASS non-translation transform rejected",flush=True)
+ m.js("document.querySelector('#card').style.transform='';window.scrollTo(0,275)")
+ native_menu();poll(lambda:status_contains("顶部"),6);assert len(sent)==baseline+3
+ print("PASS hidden card top rejected",flush=True)
+ # The old guard refused any visually painted overlapping sibling even behind
+ # an opaque card. Browser pixel capture must accept the actual behind-layer
+ # case while excluding its distinct magenta pixels.
+ m.js("window.scrollTo(0,200);let a=document.querySelector('#card');a.style.position='relative';a.style.zIndex='1';let r=a.getBoundingClientRect();let b=document.createElement('div');b.id='behind';b.style.cssText='position:absolute;z-index:0;background:#f0f;width:160px;height:110px;left:'+(r.left+50)+'px;top:'+(r.top+scrollY+40)+'px';document.body.insertBefore(b,a)")
+ native_menu();poll(lambda:len(sent)==baseline+4,12)
+ behind=colors_of(base64.b64decode(sent[-1]["url"].split(",",1)[1]));assert behind.get((255,0,255),0)==0
+ poll(lambda:status_contains("快照已入库"),10)
+ print("PASS painted sibling behind actual card no longer blocks; no sibling pixels",flush=True)
+ # Real X may keep an empty transparent tooltip wrapper mounted while its
+ # child fades or is hidden. The old role-only rectangle loop emitted the
+ # user's exact "原帖有浮层遮挡" even though this wrapper paints no pixels.
+ m.js("let a=document.querySelector('#card'),r=a.getBoundingClientRect(),e=document.createElement('div');e.id='transparent-native-tip';e.setAttribute('role','tooltip');e.style.cssText='position:fixed;z-index:9999;pointer-events:none;background:transparent;width:160px;height:35px;left:'+(r.left+55)+'px;top:'+(r.top+130)+'px';e.innerHTML='<span style=\"visibility:hidden;background:#0ff\">Not visible</span>';document.body.append(e)")
+ native_menu();poll(lambda:len(sent)==baseline+5,12)
+ transparent=colors_of(base64.b64decode(sent[-1]["url"].split(",",1)[1]));assert transparent.get((0,255,255),0)==0
+ poll(lambda:status_contains("快照已入库"),10)
+ # Identical wrapper with painted content must still be rejected.
+ m.js("let e=document.querySelector('#transparent-native-tip');e.firstElementChild.style.visibility='visible'")
+ native_menu();poll(lambda:m.js("return document.querySelector('.eagle-native-toast')?.dataset.nativeState==='error'"),6);assert len(sent)==baseline+5
+ print("PASS transparent role=tooltip wrapper accepted; its now-visible pointer-none child rejected",flush=True)
+ # Foreign content behind a translucent post is not a harmless background:
+ # it can appear in the actual native pixels even though hit order is behind.
+ m.js("document.querySelector('#transparent-native-tip').remove();document.querySelector('#behind').textContent='Foreign text';document.querySelector('#card').style.opacity='.5'")
+ native_menu();poll(lambda:m.js("return document.querySelector('.eagle-native-toast')?.dataset.nativeState==='error'"),6);assert len(sent)==baseline+5
+ print("PASS behind-card foreign text with translucent selected card refused",flush=True)
+ # CSS grid order can paint an earlier DOM sibling above the card despite
+ # pointer-events:none and its plain solid background. DOM order is not proof.
+ hit=m.js("""let a=document.querySelector('#card'),b=document.querySelector('#behind'),host=document.createElement('div');host.style.cssText='display:grid;grid-template:250px / 352px;margin:12px 20px';document.body.insertBefore(host,b);host.append(b,a);a.style.cssText='grid-area:1/1;margin:0;position:static;z-index:auto;opacity:1';b.textContent='';b.style.cssText='grid-area:1/1;order:1;pointer-events:auto;background:#f0f;width:352px;height:250px';let r=a.getBoundingClientRect(),top=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);b.style.pointerEvents='none';return top?.id""")
+ assert hit=="behind",hit
+ native_menu();poll(lambda:m.js("return document.querySelector('.eagle-native-toast')?.dataset.nativeState==='error'"),6);assert len(sent)==baseline+5
+ print("PASS earlier grid-order pointer-events:none foreground sibling refused",flush=True)
+ # Actual MAIN/ISOLATED subscription, early Fetch + loaded blob VideoElement.
+ # The URL accepted by the loopback mock must be the original highest-quality
+ # MP4 from the exact GraphQL post, not the browser blob or poster.
+ m.call("WebDriver:Navigate",{"url":origin+"/?post=301"})
+ poll(lambda:m.js("return document.querySelector('#fixture-player')?.readyState>=2"),12)
+ try:poll(lambda:m.js("let b=document.querySelector(arguments[0]);return b&&!b.classList.contains('eagle-waiting')",[direct]),10)
+ except Exception:print("video state",m.js("return [document.querySelector(arguments[0])?.outerHTML,document.querySelector('#fixture-player')?.readyState]",[direct]),flush=True);raise
+ # Disable the prior ask-category toggle through actual trusted settings UI.
+ pointer("#card .eagle-gear");poll(lambda:m.js("return !!document.querySelector('[data-eagle-setting=askCategory]')"),6)
+ m.js("document.querySelector('[data-section=organize]').open=true")
+ if m.js("return document.querySelector('[data-eagle-setting=askCategory]').checked"):pointer('[data-eagle-setting=askCategory]')
+ assert not m.js("return !!document.querySelector('[data-eagle-setting=askCategory]').checked")
+ assert m.js("return !document.querySelector('.eagle-native-quick,.eagle-snapshot-action')")
+ labels=m.js("return [...document.querySelectorAll('.eagle-settings-group summary')].map(n=>n.textContent)")
+ assert labels==["浏览收藏","通知归档","标签命名","原文备注"],labels
+ pointer("[data-section=capture] summary")
+ groups=m.js("return Object.fromEntries([...document.querySelectorAll('[data-eagle-setting]')].map(e=>[e.dataset.eagleSetting,e.closest('details')?.dataset.section]))")
+ assert groups["showNativeScreenshotIcon"]=="capture" and groups["notificationMode"]=="organize" and groups["authorTag"]=="names" and groups["originalAndTranslation"]=="notes"
+ colors=m.js("return [...document.querySelectorAll('.eagle-settings-group')].map(n=>getComputedStyle(n).backgroundColor)")
+ assert len(set(colors))==4 and all(c!="rgba(0, 0, 0, 0)" for c in colors),colors
+ # Existing dark theme is still explicitly controlled. Four distinct tints,
+ # not replaced by dark defaults; return to light for the user's test run.
+ pointer('[data-eagle-setting=darkMode]')
+ darkcolors=m.js("return [...document.querySelectorAll('.eagle-settings-group')].map(n=>getComputedStyle(n).backgroundColor)")
+ assert len(set(darkcolors))==4 and all(a!=b for a,b in zip(colors,darkcolors)),darkcolors
+ pointer('[data-eagle-setting=darkMode]')
+ assert m.js("return document.querySelector('[data-eagle-setting=showNativeScreenshotIcon]')?.checked===true&&!document.querySelector('[data-eagle-setting=showSavePostIcon]')")
+ pointer('[data-eagle-setting=showNativeScreenshotIcon]')
+ poll(lambda:m.js("return getComputedStyle(document.querySelector('.eagle-native-snapshot')).display==='none'&&getComputedStyle(document.querySelector(arguments[0])).display!=='none'",[direct]),5)
+ m.call("WebDriver:PerformActions",{"actions":[{"type":"key","id":"key","actions":[{"type":"keyDown","value":"\ue00c"},{"type":"keyUp","value":"\ue00c"}]}]})
+ poll(lambda:m.js("return !document.querySelector('.eagle-panel-mask')"),5)
+ old=len(sent);native_menu();poll(lambda:len(sent)==old+1,15)
+ assert sent[-1]["url"].startswith("data:image/png;base64,")
+ poll(lambda:status_contains("快照已入库"),10)
+ toast=m.js("let r=document.querySelector('.eagle-native-toast').getBoundingClientRect();return [(r.left+r.right)/2-innerWidth/2,innerHeight-r.bottom-innerHeight*.15]")
+ assert max(map(abs,toast))<=2,toast
+ pointer("#card .eagle-gear");poll(lambda:m.js("return !!document.querySelector('[data-eagle-setting=showNativeScreenshotIcon]')"),6)
+ assert not m.js("return document.querySelector('[data-eagle-setting=showNativeScreenshotIcon]').checked")
+ pointer("[data-section=capture] summary")
+ pointer('[data-eagle-setting=showNativeScreenshotIcon]')
+ poll(lambda:m.js("return getComputedStyle(document.querySelector('.eagle-native-snapshot')).display!=='none'"),5)
+ m.call("WebDriver:PerformActions",{"actions":[{"type":"key","id":"key","actions":[{"type":"keyDown","value":"\ue00c"},{"type":"keyUp","value":"\ue00c"}]}]})
+ poll(lambda:m.js("return !document.querySelector('.eagle-panel-mask')"),5)
+ print("PASS four tinted settings groups light/dark, stale media-off ignored, camera-only switch and right-click capture, centered receipt",flush=True)
+ old=len(sent);pointer(direct);poll(lambda:len(sent)==old+1,14)
+ assert sent[-1]["url"]==video_url("301") and sent[-1]["website"]=="https://x.com/fixture/status/301/video/1",sent[-1]
+ print("PASS real loaded blob video, page Fetch metadata, exact best MP4 import",flush=True)
+ # Lazy poster-only player remains waiting before XHR, then is saveable
+ # without starting playback or submitting its cached thumbnail.
+ m.call("WebDriver:Navigate",{"url":origin+"/?post=302"})
+ poll(lambda:m.js("return document.querySelector(arguments[0])?.classList.contains('eagle-waiting')",[direct]),10)
+ assert m.js("return !document.querySelector('video')")
+ old=len(sent);pointer("#load-meta")
+ poll(lambda:m.js("let b=document.querySelector(arguments[0]);return b&&!b.classList.contains('eagle-waiting')",[direct]),10)
+ pointer(direct);poll(lambda:len(sent)==old+1,14)
+ assert sent[-1]["url"]==video_url("302") and sent[-1]["website"]=="https://x.com/fixture/status/302/video/1",sent[-1]
+ print("PASS lazy video without playback resolves via XHR; original MP4 only",flush=True)
+ m.call("WebDriver:Navigate",{"url":origin+"/?post=303"})
+ poll(lambda:m.js("return document.querySelector(arguments[0])?.classList.contains('eagle-waiting')",[direct]),10)
+ time.sleep(1.2);old=len(sent);pointer(direct);time.sleep(.6)
+ assert len(sent)==old and m.js("return document.querySelector('[data-testid=mediaWarning]')?.getClientRects().length>0")
+ print("PASS visible content warning still blocks video import even with metadata",flush=True)
+ # Partial metadata narrowed to one video is not authoritative identity for
+ # a posterless player. Conversely, a complete single-video post with one
+ # visible player is safe; multiple players or conflicting IDs are not.
+ for id,ready in [("304",False),("305",True),("306",False),("307",True),("308",False)]:
+  m.call("WebDriver:Navigate",{"url":origin+"/?post="+id})
+  poll(lambda:m.js("return document.querySelector('#fixture-player')?.readyState>=2"),12)
+  poll(lambda:m.js("return !!document.querySelector(arguments[0])",[direct]),8);time.sleep(1.2)
+  pending=m.js("return document.querySelector(arguments[0])?.classList.contains('eagle-waiting')",[direct])
+  assert pending is not ready,(id,ready,pending)
+  old=len(sent);pointer(direct)
+  if ready:
+   poll(lambda:len(sent)==old+1,14)
+   assert sent[-1]["url"]==video_url(id) and sent[-1]["website"]=="https://x.com/fixture/status/"+id+"/video/1",sent[-1]
+  else:
+   time.sleep(.6);assert len(sent)==old,id
+ print("PASS partial posterless singleton rejected; complete unique posterless and partial exact poster accepted; multiple players or conflicting poster rejected",flush=True)
+ # Compare the synthetic geometry against the native dimensions measured in
+ # actual X: timeline compact adjacent centers, detail separate count groups.
+ for view in ("timeline","detail"):
+  m.call("WebDriver:Navigate",{"url":origin+"/?post=401&layout="+view})
+  poll(lambda:m.js("return !!document.querySelector('#card .eagle-gear')"),8)
+  time.sleep(.45)
+  geometry=m.js("""let row=document.querySelector('#native-row'),center=b=>{let r=b.querySelector('svg').getBoundingClientRect();return [r.left+r.width/2,r.top+r.height/2]},
+  share=row.querySelector('[data-engagement-action=share]'),bookmark=row.querySelector('[data-engagement-action=bookmark]'),buttons=[...row.querySelectorAll('.eagle-bar-btn')],c=[center(share),...buttons.map(center)],rr=row.getBoundingClientRect();return {pitch:c.slice(1).map((v,i)=>v[0]-c[i][0]),y:c.map(v=>v[1]),nativePitch:center(share)[0]-center(bookmark)[0],right:Math.max(...buttons.map(b=>b.getBoundingClientRect().right))-rr.right,slots:buttons.map(b=>b.getBoundingClientRect().width)}""")
+  print(view,"native and own geometry",geometry,flush=True)
+  assert max(geometry["pitch"])-min(geometry["pitch"])<3 and max(geometry["y"])-min(geometry["y"])<=1.5,geometry
+  assert geometry["right"]<=1 and min(geometry["slots"])>=24,geometry
+  if view=="timeline":assert abs(sum(geometry["pitch"])/3-geometry["nativePitch"])<2,geometry
+  else:assert all(31<=v<=39 for v in geometry["pitch"]),geometry
+  # Real X timeline ring is 34.75 around SVG18.75; detail fixture uses
+  # observed adaptive +16px (38.5 around SVG22.5). Compare actual rendered
+  # disks, not action slot size: preserve prior glyph pitch.
+  for theme,base in [("light",(252,252,252)),("dark",(21,32,43))]:
+   m.js("document.querySelector('#card').style.backgroundColor=arguments[0]",["rgb("+",".join(map(str,base))+")"])
+   move('[data-engagement-action=share]');time.sleep(.4)
+   native=m.js("""let b=document.querySelector('[data-engagement-action=share]'),d=b.querySelector('.fixture-native-disk'),r=d.getBoundingClientRect(),g=b.querySelector('svg').getBoundingClientRect();return {diam:r.width,bg:getComputedStyle(d).backgroundColor,dx:r.left+r.width/2-g.left-g.width/2,dy:r.top+r.height/2-g.top-g.height/2}""")
+   move('#card .eagle-gear');time.sleep(.3)
+   own=m.js("""let b=document.querySelector('#card .eagle-gear'),r=b.getBoundingClientRect(),g=b.querySelector('svg').getBoundingClientRect(),c=getComputedStyle(b,'::before'),m=new DOMMatrixReadOnly(c.transform),w=parseFloat(c.width),h=parseFloat(c.height),cx=r.left+parseFloat(c.left)+m.e+w/2,cy=r.top+parseFloat(c.top)+m.f+h/2;return {diam:w,h,bg:c.backgroundColor,dx:cx-g.left-g.width/2,dy:cy-g.top-g.height/2,sample:[cx+w/2-3,cy]}""")
+   assert abs(native["diam"]-own["diam"])<.1 and abs(own["diam"]-own["h"])<.1 and max(abs(own["dx"]),abs(own["dy"]))<.6,(native,own)
+   assert native["bg"]=="rgba(29, 155, 240, 0.1)" and own["bg"]==native["bg"],(native,own)
+   shot=m.call("WebDriver:TakeScreenshot",{"full":False});raw=base64.b64decode(shot.get("value") if isinstance(shot,dict) else shot)
+   pixel=Image.open(io.BytesIO(raw)).convert("RGB").getpixel(tuple(round(x) for x in own["sample"]));expected=tuple(round(.9*x+.1*y) for x,y in zip(base,(29,155,240)))
+   assert max(abs(x-y) for x,y in zip(pixel,expected))<=4,(theme,pixel,expected,own)
+   print("PASS actual hover disk diameter, center and raster tint",view,theme,native,own,pixel,flush=True)
+  m.js("document.querySelector('#card').style.backgroundColor=''")
+  if view=="timeline":
+   move('[data-engagement-action=bookmark]');poll(lambda:m.js("return !!document.querySelector('#fixture-native-tip')"),5);time.sleep(.85)
+   move('#card .eagle-gear')
+   poll(lambda:m.js("return document.querySelector('.eagle-tip-bubble')?.classList.contains('show')"),5)
+   measured=m.js("""let b=document.querySelector('.eagle-tip-bubble'),r=b.getBoundingClientRect(),c=getComputedStyle(b),range=document.createRange();range.selectNodeContents(b);let t=range.getBoundingClientRect();return {fg:c.color,bg:c.backgroundColor,font:c.fontSize,h:r.height,w:r.width,tw:t.width,th:t.height,pad:parseFloat(c.paddingLeft)}""")
+   assert measured["bg"]=="rgb(49, 48, 48)" and measured["font"]=="10.5px",measured
+   assert measured["w"]>=measured["tw"]+2*measured["pad"]-1 and measured["h"]>=measured["th"],measured
+   print("PASS delayed non-role native tooltip style actually sampled, localized text fits",measured,flush=True)
+  m.js("document.querySelector('#card').style.width='292px'")
+  time.sleep(.35)
+  narrow=m.js("let row=document.querySelector('#native-row').getBoundingClientRect();return Math.max(...[...document.querySelectorAll('#native-row .eagle-bar-btn')].map(b=>b.getBoundingClientRect().right))-row.right")
+  assert narrow<=2,(view,narrow)
+ print("PASS timeline and detail glyph pitch, center alignment, 596/292px card no overflow",flush=True)
+ test_hover()
+ m.call("WebDriver:Navigate",{"url":origin+"/?post=501"})
+ try:poll(lambda:m.js("return [...document.querySelectorAll('#fixture-album img')].filter(i=>i.complete&&i.naturalWidth>0).length===7"),15)
+ except Exception:print("decoded fixture",m.js("return [document.body.dataset.fixtureError,[...document.querySelectorAll('#fixture-album img')].map(i=>[i.currentSrc,i.naturalWidth])]"),flush=True);raise
+ assert m.js("return [...document.querySelectorAll('#fixture-album img')].every(i=>i.currentSrc.startsWith('https://pbs.twimg.com/media/FixturePreview'))")
+ poll(lambda:m.js("return !!document.querySelector(arguments[0])",[direct]),8)
+ cached_reads=len([h for h in hits if h[1]=="/fixture-png"])
+ old=len(sent);pointer(direct)
+ poll(lambda:m.js("return document.querySelector('.eagle-save-preview.show')?.querySelectorAll('.eagle-sp-thumb canvas').length===3"),8)
+ time.sleep(.2)
+ def preview_geometry():
+  return m.js("""let p=document.querySelector('.eagle-save-preview.show'),r=p.getBoundingClientRect(),thumbs=[...p.querySelectorAll('.eagle-sp-thumb')].map(e=>{let a=e.getBoundingClientRect(),c=e.querySelector('canvas');return {rect:[a.left,a.top,a.right,a.bottom],dim:[c.width,c.height],fit:getComputedStyle(c).objectFit,mediaRect:[c.getBoundingClientRect().width,c.getBoundingClientRect().height]}}),more=p.querySelector('.eagle-sp-more'),mr=more.getBoundingClientRect();return {center:(r.left+r.right)/2-innerWidth/2,bottom:innerHeight-r.bottom-innerHeight*.05,thumbs,more:[mr.left,mr.top,mr.right,mr.bottom],moreText:more.textContent,frame:[r.width,r.height],dpr:devicePixelRatio,viewport:[innerWidth,innerHeight]}""")
+ geo=preview_geometry();assert max(abs(geo["center"]),abs(geo["bottom"]))<=2 and geo["moreText"]=="+4" and len(geo["thumbs"])==3,geo
+ assert all(t["fit"]=="contain" for t in geo["thumbs"])
+ for t in geo["thumbs"]:
+  w=t["rect"][2]-t["rect"][0];h=t["rect"][3]-t["rect"][1];ratio=t["dim"][0]/t["dim"][1]
+  assert abs(w/h-ratio)<.01 and abs(w-t["mediaRect"][0])<.2 and abs(h-t["mediaRect"][1])<.2,t
+ assert geo["thumbs"][0]["rect"][2]-geo["thumbs"][0]["rect"][0]<geo["thumbs"][0]["rect"][3]-geo["thumbs"][0]["rect"][1]
+
+ boxes=[t["rect"] for t in geo["thumbs"]]+[geo["more"]]
+ assert all(not(a[0]<b[2] and a[2]>b[0] and a[1]<b[3] and a[3]>b[1]) for i,a in enumerate(boxes) for b in boxes[i+1:]),geo
+ assert all(0<=boxes[i+1][0]-boxes[i][2]<=2.2 for i in range(len(boxes)-1)),geo
+
+ # Assert visible browser pixels, not merely CSS declarations or canvas source.
+ screenshot=m.call("WebDriver:TakeScreenshot",{"full":False})
+ shot=base64.b64decode(screenshot.get("value") if isinstance(screenshot,dict) else screenshot)
+ im=Image.open(io.BytesIO(shot)).convert("RGB")
+ edge_colors={(255,0,0),(255,255,0),(0,255,0),(0,0,255)}
+ for t in geo["thumbs"]:
+  crop=im.crop(tuple(round(x*geo["dpr"]) for x in t["rect"]));visible={rgb for count,rgb in crop.getcolors(crop.width*crop.height) if count>=1}
+  assert edge_colors.issubset(visible),(t,edge_colors-visible)
+ (tmp/"synthetic-preview-uncropped.png").write_bytes(shot)
+ # Hover our own gear at a position where its normal tooltip would overlap
+ # the centered preview. Keep it outside, or suppress until a side is free.
+ m.js("let g=document.querySelector('#card .eagle-gear'),r=document.querySelector('.eagle-save-preview.show').getBoundingClientRect();g.style.cssText='position:fixed;left:'+(r.left+r.width/2-12)+'px;top:'+(r.top-18)+'px;z-index:2147483550'")
+ move('#card .eagle-gear');time.sleep(.3)
+ no_overlap=m.js("""let tip=document.querySelector('.eagle-tip-bubble.show'),box=document.querySelector('.eagle-save-preview.show');if(!tip||!box)return true;let a=tip.getBoundingClientRect(),b=box.getBoundingClientRect();return !(a.left<b.right&&a.right>b.left&&a.top<b.bottom&&a.bottom>b.top)""")
+ assert no_overlap,"own tooltip overlaps the fixed status"
+ m.js("document.querySelector('#card .eagle-gear').removeAttribute('style')")
+
+ # Fixed card remains centered on scrolling; it does not follow anchor.
+ m.js("window.scrollTo(0,300)");time.sleep(.15);scrolled=preview_geometry()
+ assert max(abs(scrolled["center"]),abs(scrolled["bottom"]))<=2,scrolled
+ # Responsive while waiting; same viewport after restoring for state comparison.
+ original_window=m.call("WebDriver:GetWindowRect")
+ m.call("WebDriver:SetWindowRect",{"width":440,"height":580});time.sleep(.45)
+ narrow_preview=preview_geometry()
+ assert len(narrow_preview["thumbs"])==3 and narrow_preview["moreText"]=="+4" and max(abs(narrow_preview["center"]),abs(narrow_preview["bottom"]))<=2,narrow_preview
+ assert all(0<=t["rect"][0]<t["rect"][2]<=narrow_preview["viewport"][0] for t in narrow_preview["thumbs"]),narrow_preview
+ m.call("WebDriver:SetWindowRect",{"width":original_window["width"],"height":original_window["height"]});time.sleep(.45)
+ poll(lambda:len(sent)==old+7 and len(held)==7,17)
+ assert len(held)==7 and m.js("return document.querySelector('.eagle-save-preview.show')?.dataset.previewState==='pending'"),"HTTP acceptance prematurely marked success"
+ assert m.js("return getComputedStyle(document.querySelector('.eagle-sp-status'),'::after').animationName==='eagle-quiet-progress'")
+ pending_geo=preview_geometry()
+ assert m.js("return getComputedStyle(document.querySelector('.eagle-sp-cue')).visibility==='hidden'")
+ rows[0:0]=list(reversed(held));held.clear()
+ poll(lambda:m.js("return document.querySelector('.eagle-save-preview.show')?.dataset.previewState==='confirmed'"),10)
+ assert m.js("return document.querySelector('.eagle-save-preview .eagle-sp-status').textContent===''&&document.querySelector('.eagle-sp-announcement').textContent.includes('已保存')")
+ assert m.js("return getComputedStyle(document.querySelector('.eagle-sp-spin')).animationIterationCount==='1'")
+ confirmed_geo=preview_geometry()
+ assert pending_geo["thumbs"]==confirmed_geo["thumbs"] and pending_geo["more"]==confirmed_geo["more"] and pending_geo["moreText"]==confirmed_geo["moreText"] and pending_geo["frame"]==confirmed_geo["frame"],(pending_geo,confirmed_geo)
+ assert max(abs(pending_geo[k]-confirmed_geo[k]) for k in ("center","bottom"))<=.1,(pending_geo,confirmed_geo)
+ time.sleep(.65)
+ assert m.js("return Number(getComputedStyle(document.querySelector('.eagle-sp-check')).opacity)>.95&&Number(getComputedStyle(document.querySelector('.eagle-sp-spin')).opacity)<.05")
+ print("PASS accepted seven imports stayed pending until seven real receipts; once-spin then tick, identical thumbnails/+4 and fixed frame, no visible status text",flush=True)
+ assert all(p["url"].endswith("?name=orig") and p["website"].startswith("https://x.com/fixture/status/501/photo/") for p in sent[old:])
+ assert len([h for h in hits if h[1]=="/fixture-png"])==cached_reads,"preview initiated extra thumbnail fetch"
+ print("PASS actual fixed bottom 5% preview three exact aspect containers, +4 tiny seams, complete edges, original imports unchanged, no preview fetch",geo,flush=True)
+ m.js("window.scrollTo(0,0)");time.sleep(.4)
+ move('#fixture-album img');poll(lambda:m.js("return !!document.querySelector('.eagle-collage-fab.show')"),5);pointer('.eagle-collage-fab')
+ poll(lambda:m.js("return !!document.querySelector('.eagle-collage-stage canvas')&&document.querySelector('.eagle-collage-stage canvas').width>1"),8)
+ # Shrink only the disposable browser viewport while its collage is open.
+ m.call("WebDriver:SetWindowRect",{"width":440,"height":580});time.sleep(.4)
+ for layout in ("row","col"):
+  pointer('.eagle-collage-mode[data-layout='+layout+']');m.js("document.querySelector('.eagle-collage-stage canvas').scrollIntoView({block:'center'})");time.sleep(.2)
+  card=m.js("""let c=document.querySelector('.eagle-collage-stage canvas'),stage=c.parentElement,r=c.getBoundingClientRect(),s=stage.getBoundingClientRect(),f=getComputedStyle(c);return {dim:[c.width,c.height],r:[r.left,r.top,r.right,r.bottom],stage:[s.left,s.top,s.right,s.bottom],fit:f.objectFit,viewport:[innerWidth,innerHeight]}""")
+  assert card["fit"]=="contain" and card["r"][0]>=card["stage"][0]-.1 and card["r"][1]>=card["stage"][1]-.1 and card["r"][2]<=card["stage"][2]+.1 and card["r"][3]<=card["stage"][3]+.1,card
+  assert abs((card["r"][2]-card["r"][0])/(card["r"][3]-card["r"][1])-card["dim"][0]/card["dim"][1])<.02,card
+  assert card["r"][0]>=0 and card["r"][1]>=0 and card["r"][2]<=card["viewport"][0]+.1 and card["r"][3]<=card["viewport"][1]+.1,card
+  assert max(card["dim"])>=800,card
+  pic=m.call("WebDriver:TakeScreenshot",{"full":False});raw=base64.b64decode(pic.get("value") if isinstance(pic,dict) else pic)
+  rendered=Image.open(io.BytesIO(raw)).convert("RGB").crop(tuple(round(x) for x in card["r"]))
+  colors={rgb for count,rgb in rendered.getcolors(rendered.width*rendered.height) if count>=1}
+  assert edge_colors.issubset(colors),(layout,edge_colors-colors)
+  print("PASS collage complete large canvas and actual outer edges in narrow viewport",layout,card,flush=True)
+ m.call("WebDriver:PerformActions",{"actions":[{"type":"key","id":"key","actions":[{"type":"keyDown","value":"\ue00c"},{"type":"keyUp","value":"\ue00c"}]}]})
+
+ m.call("WebDriver:SetWindowRect",{"width":original_window["width"],"height":original_window["height"]});time.sleep(.3)
+ # Same post all existing: neutral duplicate, no new import, no success cue.
+ m.call("WebDriver:Navigate",{"url":origin+"/?post=501"});poll(lambda:m.js("return [...document.querySelectorAll('#fixture-album img')].filter(i=>i.complete&&i.naturalWidth>0).length===7"),15)
+ poll(lambda:m.js("return !!document.querySelector(arguments[0])",[direct]),8);old=len(sent);pointer(direct)
+ poll(lambda:m.js("return document.querySelector('.eagle-save-preview.show')?.dataset.previewState==='duplicate'"),8)
+ assert len(sent)==old and m.js("return Number(getComputedStyle(document.querySelector('.eagle-sp-duplicate')).opacity)>.95&&Number(getComputedStyle(document.querySelector('.eagle-sp-check')).opacity)<.05")
+ print("PASS duplicate distinct neutral cue without new write",flush=True)
+ for id in ("502","503"):
+  m.call("WebDriver:Navigate",{"url":origin+"/?post="+id});poll(lambda:m.js("return [...document.querySelectorAll('#fixture-album img')].filter(i=>i.complete&&i.naturalWidth>0).length===arguments[0]",[1 if id=="502" else 2]),15)
+  poll(lambda:m.js("return !!document.querySelector(arguments[0])",[direct]),8)
+  pointer(direct);poll(lambda:m.js("return document.querySelector('.eagle-save-preview.show')?.dataset.previewState==='pending'"),5)
+  before=m.js("let r=document.querySelector('.eagle-save-preview').getBoundingClientRect();return [r.width,r.height]")
+  poll(lambda:m.js("return document.querySelector('.eagle-save-preview.show')?.dataset.previewState==='failed'"),10)
+  after=m.js("let r=document.querySelector('.eagle-save-preview').getBoundingClientRect();return [r.width,r.height]")
+  assert before==after,(id,before,after)
+  assert m.js("return Number(getComputedStyle(document.querySelector('.eagle-sp-cross')).opacity)>.95&&Number(getComputedStyle(document.querySelector('.eagle-sp-check')).opacity)<.05&&document.querySelector('.eagle-sp-status').textContent===''")
+  reason=m.js("return document.querySelector('.eagle-sp-announcement').textContent");assert "fixture rejected" in reason,reason
+  if id=="503":assert "部分" in reason,reason
+  print("PASS failure/partial cross only, stable frame and accessible detail",id,reason,flush=True)
+ m.context("chrome");m.js("Services.prefs.setIntPref('ui.prefersReducedMotion',1)");m.context("content")
+ m.call("WebDriver:Navigate",{"url":origin+"/?post=504"});poll(lambda:m.js("return document.querySelector('#fixture-album img')?.naturalWidth>0&&matchMedia('(prefers-reduced-motion: reduce)').matches"),15)
+ poll(lambda:m.js("return !!document.querySelector(arguments[0])",[direct]),8);pointer(direct)
+ poll(lambda:m.js("return document.querySelector('.eagle-save-preview.show')?.dataset.previewState==='confirmed'"),12)
+ assert m.js("return getComputedStyle(document.querySelector('.eagle-sp-spin')).animationName==='none'&&Number(getComputedStyle(document.querySelector('.eagle-sp-check')).opacity)>.95")
+ print("PASS reduced motion immediately shows verified check with no spin",flush=True)
+finally:
+ server.shutdown()
+ try:m.call("Marionette:Quit",{"flags":["eForceQuit"]})
+ except Exception:pass
+ try:p.wait(timeout=5)
+ except subprocess.TimeoutExpired:p.terminate()
+ log.close()
+ print("disposable fixture logs:",tmp,flush=True)
+ if sys.exc_info()[0] not in (None,SystemExit): print((tmp/"gecko.log").read_text(encoding="utf8",errors="replace")[-1800:],flush=True)
