@@ -49,14 +49,16 @@ addEventListener('load',async()=>{
     check(window.__eagleMedia.meta(quote,vhigh)['user-name']==='引用作者','wrong quote author');
     const fa=await hover(quote);await sleep(160);const r=fa.getBoundingClientRect(),q=quote.getBoundingClientRect();
     check(Math.abs(r.right-(q.right-8))<=2&&Math.abs(r.bottom-(q.bottom-8))<=2,'action not anchored to whole-card bottom right: '+JSON.stringify([r.toJSON(),q.toJSON()]));
+    check(getComputedStyle(fa.querySelector('svg')).display!=='none'&&getComputedStyle(fa.querySelector('span')).display==='none','idle quote action is not download icon only');
+    fa.focus();if(fa.matches(':focus-visible'))check(getComputedStyle(fa.querySelector('svg')).display==='none'&&getComputedStyle(fa.querySelector('span')).display!=='none','quote focus did not replace download icon');
     fa.click();await until(()=>sent.length===1,'quote save not submitted');
     check(sent[0].url===vhigh&&sent[0].website==='https://x.com/realquote/status/201/video/1','quote save wrong target or source');
     check(sent[0].annotation.includes('引用作者 (@realquote)')&&sent[0].annotation.includes('一行\nDeuxième ligne')&&sent[0].tags.includes('@realquote'),'quote author/line breaks/tag lost');
-    quote.dispatchEvent(new PointerEvent('pointerleave'));await sleep(200);
+    fa.blur();quote.dispatchEvent(new PointerEvent('pointerleave'));await sleep(200);
     const fb=await hover(waiting);fb.click();await sleep(100);
     check(sent.length===1&&window.__eagleMedia.media(waiting).pending===1,'unresolved quote submitted a thumbnail');
     button().click();await until(()=>sent.length===2,'parent save not submitted');
-    check(sent[1].url.includes('ParentPhotoAAA')&&sent[1].website==='https://x.com/parent/status/100/photo/1','parent save captured quoted media');
+    check(sent[1].url.includes('ParentPhotoAAA')&&sent[1].website==='https://x.com/parent/status/100/photo/1','parent save captured quoted media: '+JSON.stringify(sent.map(p=>[p.url,p.website])));
     const tall=document.createElement('div');tall.id='tall';tall.setAttribute('role','link');tall.setAttribute('data-href','/tall/status/404');tall.style.cssText='height:1000px;width:400px';tall.innerHTML='<div data-testid="User-Name">Tall</div><div data-testid="tweetText">Tall quote</div><img width="120" height="80" src="https://pbs.twimg.com/media/TallQuotePhotoAAA.jpg">';article.appendChild(tall);
     waiting.dispatchEvent(new PointerEvent('pointerleave'));await sleep(200);window.__eagleMedia.rescan();tall.scrollIntoView({block:'start'});await sleep(50);tall.dispatchEvent(new PointerEvent('pointerenter'));await sleep(180);
     check(!document.querySelector('.eagle-quote-fab.show'),'clipped bottom floated over tall quote media');

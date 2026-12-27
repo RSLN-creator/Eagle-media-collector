@@ -35,7 +35,7 @@ node tests/run-browser-fixtures.cjs "C:/Program Files (x86)/Microsoft/Edge/Appli
 
 ## 3.7.0 回归范围
 
-- `browser-polish-flow.html`：默认关闭的广告过滤、动态新增/移除标记及恢复、正文假阳性排除、三通知设置、离屏淡出但继续等回执、浮动按钮文字符号切换。
+- `browser-polish-flow.html`：默认开启、保留既有关闭偏好的广告过滤、动态新增/移除标记及恢复、正文假阳性排除、三通知设置、离屏淡出但继续等回执、浮动按钮文字符号切换。
 - `browser-quote-flow.html`：接收模拟 X 页面原帖结构化响应，高码率引用视频、未知视频不保存缩略图、主帖隔离、卡片下缘按钮以及来源、作者和多语言备注。
 - `author-folder.test.cjs` 与 `browser-author-folder.html`：默认不读/建目录、用户选择已有根、同名异作者隔离、显示名变化复用、并发创建合并、异常不乱存、手动分类覆盖。目录操作仅在内存模拟。
 - `browser-inline-source.html`：引用同一个真实公开案例的帖子 ID / 素材身份结构和合成数据，验证 inline `from @` 不是普通引用卡，真实原帖来源、混合主帖媒体、确定重复直接终态、不同多图相册图片不误判、已核验资产回执跨帖复用。未保存真实作者作品。
@@ -43,3 +43,5 @@ node tests/run-browser-fixtures.cjs "C:/Program Files (x86)/Microsoft/Edge/Appli
 - `collage-layout.test.cjs` 与 `browser-collage-flow.html`：加入两路峰值、失败取消同伴不启动额外请求、压缩预算及真实阶段核对。浏览器像素/尺寸测试仍维持原 3.6.9.8 几何断言。
 
 可选参数只运行指定夹具：`node tests/run-browser-fixtures.cjs "<浏览器路径>" browser-inline-source.html`。实际 X 页面和 Eagle 客户端行为仍应在一次性测试库验收；以上夹具不访问生产库。
+
+3.7.1 的 `browser-action-layout.html` 覆盖 320/480/680px 行宽、平铺与紧凑尾组间距、原生按钮仍可用、提示位置、可键盘操作的折叠设置、旧广告偏好及原生编辑外框取样。

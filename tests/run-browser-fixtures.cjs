@@ -12,7 +12,7 @@ const defaultBrowser = process.platform==='win32' ? 'C:/Program Files (x86)/Micr
 const browser = process.argv[2] || process.env.EAGLE_BROWSER || defaultBrowser;
 const fixtures = process.argv.slice(3).length ? process.argv.slice(3) : [
   'browser-save-flow.html','browser-collage-flow.html','browser-polish-flow.html',
-  'browser-quote-flow.html','browser-author-folder.html','browser-inline-source.html','browser-library-identity.html',
+  'browser-quote-flow.html','browser-author-folder.html','browser-inline-source.html','browser-library-identity.html','browser-action-layout.html',
 ];
 
 async function run(fixture) {
@@ -38,6 +38,7 @@ async function run(fixture) {
     await new Promise((resolve,reject)=>{socket.addEventListener('open',resolve,{once:true});socket.addEventListener('error',reject,{once:true});});
     socket.addEventListener('message',e=>{const m=JSON.parse(e.data);const p=pending.get(m.id);if(!p)return;pending.delete(m.id);clearTimeout(p.timeout);if(m.error)p.reject(Error(m.error.message));else p.resolve(m.result);});
     await command('Page.enable');
+    await command('Emulation.setFocusEmulationEnabled',{enabled:true});
     await command('Page.navigate',{url:pathToFileURL(path.resolve(__dirname,fixture)).href});
     for(let i=0;i<320;i++){
       await sleep(100);
