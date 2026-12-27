@@ -21,10 +21,10 @@ const testAdapter = [
   'showSavePreview = (b,a,t,label) => { savePreviewSeq++; savePreviewOwner=b; h.paint.push([b.id,label]); };',
   'updateSavePreview = label => h.paint.push([savePreviewOwner?.id,label]);',
   'hideSavePreview = delay => h.paint.push([savePreviewOwner?.id,"hide:"+delay]);',
-  'flashButtonTip = () => {}; setButtonTip = () => {}; syncButton = () => {}; scheduleButtonSync = () => {};',
+  'flashButtonTip = () => {}; setButtonTip = () => {}; syncButton = () => {}; scheduleButtonSync = () => {}; scheduleSync = () => {};',
   'firstOwnImageElement = a => a.anchor;',
   'h.api = {click:handleClick, unsaved:unsavedTargets, index:indexItem, refresh:()=>refreshLibrary(100),',
-  'collage:submitCollage, confirmed:u=>savedIds.has(mediaKey(u)), pending:()=>pendingSaveGroups.size};',
+  'collage:submitCollage, confirmed:u=>savedIds.has(mediaKey(u)), pending:()=>pendingSaveGroups.size, harvestOwned:harvestOwnedMedia};',
 ].join('\n');
 function fixture() {
   const timers = [];
@@ -35,7 +35,7 @@ function fixture() {
   const context={window:{},document:{readyState:'loading',addEventListener(){}},console,URL,h,
     setTimeout(fn,ms) {
       const t={fn,ms,cancelled:false}; timers.push(t);
-      if(ms===400 || ms===1500) queueMicrotask(()=>{if(!t.cancelled) fn();});
+      if((ms>=350&&ms<=500) || ms===1500) queueMicrotask(()=>{if(!t.cancelled) fn();});
       return t;
     },clearTimeout(t){if(t) t.cancelled=true;}
   };
@@ -177,6 +177,16 @@ test('inline same-original ordinal is exact evidence; different album position i
   assert.equal(h.sent.length,0);assert.equal(h.api.pending(),0);
 });
 
+test('partial legacy entities cannot be mistaken for complete singleton original media',()=>{
+  const h=fixture(),target={...photo(1),sourceStatus:{id:'777',handle:'source',url:'https://x.com/source/status/777'}};const p=post('999',[target]);
+  h.api.index(item('unknown-album','unidentified original photo','jpg',target.sourceStatus.url));
+  const original={type:'photo',id_str:'11',media_url_https:target.url};
+  h.api.harvestOwned('777',{entities:{media:[original]}});
+  assert.equal(h.api.unsaved(p,p.media).length,1);
+  h.api.harvestOwned('777',{extended_entities:{media:[original]}});
+  assert.equal(h.api.unsaved(p,p.media).length,0);
+});
+
 test('explicit re-save accepted without new receipt terminates as already existing when exact asset is known',async()=>{
   const h=fixture(), target={...photo(1),sourceStatus:{id:'777',handle:'source',url:'https://x.com/source/status/777',mediaKind:'photo',mediaIndex:1}};
   const p=post('999',[target]);h.prevent=false;
@@ -184,4 +194,11 @@ test('explicit re-save accepted without new receipt terminates as already existi
   await h.api.click(button(),p);
   assert.equal(h.sent.length,1);assert.equal(h.api.pending(),0);
   assert.ok(h.paint.some(([,msg])=>msg.includes('已存在于 Eagle')));
+});
+
+test('Eagle 429 stops further submissions, never replays a write or marks unsubmitted siblings pending',async()=>{
+  const h=fixture(),p=post('7',[photo(1),photo(2),photo(3)]);
+  h.send=async e=>{h.sent.push(e);const error=Error('Eagle 429');error.rateLimited=true;throw error;};
+  await h.api.click(button(),p);assert.equal(h.sent.length,1);assert.equal(h.api.pending(),0);
+  assert.ok(h.paint.some(([,msg])=>msg.includes('1 项提交失败')&&msg.includes('2 项暂停提交')));
 });

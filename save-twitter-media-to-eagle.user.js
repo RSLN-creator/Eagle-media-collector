@@ -57,7 +57,7 @@
   let CONFIRM_TIMEOUT_MS = 45000;
   let CONFIRM_INTERVAL_MS = 1500;
   // Delay between submissions to avoid flooding Eagle's download queue.
-  const SUBMIT_GAP_MS = 400;
+  const submissionGapMs = () => 350 + Math.floor(Math.random() * 151);
 
   const DEFAULTS = {
     catchVideo: true,
@@ -272,11 +272,16 @@
     const handle = String(value || "").replace(/^@/, "");
     return /^[A-Za-z0-9_]{1,15}$/.test(handle) && !RESERVED_HANDLES.has(handle.toLowerCase()) ? handle : "";
   }
+  function reliableNumericId(value) {
+    if (typeof value === "string" && /^\d+$/.test(value)) return value;
+    return Number.isSafeInteger(value) && value > 0 ? String(value) : "";
+  }
 
   function canonicalPost(id, handle) {
-    if (!/^\d+$/.test(String(id || ""))) return null;
-    const verified = postAuthorById.get(String(id))?.handle || validHandle(handle);
-    return { id: String(id), handle: verified, url: "https://x.com/" + (verified || "i/web") + "/status/" + id };
+    id = reliableNumericId(id);
+    if (!id) return null;
+    const verified = postAuthorById.get(id)?.handle || validHandle(handle);
+    return { id, handle: verified, url: "https://x.com/" + (verified || "i/web") + "/status/" + id };
   }
   function mediaPermalink(href) {
     const source = parseStatusHref(href);
@@ -289,8 +294,8 @@
   }
   function mediaSourceRef(m, ownId) {
     const linked = mediaPermalink(m?.expanded_url);
-    const explicit = String(m?.source_status_id_str || m?.source_status_id || "");
-    const id = /^\d+$/.test(explicit) ? explicit : linked?.id;
+    const explicit = reliableNumericId(m?.source_status_id_str) || reliableNumericId(m?.source_status_id);
+    const id = explicit || linked?.id;
     if (!id || id === ownId) return null;
     return { ...canonicalPost(id, linked?.id === id ? linked.handle : ""), mediaKind: linked?.id === id ? linked.mediaKind : "", mediaIndex: linked?.id === id ? linked.mediaIndex : 0 };
   }
@@ -299,14 +304,15 @@
   // A video thumbnail never counts as an original photo. No extra private X
   // requests, token access, or guessed video CDN address is needed.
   function harvestOwnedMedia(id, legacy) {
-    const list = legacy.extended_entities?.media || legacy.entities?.media;
+    const extended = legacy.extended_entities?.media;
+    const list = Array.isArray(extended) && extended.length ? extended : legacy.entities?.media;
     if (!Array.isArray(list) || !list.length) return;
     const previous = postMediaById.get(id) || [];
     const entries = [];
     for (const m of list) {
       if (!m || !["photo", "video", "animated_gif"].includes(m.type)) continue;
       const poster = toOriginalImage(m.media_url_https || m.media_url || "") || "";
-      const mediaId = String(m.media_key || m.id_str || m.id || poster || "");
+      const mediaId = String(m.media_key || reliableNumericId(m.id_str) || reliableNumericId(m.id) || poster || "");
       const oldEntry = previous.find((entry) => mediaId && entry.mediaId === mediaId);
       const sourceStatus = mediaSourceRef(m, id) || oldEntry?.sourceStatus || null;
       if (m.type === "photo") {
@@ -324,11 +330,13 @@
       entries.push({ type: "video", url, poster, mediaId, score: keepOld ? old.score : score, sourceStatus: sourceStatus || old?.sourceStatus || null });
     }
     if (entries.length) {
+      entries.complete = Array.isArray(extended) && extended.length > 0 && entries.length === extended.length;
       // A later partial response must not erase media already identified by a
       // full response. Equal-size lists can safely add newly resolved variants.
-      if (previous.length > entries.length) return;
+      if (previous.complete && (!entries.complete || previous.length > entries.length)) return;
+      if (!entries.complete && previous.length > entries.length) return;
       cachePostRecord(postMediaById, id, entries);
-      if (JSON.stringify(previous) !== JSON.stringify(entries)) scheduleSync();
+      if (previous.complete !== entries.complete || JSON.stringify(previous) !== JSON.stringify(entries)) scheduleSync();
     }
   }
 
@@ -348,13 +356,13 @@
       if (!node || typeof node !== "object") continue;
       const legacy = node.legacy;
       if (legacy && typeof legacy === "object" && (typeof legacy.full_text === "string" || legacy.extended_entities)) {
-        const id = String(node.rest_id || legacy.id_str || "");
-        if (/^\d+$/.test(id)) {
+        const id = reliableNumericId(node.rest_id) || reliableNumericId(legacy.id_str);
+        if (id) {
           harvestOwnedMedia(id, legacy);
           const user = node.core?.user_results?.result;
           const handle = validHandle(user?.core?.screen_name || user?.legacy?.screen_name);
           const authorDisplay = normalizePostText(user?.core?.name || user?.legacy?.name);
-          if (handle) cachePostRecord(postAuthorById, id, { handle, display: authorDisplay });
+          if (handle) cachePostRecord(postAuthorById, id, { handle, display: authorDisplay || postAuthorById.get(id)?.display || "" });
           let full = legacy.full_text || "";
           try {
             const noteText = node.note_tweet && node.note_tweet.note_tweet_results &&
@@ -1102,7 +1110,7 @@
     const quote = quoteScopeStatus.has(article);
     const owned = (node) => !isInQuotedTweet(node, article) && !isInForeignStatusCard(node, article, ownId);
     const known = quote && postMediaById.get(ownId);
-    if (known?.length) {
+    if (known?.length && known.complete) {
       const seen = new Set();
       for (const entry of known) {
         if (entry.type === "video" && !getCfg("catchVideo") || entry.type === "image" && !getCfg("catchImage")) continue;
@@ -1209,6 +1217,22 @@
 
   /* =========================== 3. Eagle API =========================== */
 
+  let eaglePostBlockedUntil = 0;
+  let eagleReadBlockedUntil = 0;
+  let mediaBlockedUntil = 0;
+  function retryAfterMs(headers) {
+    const match = String(headers || "").match(/^retry-after\s*:\s*(.+)$/im);
+    const value = match?.[1]?.trim();
+    if (!value) return 30000;
+    if (/^\d+(?:\.\d+)?$/.test(value)) return Math.max(1000, Number(value) * 1000);
+    const until = Date.parse(value);
+    return Number.isFinite(until) ? Math.max(1000, until - Date.now()) : 30000;
+  }
+  function rateLimitError(service, until) {
+    const error = new Error(service + " 限流（429），请在约 " + Math.max(1, Math.ceil((until - Date.now()) / 1000)) + " 秒后重试");
+    error.rateLimited = true;
+    return error;
+  }
 
   function gm(method, url, opts) {
     return new Promise((resolve, reject) => {
@@ -1226,29 +1250,37 @@
   }
 
   async function apiGet(path, timeout) {
+    if (Date.now() < eagleReadBlockedUntil) throw rateLimitError("Eagle", eagleReadBlockedUntil);
     const url = EAGLE_API + path;
     if (typeof GM_xmlhttpRequest === "function") {
       const r = await gm("GET", url, { headers: { Accept: "application/json" }, timeout });
       if (r.status >= 200 && r.status < 300) {
         try { return JSON.parse(r.responseText); } catch (e) { return null; }
       }
+      if (r.status === 429) { eagleReadBlockedUntil = Date.now() + retryAfterMs(r.responseHeaders); throw rateLimitError("Eagle", eagleReadBlockedUntil); }
       throw new Error("HTTP " + r.status);
     }
     const res = await fetch(url, { headers: { Accept: "application/json" }, signal: timeout ? AbortSignal.timeout(timeout) : undefined });
+    if (res.status === 429) { eagleReadBlockedUntil = Date.now() + retryAfterMs("Retry-After: " + (res.headers.get("Retry-After") || "")); throw rateLimitError("Eagle", eagleReadBlockedUntil); }
+    if (!res.ok) throw new Error("Eagle 返回 HTTP " + res.status);
     return res.json();
   }
 
   async function apiPost(path, obj) {
+    if (Date.now() < eaglePostBlockedUntil) throw rateLimitError("Eagle", eaglePostBlockedUntil);
     const url = EAGLE_API + path;
     const body = JSON.stringify(obj);
     if (typeof GM_xmlhttpRequest === "function") {
       const r = await gm("POST", url, { headers: { "Content-Type": "application/json" }, data: body });
       if (r.status >= 200 && r.status < 300) {
-        try { return JSON.parse(r.responseText); } catch (e) { return { status: "success" }; }
+        try { return JSON.parse(r.responseText); } catch (e) { throw new Error("Eagle 响应格式无法识别"); }
       }
+      if (r.status === 429) { eaglePostBlockedUntil = Date.now() + retryAfterMs(r.responseHeaders); throw rateLimitError("Eagle", eaglePostBlockedUntil); }
       throw new Error("Eagle 返回 HTTP " + r.status + " " + String(r.responseText || "").slice(0, 160));
     }
     const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body });
+    if (res.status === 429) { eaglePostBlockedUntil = Date.now() + retryAfterMs("Retry-After: " + (res.headers.get("Retry-After") || "")); throw rateLimitError("Eagle", eaglePostBlockedUntil); }
+    if (!res.ok) throw new Error("Eagle 返回 HTTP " + res.status);
     return res.json();
   }
 
@@ -1273,7 +1305,7 @@
     // final. Direct clicks have no panel and use the automatic note.
     let annotation = "";
     if (extra && typeof extra.annotation === "string") annotation = extra.annotation;
-    else if (art) annotation = annotationTextOf(art, "", extra?.mediaSource);
+    else if (art) annotation = [annotationTextOf(art, "", extra?.mediaSource), derivedSourcesNote(extra?.derivedSources)].filter(Boolean).join("\n\n");
     if (annotation) payload.annotation = annotation;
     return apiPost("/api/item/addFromURL", payload);
   }
@@ -1418,7 +1450,9 @@
     setCfg("assetReceipts", Array.from(map.entries()));
   }
   function sourceHasUniqueAsset(target, sourceId) {
-    const entries = postMediaById.get(sourceId)?.filter((entry) => entry.type === target.type) || [];
+    const all = postMediaById.get(sourceId);
+    if (!all?.complete) return false; // legacy entities may expose only the first image
+    const entries = all.filter((entry) => entry.type === target.type);
     return entries.length === 1 && !!entries[0].url && mediaKey(entries[0].url) === mediaKey(target.url);
   }
   function exactAssetReceipt(target, fallbackStatus) {
@@ -3084,17 +3118,25 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
         const duplicateReply = !result.started && exactExisting && /duplicate|already\s+exists|已存在|重复/i.test(String(result.error || ""));
         results.push(duplicateReply ? { ...plan, item: exactExisting, existing: true, error: null } :
           { ...plan, item: null, existingCandidate: exactExisting, error: result.started ? null : result.error || "提交失败" });
+        if (result.rateLimited) {
+          for (const unsubmitted of plans.slice(i + 1)) results.push({ ...unsubmitted, item: null, paused: true, error: "Eagle 限流，暂停后续提交" });
+          break;
+        }
       } catch (error) {
         results.push({ ...plan, item: null, error: actionText("自动归档失败：", "Auto-folder unavailable: ") + String(error?.message || error) });
+        if (error?.rateLimited) {
+          for (const unsubmitted of plans.slice(i + 1)) results.push({ ...unsubmitted, item: null, paused: true, error: "Eagle 限流，暂停后续提交" });
+          break;
+        }
       }
-      if (i < total - 1) await sleep(SUBMIT_GAP_MS);
+      if (i < total - 1) await sleep(submissionGapMs());
     }
 
     const failedSubmit = results.filter((r) => r.error);
     const accepted = results.filter((r) => !r.error && !r.existing).length;
     const skipped = results.filter((r) => r.existing).length;
     if (accepted) preview.status(actionText((skipped ? skipped + " 项已存在 · " : "") + accepted + " 项已提交 · 等待 Eagle 下载确认", (skipped ? skipped + " existing · " : "") + accepted + " submitted · awaiting Eagle import"));
-    log("提交阶段完成：成功 " + (total - failedSubmit.length) + " / " + total);
+    log("提交阶段完成：已接受 " + accepted + " / " + total + "，已有 " + skipped + "，失败或暂停 " + failedSubmit.length);
     let likeOutcome = "";
     if (getCfg("likeOnSave") && accepted) likeOutcome = likeCurrentPost(article);
 
@@ -3112,8 +3154,9 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
       ? ((likeOutcome === "clicked" || likeOutcome === "already") ? "已喜欢" : "点赞未确认")
       : "";
 
-    const reason = String(badList[0]?.error || "未知原因").replace(/\s+/g, " ").trim().slice(0, 36);
-    const failure = badList.length ? badList.length + " 项提交失败：" + reason : "";
+    const failed = badList.filter((r) => !r.paused), paused = badList.filter((r) => r.paused);
+    const reason = String(failed[0]?.error || "未知原因").replace(/\s+/g, " ").trim().slice(0, 60);
+    const failure = [failed.length ? failed.length + " 项提交失败：" + reason : "", paused.length ? paused.length + " 项暂停提交" : ""].filter(Boolean).join("；");
     if (failure) {
       btn.classList.add("eagle-fail");
       log(failure);
@@ -3153,12 +3196,12 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
   async function submitOne(url, name, extra, article) {
     try {
       const r = await saveToEagle(url, name, extra, article);
-      if (!r || (r.status !== "success" && r.status !== undefined)) {
+      if (!r || r.status !== "success") {
         return { started: false, error: "Eagle 返回：" + JSON.stringify(r).slice(0, 120) };
       }
       return { started: true };
     } catch (e) {
-      return { started: false, error: e.message };
+      return { started: false, error: e.message, rateLimited: !!e.rateLimited };
     }
   }
 
@@ -3528,36 +3571,81 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     return chosen;
   }
 
-  function loadImageBlob(url) {
+  function loadImageBlob(url, { signal, onProgress = () => {} } = {}) {
     return new Promise((resolve, reject) => {
+      let handle = null, settled = false;
+      const finish = (error, blob) => {
+        if (settled) return;
+        settled = true;
+        signal?.removeEventListener("abort", abort);
+        if (error) reject(error); else resolve(blob);
+      };
+      const abort = () => {
+        finish(new Error("图片下载已取消"));
+        try { handle?.abort?.(); } catch (e) {}
+      };
+      function report(bytes) {
+        if (settled) return;
+        try { onProgress(bytes); } catch (error) { finish(error); try { handle?.abort?.(); } catch (e) {} }
+      }
+      function checkedStatus(status, headers) {
+        if (status === 429) {
+          mediaBlockedUntil = Date.now() + retryAfterMs(headers);
+          throw rateLimitError("X 图片服务", mediaBlockedUntil);
+        }
+        if (status < 200 || status >= 300) throw new Error("图片请求失败（HTTP " + status + "）");
+      }
       try {
+        if (Date.now() < mediaBlockedUntil) { finish(rateLimitError("X 图片服务", mediaBlockedUntil)); return; }
+        if (signal?.aborted) { abort(); return; }
+        signal?.addEventListener("abort", abort, { once: true });
         if (typeof GM_xmlhttpRequest === "function") {
-          GM_xmlhttpRequest({
+          handle = GM_xmlhttpRequest({
             method: "GET",
             url: url,
             responseType: "arraybuffer",
             timeout: 30000,
             headers: { Accept: "image/*,*/*;q=0.8" },
+            onprogress: (event) => report(Number(event?.loaded) || 0),
             onload: (r) => {
-              if (!r || r.status < 200 || r.status >= 300) { reject(new Error("图片请求失败（HTTP " + (r && r.status) + "）")); return; }
-              const data = r.response;
-              if (!data || !data.byteLength) { reject(new Error("图片响应为空")); return; }
-              try { resolve(new Blob([data])); } catch (error) { reject(error); }
+              if (settled) return;
+              try {
+                checkedStatus(r?.status || 0, r?.responseHeaders);
+                const data = r.response;
+                if (!data || !data.byteLength) throw new Error("图片响应为空");
+                report(data.byteLength);
+                if (!settled) finish(null, new Blob([data]));
+              } catch (error) { finish(error); }
             },
-            onerror: () => reject(new Error("图片下载失败")),
-            ontimeout: () => reject(new Error("图片下载超时")),
-            onabort: () => reject(new Error("图片下载已取消")),
+            onerror: () => finish(new Error("图片下载失败")),
+            ontimeout: () => finish(new Error("图片下载超时")),
+            onabort: () => finish(new Error("图片下载已取消")),
           });
+          if (signal?.aborted) abort();
           return;
         }
-        fetch(url, { credentials: "omit" }).then((res) => {
-          if (!res.ok) throw new Error("图片请求失败（HTTP " + res.status + "）");
-          return res.blob();
-        }).then((blob) => {
-          if (!blob || !blob.size) throw new Error("图片响应为空");
-          resolve(blob);
-        }).catch(reject);
-      } catch (e) { reject(e); }
+        const timeoutSignal = typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(30000) : null;
+        const fetchSignal = signal && timeoutSignal && typeof AbortSignal.any === "function" ? AbortSignal.any([signal, timeoutSignal]) : signal || timeoutSignal || undefined;
+        fetch(url, { credentials: "omit", signal: fetchSignal }).then(async (res) => {
+          checkedStatus(res.status, "Retry-After: " + (res.headers.get("Retry-After") || ""));
+          if (!res.body?.getReader) {
+            const blob = await res.blob();
+            if (!blob.size) throw new Error("图片响应为空");
+            report(blob.size); if (!settled) finish(null, blob); return;
+          }
+          const reader = res.body.getReader(); const chunks = []; let loaded = 0;
+          try {
+            for (;;) {
+              const part = await reader.read(); if (part.done) break;
+              loaded += part.value.byteLength; report(loaded);
+              if (settled) { await reader.cancel(); return; }
+              chunks.push(part.value);
+            }
+            if (!loaded) throw new Error("图片响应为空");
+            if (!settled) finish(null, new Blob(chunks));
+          } finally { try { reader.releaseLock(); } catch (e) {} }
+        }).catch((error) => finish(error));
+      } catch (e) { finish(e); }
     });
   }
 
@@ -3598,22 +3686,48 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     const blobs = [], sizes = [];
     let compressedBytes = 0;
     let canvas = null;
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    const inFlightBytes = new Map();
     try {
-      // All original dimensions are needed before allocating the final canvas.
-      // Fetch each image once and retain only compressed blobs; decode and
-      // release each bitmap as soon as its dimensions are known.
+      // Two bounded read-only downloads overlap network latency. Preserve
+      // original order by index; a failure or 429 stops the queue and aborts
+      // the other request. Still retain only compressed bytes, within the cap.
       onProgress("read", 0, models.length);
+      let next = 0, done = 0, failure = null;
+      const download = async () => {
+        while (!failure && next < models.length) {
+          const i = next++;
+          try {
+            const blob = await loadImageBlob(models[i].target.url, {
+              signal: controller?.signal,
+              onProgress: (bytes) => {
+                inFlightBytes.set(i, bytes);
+                if (compressedBytes + Array.from(inFlightBytes.values()).reduce((a,b) => a + b, 0) > COLLAGE_MAX_BLOB_BYTES) throw new Error("原图总大小超过 128 MiB，请减少拼图数量");
+              },
+            });
+            if (failure) return;
+            inFlightBytes.delete(i);
+            compressedBytes += blob.size;
+            if (compressedBytes + Array.from(inFlightBytes.values()).reduce((a,b) => a + b, 0) > COLLAGE_MAX_BLOB_BYTES) throw new Error("原图总大小超过 128 MiB，请减少拼图数量");
+            blobs[i] = blob;
+            onProgress("read", ++done, models.length);
+          } catch (e) {
+            if (!failure) { failure = new Error("第 " + (i + 1) + " 张原图：" + (e?.message || "无法读取")); controller?.abort(); }
+          } finally { inFlightBytes.delete(i); }
+        }
+      };
+      await Promise.all(Array.from({ length: controller ? Math.min(2, models.length) : 1 }, download));
+      if (failure) throw failure;
+      // All original dimensions are needed before allocating the final canvas.
+      // Decode and release exactly one bitmap at a time, with no repeat GET.
+      onProgress("inspect", 0, models.length);
       for (let i = 0; i < models.length; i++) {
         let item = null;
         try {
-          const blob = await loadImageBlob(models[i].target.url);
-          compressedBytes += blob.size;
-          if (compressedBytes > COLLAGE_MAX_BLOB_BYTES) throw new Error("原图总大小超过 128 MiB，请减少拼图数量");
-          item = await decodeImageBlob(blob);
+          item = await decodeImageBlob(blobs[i]);
           if (!item.width || !item.height) throw new Error("原图尺寸无效");
           sizes.push({ width: item.width, height: item.height });
-          blobs.push(blob);
-          onProgress("read", i + 1, models.length);
+          onProgress("inspect", i + 1, models.length);
         } catch (e) {
           throw new Error("第 " + (i + 1) + " 张原图：" + (e && e.message ? e.message : "无法读取"));
         } finally {
@@ -3653,6 +3767,8 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
       if (!/^data:image\/png;base64,/.test(dataUrl)) throw new Error("PNG 导出失败");
       return { dataUrl: dataUrl, width: canvas.width, height: canvas.height };
     } finally {
+      controller?.abort();
+      inFlightBytes.clear();
       if (canvas) { canvas.width = 0; canvas.height = 0; }
       blobs.length = 0;
     }
@@ -3671,7 +3787,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
   async function submitCollage(article, target, name, extra) {
     const anchor = firstOwnImageElement(article) || article.querySelector(".eagle-bar-wrap") || article;
     const preview = beginSavePreview(anchor, article, [target], "正在提交拼图…");
-    const statusInfo = getStatusInfo(article);
+    const statusInfo = extra?.mediaSource || getStatusInfo(article);
     const excludedKeys = await snapshotReceiptKeys();
     const entry = { url: target.url, type: "image", name: name, item: null, error: null, collage: true };
     const sent = await submitOne(target.url, name, { ...extra, collage: true }, article);
@@ -4017,22 +4133,29 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
         const ordered = orderedModels();
         const result = await composeCollage(ordered, mode, customCols, (phase, done, total) => {
           if (phase === "read") status.textContent = "读取原图 " + done + " / " + total;
+          else if (phase === "inspect") status.textContent = "核对原图尺寸 " + done + " / " + total;
           else if (phase === "draw") status.textContent = "合成图片 " + done + " / " + total;
           else status.textContent = "合成图片 " + total + " / " + total + " · 正在导出 PNG…";
         });
-        const target = { type: "image", url: result.dataUrl };
-        const collageName = targetFileName(buildName(article, models[0].target.url) + " 拼图", 0, 1);
+        const reference = getStatusInfo(article);
+        const origins = ordered.map((model) => model.target.sourceStatus || reference);
+        const sourceUrls = uniq(origins.map((origin) => origin?.url).filter(Boolean));
+        const singleSource = origins.every((origin) => origin?.id && origin.id === origins[0]?.id) && origins[0]?.id !== reference?.id ? origins[0] : null;
+        const derived = sourceUrls.length > 1 ? sourceUrls : [];
+        const target = { type: "image", url: result.dataUrl, sourceStatus: singleSource, derivedSources: derived };
+        const collageExtra = { mediaSource: singleSource, derivedSources: derived };
+        const collageName = targetFileName(buildName(article, models[0].target.url, singleSource) + " 拼图", 0, 1);
         if (getCfg("askCategory")) {
           busy = false;
           close();
           openCategoryPanel([target], article, async (extra) => {
-            await submitCollage(article, target, targetFileName(extra.name || collageName, 0, 1), extra);
+            await submitCollage(article, target, targetFileName(extra.name || collageName, 0, 1), { ...extra, ...collageExtra });
           }, collageName);
           return;
         }
         saveBtn.textContent = "正在保存…";
         status.textContent = "拼图已生成（" + result.width + " × " + result.height + " px），正在提交到 Eagle…";
-        const sent = await submitCollage(article, target, collageName, null);
+        const sent = await submitCollage(article, target, collageName, collageExtra);
         if (!sent.ok) {
           busy = false;
           saveBtn.disabled = false;
@@ -4512,9 +4635,13 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
   async function prepareSaveExtra(extra, article) {
     if (extra?.folderPrepared || !getCfg("authorFolderEnabled")) return extra;
     if (extra && Object.prototype.hasOwnProperty.call(extra, "folderId") && !extra.autoAuthorFolder) return extra;
+    if (extra?.derivedSources?.length > 1) throw new Error("多个原帖的拼图需手动选择归档目录");
     const rootId = String(getCfg("authorRootId") || "");
     const folderId = await ensureAuthorFolder(rootId, authorProfileFor(article, extra?.mediaSource || getStatusInfo(article)));
     return { ...extra, folderId, folderPrepared: true };
+  }
+  function derivedSourcesNote(sources) {
+    return sources?.length > 1 ? actionText("拼图素材来源：", "Collage media sources:") + "\n" + sources.join("\n") : "";
   }
 
   function openCategoryPanel(targets, article, onConfirm, previewName) {
@@ -4832,9 +4959,11 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     anno.placeholder = "添加备注（可选）";
     // Preview the automatic note (translation when X is showing one) so the
     // save panel shows exactly what will be stored; the user can still edit it.
-    const autoNote = article ? annotationTextOf(article, "", targets.length === 1 ? targets[0].sourceStatus : null) : "";
+    const autoNote = article ? [annotationTextOf(article, "", targets.length === 1 ? targets[0].sourceStatus : null), derivedSourcesNote(targets.length === 1 ? targets[0].derivedSources : null)].filter(Boolean).join("\n\n") : "";
+    const mixedSources = targets.length > 1 && targets.some((target) => target.sourceStatus);
     if (autoNote) anno.value = autoNote;
     card.appendChild(mkField("备注", anno));
+    if (mixedSources) card.appendChild(el("div", "eagle-collage-hint", "多来源素材：不编辑默认备注时，将按每项实际原作者分别生成备注；编辑后使用你的自定义备注。"));
 
     body.appendChild(card);
     panel.appendChild(body);
@@ -4890,7 +5019,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
         folderId: folderValue === AUTO_AUTHOR_FOLDER ? "" : folderValue,
         autoAuthorFolder: folderValue === AUTO_AUTHOR_FOLDER,
         tags: Array.from(tagSet),
-        annotation: anno.value.trim(),
+        annotation: mixedSources && anno.value.trim() === autoNote.trim() ? undefined : anno.value.trim(),
         name: nameInput.value.trim(),
       };
       if (getCfg("rememberFolder") && !extra.autoAuthorFolder) setCfg("lastFolderId", extra.folderId);
@@ -5024,8 +5153,11 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
           let queued = false;
           let removed = false;
           for (const rec of records) {
-            if (rec.type === "attributes") { if (queueArticleNode(rec.target)) queued = true; continue; }
-            if (rec.type === "characterData") { if (queueArticleNode(rec.target.parentElement)) queued = true; continue; }
+            if (rec.type === "attributes") {
+              if (rec.attributeName === "aria-label" && (!getCfg("hidePromoted") || (!AD_LABELS.has(String(rec.target.getAttribute("aria-label") || "").trim().toLowerCase()) && !rec.target.closest(".eagle-promoted-hidden")))) continue;
+              if (queueArticleNode(rec.target)) queued = true; continue;
+            }
+            if (rec.type === "characterData") { if (getCfg("hidePromoted") && queueArticleNode(rec.target.parentElement)) queued = true; continue; }
             for (const node of rec.addedNodes) if (queueArticleNode(node)) queued = true;
             if (rec.removedNodes.length) { removed = true; if (queueArticleNode(rec.target)) queued = true; }
           }

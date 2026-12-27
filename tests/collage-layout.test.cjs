@@ -9,18 +9,29 @@ const end = script.lastIndexOf('\n})();');
 assert.notEqual(end, -1);
 
 function fixture() {
-  const h = { downloads: [], decoded: [], released: [], active: 0, peak: 0, drawn: [], exported: [], originals: new Map() };
+  const h = { downloads: [], decoded: [], released: [], active: 0, peak: 0, networkActive: 0, networkPeak: 0, aborted: 0, delays: new Map(), drawn: [], exported: [], originals: new Map() };
   const context = { window: {}, document: { readyState: 'loading', addEventListener() {}, createElement(tag) {
     assert.equal(tag, 'canvas');
     return { width: 0, height: 0, getContext() { return { drawImage: (...args) => h.drawn.push(args) }; }, toDataURL() {
       h.exported.push([this.width, this.height]); return 'data:image/png;base64,fixture';
     }};
-  } }, h, URL, console, setTimeout };
+  } }, h, URL, console, setTimeout, clearTimeout, AbortController };
   const adapter = `
     h.plan = planCollageLayout;
     h.previewSizes = collagePreviewSizes;
     h.compose = composeCollage;
-    loadImageBlob = async url => { h.downloads.push(url); if (!h.originals.has(url)) throw Error('fixture missing'); return h.originals.get(url); };
+    loadImageBlob = async (url, {signal,onProgress}={}) => {
+      h.downloads.push(url); h.networkActive++; h.networkPeak=Math.max(h.networkActive,h.networkPeak);
+      try {
+        await new Promise((resolve,reject)=>{
+          const abort=()=>{clearTimeout(timer);h.aborted++;reject(Error('fixture aborted'));};
+          const timer=setTimeout(()=>{signal?.removeEventListener('abort',abort);resolve();},h.delays.get(url)||1);
+          if(signal?.aborted)abort();else signal?.addEventListener('abort',abort,{once:true});
+        });
+        if (!h.originals.has(url)) throw Error('fixture missing');
+        const blob=h.originals.get(url);onProgress?.(blob.size);return blob;
+      } finally { h.networkActive--; }
+    };
     decodeImageBlob = async blob => {
       h.decoded.push(blob.id); h.active++; h.peak = Math.max(h.active, h.peak);
       return { width: blob.width, height: blob.height, source: blob.id, release: () => { h.released.push(blob.id); h.active--; } };
@@ -117,12 +128,13 @@ test('PNG export obtains all original sizes, downloads once and releases one bit
   const r = await h.compose(models, 'row', undefined, (...event) => progress.push(event));
   assert.deepEqual([r.width, r.height], [4079, 2048]);
   assert.deepEqual(h.downloads, ['tile0','tile1','tile2','tile3','tile4']);
+  assert.equal(h.networkPeak,2);
   assert.deepEqual(h.decoded, [0,1,2,3,4,0,1,2,3,4]);
   assert.deepEqual(h.released, h.decoded); assert.equal(h.peak, 1); assert.equal(h.active, 0);
   assert.deepEqual(h.drawn, [[0,0,0,652,2048],[1,652,0,801,2048],[2,1453,0,1229,2048],[3,2682,0,862,2048],[4,3544,0,535,2048]]);
   assert.deepEqual(h.exported, [[4079,2048]]);
   assert.deepEqual(progress, [
-    ...Array.from({length:6},(_,i)=>['read',i,5]),
+    ...Array.from({length:6},(_,i)=>['read',i,5]), ...Array.from({length:6},(_,i)=>['inspect',i,5]),
     ...Array.from({length:6},(_,i)=>['draw',i,5]), ['encode',5,5],
   ]);
 });
@@ -134,4 +146,10 @@ test('failed image and excessive total compressed bytes abort without exporting 
   h.originals.set('huge', { id: 2, size: 128 * 1024 * 1024, width: 100, height: 100 });
   await assert.rejects(h.compose([{target:{url:'first'}},{target:{url:'huge'}}], 'row'), /128 MiB/);
   assert.equal(h.exported.length, 0); assert.equal(h.active, 0);
+});
+test('failure in a two-read window cancels its peer and starts no third request',async()=>{
+  const h=fixture();h.originals.set('slow',{id:1,size:10,width:100,height:100});h.delays.set('slow',100);
+  h.originals.set('third',{id:3,size:10,width:100,height:100});
+  await assert.rejects(h.compose(['slow','missing','third'].map(url=>({target:{url}})),'row'),/第 2 张原图/);
+  assert.deepEqual(h.downloads,['slow','missing']);assert.equal(h.networkPeak,2);assert.ok(h.aborted>0);assert.equal(h.networkActive,0);assert.equal(h.exported.length,0);
 });
