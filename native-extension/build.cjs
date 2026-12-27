@@ -3,7 +3,7 @@
  * canonical userscript. Fail if any expected source anchor has changed. */
 const fs=require("node:fs"),path=require("node:path");
 const root=path.resolve(__dirname,".."),src=path.join(root,"native-extension");
-const edge=process.argv.includes("--edge"),personal=process.argv.includes("--personal");
+const edge=process.argv.includes("--edge");
 const dist=path.join(src,edge?"dist-edge":"dist");
 fs.mkdirSync(dist,{recursive:true});
 const read=f=>fs.readFileSync(f,"utf8").replace(/\r\n/g,"\n");
@@ -17,9 +17,8 @@ function section(from,to,replacement){
   if(a<0||b<=a)throw Error("Integration region changed: "+from);
   code=code.slice(0,a)+replacement+code.slice(b);
 }
-// New standard installs must opt into the optional page ad filter; personal
-// convenience previews retain the owner's requested default. Stored choices prevail.
-if(!personal)once('    hidePromoted: true, // Fallback only. getCfg always respects a stored false.','    hidePromoted: false, // Optional page customization; user can explicitly opt in.');
+// New installs opt into optional ad filtering; existing explicit choices prevail.
+once('    hidePromoted: true, // Fallback only. getCfg always respects a stored false.','    hidePromoted: false, // Optional page customization; user can explicitly opt in.');
 // Start after isolated storage initializes, instead of ever falling back
 // to X's localStorage. The document_start metadata observer buffers early data.
 once('(function () {\n  "use strict";','EagleAdapter.ready.then(() => {\n  "use strict";\n  const GM_getValue=EagleAdapter.get,GM_setValue=EagleAdapter.set,GM_xmlhttpRequest=EagleAdapter.request;\n  const GM_info={script:{version:browser.runtime.getManifest().version}};');
@@ -77,6 +76,7 @@ once('  function openCategoryPanel(targets, article, onConfirm, previewName, sna
 once('    if (targets.length) body.appendChild(createMediaStrip(article, targets));','    if (targets.length && article) body.appendChild(createMediaStrip(article, targets));');
 once('      const tg = collectTargets(article);','      const tg = article?collectTargets(article):[];');
 once('      setCfg("nameTemplate", tpl.value.trim() || DEFAULT_TEMPLATE);\n      mask.remove();','      setCfg("nameTemplate", tpl.value.trim() || DEFAULT_TEMPLATE);\n      mask.remove();browser.runtime.sendMessage({kind:"native-private-close"}).catch(()=>{});');
+
 once('    function close() {\n      mask.remove();\n      document.removeEventListener("keydown", onKey, true);\n      document.removeEventListener("click", onDocClick);','    function close() {\n      nativeClosePrivateCategory();mask.remove();\n      document.removeEventListener("keydown", onKey, true);\n      document.removeEventListener("click", onDocClick);');
 once('    ok.addEventListener("click", async () => {\n      const extra = {','    ok.addEventListener("click", async () => {\n      nativePrivateCategoryConfirmed=true;\n      const extra = {');
 // Raw failures remain in the isolated collector until sent to browser chrome.

@@ -67,7 +67,7 @@ HTML='''<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-
 <style>body{margin:0;background:#cf1100;color:black}article{box-sizing:border-box;width:352px;height:250px;margin:12px 20px;background:#fcfcfc;padding:13px;border:2px solid #000}#other{height:130px;background:#1122cc;color:white}.tile{width:120px;height:50px;background:#00e1a1;margin:6px 0}button{font-size:13px}a{color:black}.quote{background:#ffe882;padding:4px}#quoted{height:auto;width:auto;margin:2px 0;padding:4px;border:0}.block{height:1200px}</style>
 <article id="card"><div data-testid="User-Name"><a href="/fixture">Fixture author</a> <a href="/fixture">@fixture</a></div><a href="https://x.com/fixture/status/101"><time datetime="2026-01-02T12:00:00Z">Jan 2</time></a><div data-testid="tweetText">Real rendered card<br>Translated text</div><div class="tile">Media pixels</div><a href="https://x.com/fixture/status/101/photo/1"><img src="https://pbs.twimg.com/media/FixtureNative001.jpg"></a><article id="quoted" class="quote" data-testid="tweet"><a href="https://x.com/quoted/status/991"><time datetime="2026-01-01T00:00:00Z">Quote</time></a> Visible quote</article><div role="group"><button data-engagement-action="reply">Reply</button></div></article>
 <article id="other">UNRELATED ADJACENT CARD</article><div class="block"></div>
-<script>window.hasGM=typeof GM_getValue;window.hasEagleAdapter=typeof EagleAdapter;fetch("/graphql").catch(()=>{});</script>'''
+<script>window.hasGM=typeof GM_getValue;window.hasEagleAdapter=typeof EagleAdapter;fetch("/i/api/graphql/fixture/TweetDetail").catch(()=>{});</script>'''
 # Solid-color 32×32 one-second silent VP8/WebM, generated once by FFmpeg.
 VIDEO_FIXTURE="GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAJEEU2bdLpNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHYTbuMU6uEElTDZ1OsggElTbuMU6uEHFO7a1OsggIu7AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmsirXsYMPQkBNgI1MYXZmNjIuMTIuMTAxV0GNTGF2ZjYyLjEyLjEwMUSJiECPQAAAAAAAFlSua8iuAQAAAAAAAD/XgQFzxYhjTMA+rOTk15yBACK1nIN1bmSIgQCGhVZfVlA4g4EBI+ODhA7msoDgkLCBILqBIJqBAlWwhFW5gQESVMNn/HNzoGPAgGfImkWjh0VOQ09ERVJEh41MYXZmNjIuMTIuMTAxc3PWY8CLY8WIY0zAPqzk5NdnyKFFo4dFTkNPREVSRIeUTGF2YzYyLjI4LjEwMSBsaWJ2cHhnyKFFo4hEVVJBVElPTkSHkzAwOjAwOjAxLjAwMDAwMDAwMAAfQ7Z1QILngQCjuIEAAICQAgCdASogACAAAEcIhYWIhYSIAgICdaoCB/kiTCD+84d/UjDF2P/+djf/Oxv/nY3/nMgAo5WBAPoAsQEAARAQABgAGFgv9AAIcACjlYEB9ACxAQABEBAAGAAYWC/0AAhwAKOVgQLuALEBAAEQEAAYABhYL/QACHAAHFO7a5G7j7OBALeK94EB8YIBpvCBAw=="
 def poster(id):return "https://pbs.twimg.com/ext_tw_video_thumb/300000000000000"+id+"/pu/img/fixture.jpg"
@@ -88,8 +88,8 @@ def video_page(page,id):
   script='for(const v of document.querySelectorAll("video")){v.src=URL.createObjectURL(new Blob([Uint8Array.from(atob("'+VIDEO_FIXTURE+'"),c=>c.charCodeAt(0))],{type:"video/webm"}));v.load();}'
  elif id=="302":
   player='<div data-testid="videoPlayer" style="height:60px"><img style="width:100px;height:40px" src="'+poster(id)+'"><button id="fake-play" aria-label="Play video">Play</button></div><button id="load-meta">Receive metadata</button>'
-  script='document.getElementById("load-meta").onclick=()=>{const xhr=new XMLHttpRequest();xhr.open("GET","/graphql?post=302");xhr.send();};'
-  page=page.replace('fetch("/graphql?post=302").catch(()=>{});','')
+  script='document.getElementById("load-meta").onclick=()=>{const xhr=new XMLHttpRequest();xhr.open("GET","/i/api/graphql/fixture/TweetDetail?post=302");xhr.send();};'
+  page=page.replace('fetch("/i/api/graphql/fixture/TweetDetail?post=302").catch(()=>{});','')
  else:
   player='<div data-testid="mediaWarning" style="height:60px">Sensitive content warning</div><div data-testid="videoPlayer" style="height:40px"><img src="'+poster(id)+'"></div>'
   script=''
@@ -287,11 +287,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
    id=urllib.parse.parse_qs(p.query).get("id",[""])[0]
    return self.obj(next((r for r in rows if r["id"]==id),None))
   id=urllib.parse.parse_qs(p.query).get("post",["101"])[0]
-  if p.path=="/graphql" and id in ("701","702","703"):return self.obj(stress_metadata(id))
-  if p.path=="/graphql" and id in ("311","312","313","314","315","316","317","318","319","320"):return self.obj(gif_metadata(id))
-  if p.path=="/graphql" and id in ("301","302","303","304","305","306","307","308"):return self.obj(video_graphql(id))
-  if p.path=="/graphql":return self.obj({"rest_id":id,"legacy":{"id_str":id,"full_text":"Fixture GraphQL observed","extended_entities":{"media":[{"type":"photo","id_str":"123"+id,"expanded_url":"https://x.com/fixture/status/"+id+"/photo/1","media_url_https":"https://pbs.twimg.com/media/FixtureNative"+id+".jpg"}]}}})
-  page=HTML.replace("status/101","status/"+id).replace("FixtureNative001","FixtureNative"+id).replace('fetch("/graphql")','fetch("/graphql?post='+id+'")')
+  if p.path=="/i/api/graphql/fixture/TweetDetail" and id in ("701","702","703"):return self.obj(stress_metadata(id))
+  if p.path=="/i/api/graphql/fixture/TweetDetail" and id in ("311","312","313","314","315","316","317","318","319","320"):return self.obj(gif_metadata(id))
+  if p.path=="/i/api/graphql/fixture/TweetDetail" and id in ("301","302","303","304","305","306","307","308"):return self.obj(video_graphql(id))
+  if p.path=="/i/api/graphql/fixture/TweetDetail":return self.obj({"rest_id":id,"legacy":{"id_str":id,"full_text":"Fixture GraphQL observed","extended_entities":{"media":[{"type":"photo","id_str":"123"+id,"expanded_url":"https://x.com/fixture/status/"+id+"/photo/1","media_url_https":"https://pbs.twimg.com/media/FixtureNative"+id+".jpg"}]}}})
+  page=HTML.replace("status/101","status/"+id).replace("FixtureNative001","FixtureNative"+id).replace('fetch("/i/api/graphql/fixture/TweetDetail")','fetch("/i/api/graphql/fixture/TweetDetail?post='+id+'")')
   if id in ("301","302","303","304","305","306","307","308"):page=video_page(page,id)
   if id in ("311","312","313","314","315"):page=gif_page(page,id)
   if id in ("316","317","318","319","320"):page=gif_shared_page(page,id)
@@ -741,17 +741,17 @@ try:
   poll(lambda:m.js("return document.querySelector('.eagle-native-toast')?.dataset.nativeState==='error'"),8)
   assert len(sent)==old,"direct capture unexpectedly accepted before optional grant"
   first=m.js("let t=document.querySelector('.eagle-native-permission-tip'),c=document.querySelector('.eagle-native-toast .eagle-sp-cue');return {tip:t?.textContent,detail:c?.getAttribute('aria-label')||c?.title,hit:getComputedStyle(c).pointerEvents}")
-  assert first["tip"] and "右键" in first["tip"] and first["hit"]=="auto",first
-  print("PASS fresh exact host alone cannot capture; one-time hint and actionable cross",first,flush=True)
+  assert first["tip"] and "右键" in first["tip"] and "扩展选项" in first["tip"] and "Alt+Shift+S" not in first["tip"] and first["hit"]=="auto",first
+  print("PASS fresh exact host alone cannot capture; repeatable hint and actionable cross",first,flush=True)
   def hint_geometry():
-   return m.js("""let t=document.querySelector('.eagle-native-diagnostic,.eagle-native-permission-tip'),p=document.querySelector('.eagle-native-toast'),r=t.getBoundingClientRect(),q=p.getBoundingClientRect(),s=getComputedStyle(t);return {hint:[r.left,r.top,r.right,r.bottom],card:[q.left,q.top,q.right,q.bottom],rect:[r.width,r.height],viewport:[innerWidth,innerHeight],font:s.fontSize,cssWidth:s.width,maxWidth:s.maxWidth,position:s.position,body:t.parentElement===document.body,text:t.textContent}""")
+   return m.js("""let t=document.querySelector('.eagle-native-diagnostic,.eagle-native-permission-tip'),p=document.querySelector('.eagle-native-toast'),r=t.getBoundingClientRect(),q=p.getBoundingClientRect(),s=getComputedStyle(t);let range=document.createRange();range.selectNodeContents(t);let lines=[...range.getClientRects()].filter(x=>x.width>0);return {hint:[r.left,r.top,r.right,r.bottom],card:[q.left,q.top,q.right,q.bottom],rect:[r.width,r.height],viewport:[innerWidth,innerHeight],font:s.fontSize,cssWidth:s.width,maxWidth:s.maxWidth,position:s.position,body:t.parentElement===document.body,text:t.textContent,padding:(parseFloat(s.paddingLeft)||0)+(parseFloat(s.paddingRight)||0),longest:Math.max(0,...lines.map(x=>x.width))}""")
   print("First-use hint geometry",hint_geometry(),flush=True)
   if os.environ.get("EAGLE_TEST_HINT_BASELINE"):
    raise SystemExit(0)
   def assert_hint():
    g=hint_geometry();x,y,r,b=g["hint"];w,h=g["rect"];vw,vh=g["viewport"]
-   assert g["body"] and g["position"]=="fixed" and abs(w-min(238,vw-16))<1,g
-   assert 7<=x<r<=vw-7 and 7<=y<b<=vh-7 and h<=100,g
+   assert g["body"] and g["position"]=="fixed" and w<=min(238,vw-16)+1 and w-g["longest"]-g["padding"]<22,g
+   assert 7<=x<r<=vw-7 and 7<=y<b<=vh-7 and h<=125,g
    assert abs((x+r)/2-vw/2)<1 and g["card"][2]-g["card"][0]<=49,g
    return g
   original_window=m.call("WebDriver:GetWindowRect");wide=assert_hint()
@@ -772,13 +772,16 @@ try:
   m.js("document.querySelector('.eagle-native-toast .eagle-sp-cue').focus()");poll(lambda:m.js("return !!document.querySelector('.eagle-native-diagnostic')"),3);assert_hint()
   escape_diagnostic();m.js("document.querySelector('.eagle-native-toast .eagle-sp-cue').blur()")
   print("PASS hover/focus diagnostic is independently positioned, hoverable and dismissible; no visible second platform title",wide,flush=True)
-  # A second camera failure in this document doesn't repeat the large hint.
+  # Every fresh permission failure in this document repeats the compact guidance.
   pointer(cam);poll(lambda:m.js("return document.querySelector('.eagle-native-toast')?.dataset.nativeState==='error'"),8)
-  assert not m.js("return !!document.querySelector('.eagle-native-permission-tip')") and len(sent)==old
+  poll(lambda:m.js("return !!document.querySelector('.eagle-native-permission-tip')"),6);assert len(sent)==old
   # Native one-level menu really grants activeTab after the first camera error.
   native_menu();poll(lambda:len(sent)==old+1,15)
   poll(lambda:m.js("return document.querySelector('.eagle-native-toast')?.dataset.nativeState==='receipt'"),12)
   print("PASS first genuine menu works after declined camera, receipt",flush=True)
+  old=len(sent);pointer(cam);poll(lambda:len(sent)==old+1,15)
+  poll(lambda:m.js("return document.querySelector('.eagle-native-toast')?.dataset.nativeState==='receipt'"),12)
+  print("PASS same-tab direct camera after native right-click grant",flush=True)
   if os.environ.get("EAGLE_TEST_MEDIA_PERMISSION"):media_permission_phase("before optional grant","601","311","503")
   # The options page is the only code path requesting wider browser access.
   # All of this is in a temporary local-only test profile with mock Eagle.
@@ -799,6 +802,16 @@ try:
   if "authorTag" in baseline["values"]:
    m.js("document.querySelector('#json').value=arguments[0]",[json.dumps(baseline)]);pointer("#import")
   print("PASS options real invalid import atomic, partial import preserved unrelated config, permission never imported",flush=True)
+  m.js("document.querySelector('#json').value=JSON.stringify({schema:1,values:{actionLanguage:'en'}})");pointer("#import")
+  poll(lambda:m.js("return document.querySelector('#result').textContent.includes('1')"),5)
+  english=m.call("WebDriver:NewWindow",{"type":"tab"})["handle"];m.call("WebDriver:SwitchToWindow",{"handle":english});m.call("WebDriver:Navigate",{"url":origin+"/?post=645"})
+  poll(lambda:m.js("return !!document.querySelector('#card .eagle-native-snapshot')"),8)
+  old=len(sent);pointer(cam);poll(lambda:m.js("return !!document.querySelector('.eagle-native-permission-tip')"),8)
+  en=assert_hint();assert "Options" in en["text"] and "Right-click" in en["text"] and len(sent)==old,en
+  print("PASS English first-use hint fits content and viewport",en,flush=True)
+  m.call("WebDriver:SwitchToWindow",{"handle":opts})
+  m.js("document.querySelector('#json').value=JSON.stringify({schema:1,values:{actionLanguage:'zh-CN'}})");pointer("#import")
+  poll(lambda:m.js("return document.querySelector('#result').textContent.includes('1')"),5)
   # Test rejection through the page's actual request button and native browser prompt.
   def permission_prompt(allow):
    pointer("#capture-enable");m.context("chrome")
@@ -809,7 +822,7 @@ try:
   permission_prompt(False);poll(lambda:m.js("return document.querySelector('#capture-permission-result').textContent.includes('未授权')"),8)
   assert not m.js("return document.querySelector('#capture-enable').disabled")
   permission_prompt(True);poll(lambda:m.js("return !document.querySelector('#capture-revoke').disabled"),8)
-  assert m.js("return document.querySelector('#capture-permission-status').textContent.includes('已授予')")
+  assert m.js("return document.querySelector('#capture-permission-status').textContent.includes('已确认长期')")
   # Unlike the original menu-authorized tab, this brand new tab has never
   # received a transient activeTab grant. Direct camera must now work.
   fresh=m.call("WebDriver:NewWindow",{"type":"tab"})["handle"];m.call("WebDriver:SwitchToWindow",{"handle":fresh});m.call("WebDriver:Navigate",{"url":origin+"/?post=645"})
@@ -1241,7 +1254,7 @@ try:
  poll(lambda:len(sent)>2 or m.js("return document.querySelector('.eagle-native-toast')?.dataset.nativeState==='error'"),8)
  if len(sent)==2:
   denial=m.js("return document.querySelector('.eagle-native-toast').textContent")
-  assert "右键" in denial and "Alt+Shift+S" in denial,denial
+  assert "右键" in denial and "Alt+Shift+S" not in denial,denial
   print("PASS first direct click denied safely with native menu/shortcut instruction",denial,flush=True)
  else:
   assert len(sent)==3 and sent[-1]["url"].startswith("data:image/png;base64,")

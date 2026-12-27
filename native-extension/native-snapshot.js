@@ -1,5 +1,5 @@
 /* Inserted inside shared collector's private closure, never page scope. */
-  let nativeSelection=null,nativeContext=null,nativeHover=null,nativeInlineIntent=null,nativeToastEl=null,nativeToastTimer=null,nativeNoticeToken=null,nativePermissionHintShown=false,nativeDiagnosticEl=null,nativeDiagnosticTimer=null,nativeDiagnosticText="";
+  let nativeSelection=null,nativeContext=null,nativeHover=null,nativeInlineIntent=null,nativeToastEl=null,nativeToastTimer=null,nativeNoticeToken=null,nativeDiagnosticEl=null,nativeDiagnosticTimer=null,nativeDiagnosticText="";
   let nativeSnapshotArticle=null,nativeSnapshotPostId=null,nativeDetachedSnapshot=null;
   const nativeDismissedSnapshotTokens=new Set();
   function nativeRememberDismissedSnapshot(token){
@@ -75,7 +75,7 @@
       nativeClearDiagnostic();
     },400);
   }
-  function nativeShowDiagnostic(node,{first=false}={}){
+  function nativeShowDiagnostic(node){
     if(nativeToastEl!==node||!node?.isConnected||node.dataset.nativeState!=="error"||!nativeDiagnosticText)return;
     clearTimeout(nativeDiagnosticTimer);
     let tip=nativeDiagnosticEl;
@@ -87,7 +87,7 @@
       tip.addEventListener("pointerleave",()=>nativeHideDiagnosticSoon(node));
       tip.style.visibility="hidden";document.body.append(tip);nativeDiagnosticEl=tip;
     }
-    if(first)tip.classList.add("eagle-native-permission-tip");
+    tip.classList.toggle("eagle-native-permission-tip",node.dataset.nativePermissionHint==="true");
     tip.textContent=nativeDiagnosticText;nativePlaceDiagnostic();
   }
   function nativeClearToast(){
@@ -106,7 +106,7 @@
     const record={token,node,generation:nativeVisualGeneration,expiry:null};
     nativeDetachedSnapshot=record;record.expiry=setTimeout(()=>{if(nativeDetachedSnapshot===record){record.node.remove();nativeDetachedSnapshot=null;}},180000);
     node.classList.add("eagle-sp-away");node.classList.remove("show");
-    nativeToastTimer=setTimeout(()=>{if(nativeToastEl===node&&!node.classList.contains("show")){node.remove();nativeToastEl=null;nativePositionNotices();}},1020);
+    nativeToastTimer=setTimeout(()=>{if(nativeToastEl===node&&!node.classList.contains("show")){node.remove();nativeToastEl=null;nativePositionNotices();}},820);
   }
   function nativeSnapshotNoticeBox(text,visual="generic",ratio=1){
     const node=el("div","eagle-save-preview eagle-native-toast show");
@@ -187,7 +187,7 @@
     // external protocol from the isolated extension context.
     try{window.location.assign("eagle://item/"+encodeURIComponent(String(id)));}catch{}
   }
-  function nativeToast(text,{failed=false,itemId=null,epoch=null,token=null,duration=6500}={}){
+  function nativeToast(text,{failed=false,itemId=null,epoch=null,token=null,duration=6500,permission=false}={}){
     if(!customNotice()){nativeClearToast();return;}
     if(!document.body)return;
     // A late receipt from a previous capture may still update the browser
@@ -198,6 +198,7 @@
       nativeClearToast();nativeNoticeToken=token;node=nativeSnapshotNoticeBox(text);
     }
     node.dataset.nativeState=failed?"error":itemId?"receipt":"pending";
+    node.dataset.nativePermissionHint=permission?"true":"false";
     nativePreviewStatus(node,text,failed?"failed":itemId?"confirmed":token?"pending":"hint");
     const cue=node.querySelector(".eagle-sp-cue");
     if(failed){
@@ -234,7 +235,7 @@
       });
       node.append(open);
     }
-    hideButtonTip();nativePositionNotices();nativeExpireToast(node,nativePreviewDelay(failed?"failed":itemId?"confirmed":"pending",duration));
+    hideButtonTip();nativePositionNotices();nativeExpireToast(node,permission?4200:nativePreviewDelay(failed?"failed":itemId?"confirmed":"pending",duration));
   }
   function nativeClearOwnOverlays(){
     // Only our own temporary tooltips, previews and floating media controls.
@@ -296,7 +297,7 @@
     const intent=crypto.randomUUID();
     nativeInlineIntent={...record,intent};
     browser.runtime.sendMessage({kind:"native-inline-request",intent}).catch(()=>{
-      if(!nativeNoticeToken&&!nativeSelection)nativeToast(actionText("浏览器截图入口暂不可用，请在原帖内右键截图","Browser capture unavailable; right-click the post"),{failed:true});
+      if(!nativeNoticeToken&&!nativeSelection)nativeToast(actionText("浏览器截图入口暂不可用，请重试或查看扩展工具栏","Browser capture unavailable; retry or check the extension toolbar"),{failed:true});
     }).finally(()=>{if(nativeInlineIntent?.intent===intent)nativeInlineIntent=null;});
   }
   function nativeTranslationOnly(css){
@@ -477,7 +478,7 @@
     }
     const status=nativeStatus(article);
     if(!status&&location.pathname.match(/\/(?:photo|video)\/\d+$/))throw Error(actionText("请先关闭大图/视频查看器，在原帖正文内截图","Close the media viewer and capture the post card"));
-    if(!status)throw Error(actionText("找不到原帖：请在帖子正文、图片或操作栏内右键，或悬停后按 Alt+Shift+S","Post not found; right-click its content or hover and press Alt+Shift+S"));
+    if(!status)throw Error(actionText("找不到原帖：请在帖子正文、图片或操作栏内右键","Post not found; right-click its content"));
     if(snapshotPending.has(status.id)||snapshotJobs.has(status.id))throw Error(actionText("此原帖的截图已在处理，请稍后查看","Snapshot for this post is already processing"));
     nativeClearOwnOverlays();
     // Existing extension-owned hover treatment fades naturally, not a page
@@ -597,7 +598,7 @@
     }finally{snapshotJobs.delete(key);}
   }
   function explainNativeSnapshot(){
-    nativeToast(actionText("右键原帖直接截图；或悬停后按 Alt+Shift+S","Right-click post or hover and press Alt+Shift+S"),{duration:5500});
+    nativeToast(actionText("原帖截图：右键选择保存原帖截图（当前页），或在扩展选项启用单击截图","Right-click the post to save on this tab, or enable one-click capture in extension Options"),{duration:5500});
   }
   browser.runtime.onMessage.addListener((message,sender)=>{
     if(sender.id!==browser.runtime.id||sender.tab)return undefined;
@@ -628,22 +629,22 @@
           changed:actionText("原帖位置或状态已变化，请重新截图。","Post position or state changed; capture again."),
           "not-found":actionText("找不到原帖，请在帖子内容内右键截图。","Post not found; right-click its content."),
           dialog:actionText("请关闭页面弹层或模态窗口后再截图。","Close overlays or dialogs before capture."),
-          permission:actionText("首次截图：原帖内右键，或悬停按 Alt+Shift+S。扩展选项可启用单击。","First capture: right-click the post or hover and press Alt+Shift+S; enable direct capture in extension options."),
-          "inline-capture":actionText("相机截图未完成，请在原帖内右键重试；仍失败请查看扩展工具栏。","Camera capture incomplete; right-click the post, then check the toolbar if it still fails.")
+          permission:actionText("截图权限未授予。\n原帖右键 → 保存原帖截图（当前页）\n扩展选项 → 启用单击截图（长期）","Screenshot permission missing.\nRight-click post → Save screenshot (this tab).\nOptions → Enable one-click capture (persistent)."),
+          "mirror-capture":actionText("此镜像页仅支持原帖右键截图（当前页）。","Mirror pages only support the native right-click capture for this tab."),
+          "inline-capture":actionText("相机截图未完成，请检查扩展工具栏。","Camera capture incomplete; see the extension toolbar.")
         };
         // The token identifies the existing preview, not the failure reason.
         // Preserve known safe diagnoses even after native PNG capture; otherwise
         // a preflight/submit failure looks like an unexplained unconfirmed save.
         const hint=safeReasons[message.reason]||(token&&token===nativeNoticeToken?
           actionText("快照保存未确认；详情见扩展工具栏","Snapshot unconfirmed; see browser toolbar"):
-          actionText("原帖截图未完成；首次请右键截图，或悬停按 Alt+Shift+S；详情见扩展工具栏","Capture incomplete; right-click post or hover and press Alt+Shift+S; see toolbar"));
+          actionText("原帖截图未完成；请查看扩展工具栏","Capture incomplete; see the extension toolbar"));
         if(!nativeNoticeToken||token===nativeNoticeToken){
-          nativeToast(hint,{failed:true,token});
-          if(!nativePermissionHintShown&&["permission","inline-capture"].includes(message.reason)&&nativeToastEl?.isConnected){
-            // Only the first declined camera gesture gets an automatic
-            // hint. Later errors expose the same safe reason on hover/focus.
-            nativePermissionHintShown=true;nativeShowDiagnostic(nativeToastEl,{first:true});
-          }
+          const permission=message.reason==="permission"||message.reason==="mirror-capture";
+          nativeToast(hint,{failed:true,token,permission});
+          // Every actual authorization failure presents the viable path,
+          // not only the first failure in this document.
+          if(permission&&nativeToastEl?.isConnected)nativeShowDiagnostic(nativeToastEl);
         }
         return Promise.resolve(true);
       }

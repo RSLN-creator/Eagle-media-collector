@@ -205,7 +205,7 @@ async function captureSnapshot(tab,selection){
     // alias permission denial from racing an accepted native menu capture.
     if(selection.intent&&!EaglePolicy.directCapturePage(tab.url)){
       const widened=await browser.permissions.contains({origins:["<all_urls>"]}).catch(()=>true);
-      if(widened){const failure=Error("此站点请使用右键截图，不使用可选单击截图权限。");failure.nativeReason="inline-capture";throw failure;}
+      if(widened){const failure=Error("此站点请使用右键截图，不使用可选单击截图权限。");failure.nativeReason="mirror-capture";throw failure;}
     }
     const current=()=>!interrupted&&activeUnchanged(tab);
     if(!await current())throw Error("标签页已变化，未截图，请重试");
@@ -214,7 +214,7 @@ async function captureSnapshot(tab,selection){
     // in-page button can reuse that grant or the user's explicit optional
     // capture authorization. Never request permissions from this path.
     const measured=await send("native-measure",{selection,expectedPage:tab.url});
-    if(!measured?.token||!measured.capture)throw Error(measured?.error||"找不到原帖，请在帖子内容内右键或悬停按 Alt+Shift+S");
+    if(!measured?.token||!measured.capture)throw Error(measured?.error||"找不到原帖，请在帖子正文内右键选择保存原帖截图");
     token=measured.token;
     if(!await current()||interrupted)throw Error("标签页已变化，未截图，请重试");
     const zoom=await browser.tabs.getZoom(tab.id);
@@ -225,12 +225,13 @@ async function captureSnapshot(tab,selection){
     try{data=await browser.tabs.captureVisibleTab(tab.windowId,captureOptions);}
     catch(error){
       const raw=String(error?.message||"");
-      if(selection.intent){
-        const missing=/permission|activeTab|not allowed|access denied/i.test(raw);
-        const failure=Error(missing?"浏览器尚未授予此标签页截图权：请在原帖内右键截图或悬停按 Alt+Shift+S；同标签页授权后可单击相机。":"浏览器未能完成单击截图：请在原帖内右键截图重试；若仍失败，查看扩展工具栏提示。");
-        failure.nativeReason=missing?"permission":"inline-capture";throw failure;
+      const missing=/permission|activeTab|not allowed|access denied|requires.*all_urls/i.test(raw);
+      if(missing){
+        const failure=Error("截图权限未授予：在原帖右键选择保存原帖截图（临时当前标签页）；或在扩展选项启用单击截图权限（持续授权）。");
+        failure.nativeReason=EaglePolicy.directCapturePage(tab.url)?"permission":"mirror-capture";throw failure;
       }
-      throw Error("浏览器原生截图失败，未保存；请关闭弹层或恢复 100% 缩放后重试。");
+      const failure=Error("浏览器原生截图失败，未保存；请检查原帖可见范围、缩放和扩展工具栏。");
+      failure.nativeReason="capture";throw failure;
     }
     stage="verification";
     if(edge){

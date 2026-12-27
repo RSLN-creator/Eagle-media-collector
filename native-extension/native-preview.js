@@ -7,7 +7,13 @@
     if(/folder|归档|目录|文件夹/i.test(raw))return actionText("归档或文件夹处理失败","Folder routing failed")+hint;
     if(/HTTP\s*429|rate.?limit|限流|暂停提交/i.test(raw))return actionText("Eagle 请求暂缓","Eagle request paused")+hint;
     if(/network|connection|timeout|网络|连接|超时|HTTP\s*5\d\d/i.test(raw))return actionText("Eagle 连接或处理异常","Eagle connection or processing error")+hint;
-    if(/原始素材|original media|加载|等待/i.test(raw))return actionText("原始媒体尚未全部就绪","Original media not fully ready")+hint;
+    if(/原始素材|original media|加载|等待/i.test(raw)){
+      // Retain only the bounded count emitted by waitingTitle(), never any
+      // private error detail or arbitrary substring from a server response.
+      const pending=raw.match(/(?:^|[；;])\s*(\d{1,3})\s*(?:项\s*·\s*(?:请先加载视频|等待原始素材来源)|pending\s*·\s*(?:Waiting for original media source))/i);
+      const lead=pending?actionText(pending[1]+" 项媒体尚未就绪",pending[1]+" media items not ready"):actionText("原始媒体尚未全部就绪","Original media not fully ready");
+      return lead+actionText("；请加载视频或对应媒体后重试","; load the video or media and retry")+hint;
+    }
     if(/未确认|unconfirmed|not confirmed/i.test(raw))return actionText("保存尚未全部确认，请检查 Eagle","Save not fully confirmed; check Eagle")+hint;
     if(/部分已保存|partial/i.test(raw))return actionText("部分项目尚未保存","Some items not saved")+hint;
     return actionText("保存失败或未确认","Save failed or unconfirmed")+hint;

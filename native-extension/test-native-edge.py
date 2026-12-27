@@ -49,7 +49,7 @@ def page_html(post):
  <a href="https://x.com/fixture/status/{post}"><time datetime="2026-01-02T12:00:00Z">Jan 2</time></a>
  <div data-testid="tweetText">Real Edge native post<br>Translated fixture</div><div id="marker"></div><div id="stripes"></div>{gallery}
  <div role="group" style="display:flex;gap:20px;align-items:center;width:100%;height:38px"><button data-engagement-action="reply">Reply</button><button data-engagement-action="like">Like</button><button data-testid="bookmark">Bookmark</button></div>
- </article><article id="adjacent">UNRELATED CARD</article>{overlay}<script>window.pageAPI=[typeof GM_getValue,typeof EagleAdapter,typeof EagleBrowser];fetch("/graphql?post={post}").catch(()=>{{}});{extra}</script>'''
+ </article><article id="adjacent">UNRELATED CARD</article>{overlay}<script>window.pageAPI=[typeof GM_getValue,typeof EagleAdapter,typeof EagleBrowser];fetch("/i/api/graphql/fixture/TweetDetail?post={post}").catch(()=>{{}});{extra}</script>'''
 class Handler(http.server.BaseHTTPRequestHandler):
  def log_message(self,*args):pass
  def respond(self,body,typ):
@@ -57,7 +57,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
  def obj(self,data):self.respond(json.dumps({"status":"success","data":data}).encode(),"application/json")
  def do_GET(self):
   p=urllib.parse.urlparse(self.path);q=urllib.parse.parse_qs(p.query);hits.append((p.path,q))
-  if p.path=="/graphql":return self.obj(metadata(q.get("post",["101"])[0]))
+  if p.path=="/i/api/graphql/fixture/TweetDetail":return self.obj(metadata(q.get("post",["101"])[0]))
   if p.path=="/original":
    i=int(q["i"][0]);post=q["post"][0]
    return self.respond(LARGE[i],"image/jpeg") if post=="109" else self.respond(PREV[i-1],"image/png")
@@ -205,7 +205,7 @@ with sync_playwright() as playwright:
     window.scrollTo(0,1300);}""")
    page.wait_for_function("!document.querySelector('.eagle-save-preview.show:not(.eagle-native-toast)')",timeout=1000)
    page.wait_for_function("getComputedStyle(document.querySelector('.eagle-save-preview:not(.eagle-native-toast)')).visibility==='hidden'&&Number.isFinite(window.fadeMs)",timeout=2500)
-   scroll_ms=round(page.evaluate("window.fadeMs"));assert 800<scroll_ms<1400,scroll_ms
+   scroll_ms=round(page.evaluate("window.fadeMs"));assert 580<scroll_ms<1150,scroll_ms
    deadline=time.monotonic()+15
    while len(rows)<old+6 and time.monotonic()<deadline:page.wait_for_timeout(40)
    assert len(sent)==old+6 and len(rows)==old+6
@@ -229,15 +229,45 @@ with sync_playwright() as playwright:
    print("PASS failure cross",failure_ms,"ms, persistent per-post error tooltip",flush=True)
    raise SystemExit(0)
   if os.environ.get("EAGLE_EDGE_STANDARD_ONLY"):
-   nav("101");old=len(sent);click("#card .eagle-native-snapshot");snapshot_state("failed",12);assert len(sent)==old
-   # Dismiss the first-use permission hint with a real Escape; leave its
-   # short failure card and current post unchanged.
-   page.keyboard.press("Escape");click(direct)
+   nav("101");old=len(sent)
+   for attempt in range(2):
+    click("#card .eagle-native-snapshot");snapshot_state("failed",12);assert len(sent)==old
+    page.locator(".eagle-native-permission-tip").wait_for(timeout=5000)
+    g=page.locator(".eagle-native-permission-tip").evaluate("""e=>{let r=e.getBoundingClientRect(),s=getComputedStyle(e),range=document.createRange();range.selectNodeContents(e);
+       return {w:r.width,h:r.height,padding:parseFloat(s.paddingLeft)+parseFloat(s.paddingRight),longest:Math.max(...[...range.getClientRects()].map(x=>x.width)),text:e.textContent}}""")
+    assert "右键" in g["text"] and "扩展选项" in g["text"] and "Alt+Shift+S" not in g["text"] and g["w"]-g["longest"]-g["padding"]<22,g
+    print("PASS Edge permission hint repeated, compact",attempt,g,flush=True)
+    page.keyboard.press("Escape")
+   click(direct)
    page.wait_for_function("['confirmed','failed','duplicate'].includes(document.querySelector('.eagle-save-preview.show:not(.eagle-native-toast)')?.dataset.previewState)",timeout=15000)
    actual=page.locator(".eagle-save-preview.show:not(.eagle-native-toast)").get_attribute("data-preview-state")
    if actual!="confirmed":print("STANDARD MEDIA FAILURE",actual,page.locator(".eagle-save-preview.show:not(.eagle-native-toast) .eagle-sp-announcement").text_content(),len(sent)-old,[(p, len(q)) for p,q in hits if p.startswith("/api")],flush=True)
    assert actual=="confirmed" and len(sent)==old+1
    print("PASS Edge standard without all-sites permission refuses page camera but preserves ordinary original save",flush=True)
+   if os.environ.get("EAGLE_EDGE_PERMISSION_FLOW"):
+    options=ctx.new_page();options.goto("chrome-extension://"+ext+"/options.html")
+    options.locator("#capture-enable").wait_for();options.locator("#capture-enable").click()
+    deadline=time.monotonic()+8
+    while time.monotonic()<deadline:
+     result=options.locator("#capture-permission-result").inner_text()
+     if result.strip():break
+     options.wait_for_timeout(200)
+    allowed=worker.evaluate("chrome.permissions.contains({origins:['<all_urls>']})")
+    print("EDGE ACTUAL OPTION REQUEST",{"status":options.locator("#capture-permission-status").inner_text(),"result":result,"contains":allowed},flush=True)
+    if not allowed:
+     print("LIMIT Edge native browser permission dialog not confirmed in this headless test; no persistent grant claimed.",flush=True)
+    else:
+     fresh=ctx.new_page();fresh.goto(origin+"/?post=107");fresh.bring_to_front();fresh.locator("#card .eagle-native-snapshot").wait_for()
+     old=len(sent);fresh.locator("#card .eagle-native-snapshot").click()
+     fresh.wait_for_function("document.querySelector('.eagle-native-toast')?.dataset.previewState==='confirmed'",timeout=15000)
+     assert len(sent)==old+1
+     print("PASS Edge real granted one-click in new tab",flush=True)
+     options.bring_to_front();options.locator("#capture-revoke").click()
+     options.locator("#capture-permission-result",has_text="已撤销").wait_for(timeout=8000)
+     assert not worker.evaluate("chrome.permissions.contains({origins:['<all_urls>']})")
+     revoked=ctx.new_page();revoked.goto(origin+"/?post=108");revoked.bring_to_front();revoked.locator("#card .eagle-native-snapshot").click()
+     revoked.locator(".eagle-native-permission-tip").wait_for(timeout=10000)
+     print("PASS Edge revoke restores missing-permission prompt in fresh tab",flush=True)
    raise SystemExit(0)
   if not os.environ.get("EAGLE_EDGE_LARGE_ONLY"):
    if not os.environ.get("EAGLE_EDGE_SNAPSHOT_ONLY"):
@@ -277,7 +307,9 @@ with sync_playwright() as playwright:
    print("PASS Edge visible-tab native crop exact device pixels",info,"PNG",image.size,flush=True)
    for post in ("104","105"):
     nav(post);old=len(sent);click("#card .eagle-native-snapshot");snapshot_state("failed",12);assert len(sent)==old
-    print("PASS Edge refuses tall/occluded post",post,flush=True)
+    assert not page.locator(".eagle-native-permission-tip").count(),"Unrelated geometry incorrectly prompted permission"
+    print("PASS Edge refuses tall/occluded post without permission prompt",post,flush=True)
+   if os.environ.get("EAGLE_EDGE_SNAPSHOT_ONLY"):raise SystemExit(0)
    nav("101");click("#card .eagle-gear");page.locator(".eagle-settings").wait_for();assert page.locator(".eagle-settings-group").count()==4
    page.locator('[data-section="capture"] summary').click();toggle=page.locator('[data-eagle-setting="showNativeScreenshotIcon"]');assert toggle.is_checked();toggle.locator("xpath=..").click();assert not toggle.is_checked()
    page.reload();page.locator("#card .eagle-gear").wait_for();assert not page.locator("#card .eagle-native-snapshot").is_visible() and page.locator(direct).is_visible()

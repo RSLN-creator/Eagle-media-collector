@@ -5,7 +5,7 @@ function get(url,extra={}){return P.request({method:"GET",url,...extra})}
 function post(path,payload){return P.request({method:"POST",url:"http://localhost:41595"+path,data:JSON.stringify(payload)})}
 test("native permission scope and request allowlist",()=>{
   const manifest=JSON.parse(fs.readFileSync(path.join(ext,"manifest.json"),"utf8"));
-  assert.equal(manifest.version,"4.0.12");
+  assert.equal(manifest.version,"4.0.13");
   assert.equal(manifest.manifest_version,3);
   assert.equal(manifest.browser_specific_settings.gecko.strict_min_version,"142.0");
   assert.ok(manifest.permissions.includes("activeTab"));
@@ -394,4 +394,22 @@ test("handle archive picks strict target groups and never reuses wrong-group/dir
  assert.deepEqual(created,[["root","A"],["new-A","alice"],["root","B"],["new-B","bob"],["root","alice"]]);
  created.length=0;assert.equal(await ctx.group("root",{handle:"_7new"},1,true),"new-0-9-author");
  assert.deepEqual(created,[["root","0-9"],["new-0-9","_7new"]]);
+});
+
+test("every actual permission failure repeats two paths but ordinary failure and stale dismissal never trigger authorization",async()=>{
+ const vm=require("node:vm"),source=fs.readFileSync(path.join(ext,"native-snapshot.js"),"utf8");
+ const listenerSource=source.slice(source.indexOf('  browser.runtime.onMessage.addListener('));
+ const toasts=[],hints=[],ctx={nativeDismissedSnapshotTokens:new Set(["dismissed"]),nativeSelection:"active",nativeTransfer:"active",nativeInlineIntent:"active",
+  nativeNoticeToken:null,nativeToastEl:{isConnected:true},actionText:(a)=>a,
+  nativeToast:(text,opts)=>toasts.push({text,opts}),nativeShowDiagnostic:()=>hints.push("shown"),
+  browser:{runtime:{id:"self",onMessage:{addListener:fn=>{ctx.listener=fn;}}}}};
+ vm.createContext(ctx);vm.runInContext(listenerSource,ctx);
+ const sender={id:"self"};
+ await ctx.listener({kind:"native-error",token:"dismissed",reason:"permission"},sender);
+ assert.equal(ctx.nativeSelection,"active");assert.equal(toasts.length,0);
+ for(let i=0;i<2;i++)await ctx.listener({kind:"native-error",token:"new"+i,reason:"permission"},sender);
+ assert.equal(hints.length,2);assert.equal(toasts.length,2);
+ for(const t of toasts){assert.equal(t.opts.permission,true);assert.match(t.text,/右键/);assert.match(t.text,/扩展选项/);assert.doesNotMatch(t.text,/Alt\+Shift\+S/);}
+ for(const reason of ["archive","baseline","geometry","capture","submit"])await ctx.listener({kind:"native-error",token:null,reason},sender);
+ assert.equal(hints.length,2);assert.ok(toasts.slice(2).every(t=>!t.opts.permission));
 });
