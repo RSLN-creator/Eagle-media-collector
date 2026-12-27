@@ -17,3 +17,5 @@ Settings and bounded exact receipt identifiers are kept in local extension stora
 The extension must not store data from private browsing: the manifest disallows it. It does not read unrelated sites, browser history or accounts, and does not send raw X network responses or personal library records to an external server.
 
 This describes the extension's intended and tested data flow; actual Mozilla policy review/signing has not been performed. Do not provide production credentials or private library files for review.
+
+Firefox/Zen 153+ is required for native frame/document identity binding; no older-browser security downgrade. Chromium/Edge uses the browser-reported frame and document IDs.

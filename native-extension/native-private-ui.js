@@ -48,7 +48,7 @@
           if(msg?.kind==="mount")return mount(msg.nonce);
           if(msg?.kind==="check"){
             const ok=safe();let frameId,documentId;
-            if(ok){try{frameId=browser.runtime.getFrameId?.(frame);documentId=browser.runtime.getDocumentId?.(frame);}catch{}}
+            if(ok&&typeof EaglePlatform==="undefined"){try{frameId=browser.runtime.getFrameId(frame);documentId=browser.runtime.getDocumentId(frame);}catch{}}
             try{port.postMessage({kind:"checked",request:msg.request,ok,frameId,documentId});}catch{end();}return;
           }
           if(msg?.kind==="ready"){authenticated=true;clearTimeout(timer);try{frame.focus();}catch{}return;}

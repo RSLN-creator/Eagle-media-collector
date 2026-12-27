@@ -7,7 +7,7 @@ test("native permission scope and request allowlist",()=>{
   const manifest=JSON.parse(fs.readFileSync(path.join(ext,"manifest.json"),"utf8"));
   assert.equal(manifest.version,"4.0.15");
   assert.equal(manifest.manifest_version,3);
-  assert.equal(manifest.browser_specific_settings.gecko.strict_min_version,"142.0");
+  assert.equal(manifest.browser_specific_settings.gecko.strict_min_version,"153.0");
   assert.ok(manifest.permissions.includes("activeTab"));
   assert.equal(manifest.commands["save-native-post"].suggested_key.default,"Alt+Shift+S");
   assert.ok(!manifest.permissions.includes("tabs")&&!manifest.permissions.includes("cookies")&&!manifest.permissions.includes("webRequest"));
@@ -351,7 +351,7 @@ test("preview ownership, retry details and expiry are isolated from the actual r
 
 test("signing manifest declares actual local-app data and forbids private windows",()=>{
  const m=JSON.parse(fs.readFileSync(path.join(ext,"manifest.json"),"utf8"));
- assert.equal(m.incognito,"not_allowed");assert.equal(m.browser_specific_settings.gecko.strict_min_version,"142.0");
+ assert.equal(m.incognito,"not_allowed");assert.equal(m.browser_specific_settings.gecko.strict_min_version,"153.0");
  assert.deepEqual(m.browser_specific_settings.gecko.data_collection_permissions.required,["websiteContent","personalCommunications","browsingActivity","personallyIdentifyingInfo","websiteActivity"]);
  assert.deepEqual(m.web_accessible_resources,[{resources:["frame.html"],matches:["https://x.com/*","https://twitter.com/*"]}]);assert.match(m.description,/Hides promoted posts by default/);assert.ok(!m.host_permissions.includes("<all_urls>"));
 });

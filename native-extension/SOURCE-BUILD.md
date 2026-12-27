@@ -14,3 +14,5 @@ From the extracted source root:
 The build does not contact X, Eagle or Mozilla and does not sign or install anything. The ZIP uses fixed timestamps, file modes, sorted entries and uncompressed members. It can be byte-compared to the submitted standard ZIP.
 
 For reviewers: the extension requires the user's local Eagle desktop app and optional X account needed to view a chosen post. Use a disposable/test library, a public post view if available, and your own test account if X requires login; no production credentials are supplied. Click the extension save icon, choose a folder/tags in the private extension page if category selection is enabled, and check actual receipt. The camera/context menu uses native browser pixels. The extension will not work in private browsing. This is an unsigned self-distribution candidate; actual AMO review is not represented as passed.
+
+Firefox/Zen 153+ (native runtime.getDocumentId) is required for authenticated modal frame/document binding; Edge keeps its separate current MV3 build.

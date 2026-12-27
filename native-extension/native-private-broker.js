@@ -77,7 +77,7 @@
   const nativeFrameURL=()=>browser.runtime.getURL("frame.html");
   const nativeFrameKey=s=>s.tab.id+":"+s.frameId;
   function nativeFrameSender(sender){
-    return sender?.id===browser.runtime.id&&Number.isInteger(sender.frameId)&&sender.frameId>0&&Number.isInteger(sender.tab?.id)&&!sender.tab.incognito&&sender.url===nativeFrameURL();
+    return sender?.id===browser.runtime.id&&Number.isInteger(sender.frameId)&&sender.frameId>0&&typeof sender.documentId==="string"&&!!sender.documentId&&Number.isInteger(sender.tab?.id)&&!sender.tab.incognito&&sender.url===nativeFrameURL();
   }
   function nativeAuthorizedFrame(sender){
     if(!nativeFrameSender(sender))return false;
@@ -115,7 +115,7 @@
   }
   function nativeFrameSourceAttach(port){
     const sender=port.sender;let record=null;
-    if(!contentSender(sender)||!EaglePolicy.directCapturePage(sender.url)){port.disconnect();return;}
+    if(!contentSender(sender)||!EaglePolicy.directCapturePage(sender.url)||typeof sender.documentId!=="string"||!sender.documentId){port.disconnect();return;}
     port.onDisconnect.addListener(()=>nativeFrameFinish(record));
     port.onMessage.addListener(msg=>{
       if(!record){
@@ -129,7 +129,8 @@
       // Gecko additionally reports IDs for the exact iframe element where
       // supported. Chromium binds the first valid capability claim to the
       // browser-reported frame/document ID. No caller-supplied routing ID.
-      check.resolve(msg.ok===true&&(!Number.isInteger(msg.frameId)||msg.frameId===f?.frameId)&&(!msg.documentId||!f?.documentId||msg.documentId===f.documentId));
+      const edge=typeof EaglePlatform!=="undefined"&&EaglePlatform.chromium;
+      check.resolve(msg.ok===true&&!!f?.documentId&&(edge?(!Number.isInteger(msg.frameId)||msg.frameId===f.frameId)&&(!msg.documentId||msg.documentId===f.documentId):msg.frameId===f.frameId&&msg.documentId===f.documentId));
     });
   }
   function nativeFrameAttach(port){
