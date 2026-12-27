@@ -5,7 +5,7 @@ function get(url,extra={}){return P.request({method:"GET",url,...extra})}
 function post(path,payload){return P.request({method:"POST",url:"http://localhost:41595"+path,data:JSON.stringify(payload)})}
 test("native permission scope and request allowlist",()=>{
   const manifest=JSON.parse(fs.readFileSync(path.join(ext,"manifest.json"),"utf8"));
-  assert.equal(manifest.version,"4.0.8");
+  assert.equal(manifest.version,"4.0.9");
   assert.equal(manifest.manifest_version,3);
   assert.equal(manifest.browser_specific_settings.gecko.strict_min_version,"128.0");
   assert.ok(manifest.permissions.includes("activeTab"));

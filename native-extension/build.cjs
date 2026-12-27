@@ -115,9 +115,14 @@ blobOnce('responseType: "arraybuffer"','responseType: "blob"');
 blobOnce('if (!data || !data.byteLength) throw new Error("图片响应为空");\n                report(data.byteLength);\n                if (!settled) finish(null, new Blob([data]));','if(!(data instanceof Blob)||!data.size)throw new Error("图片响应为空");\n                report(data.size);\n                if(!settled)finish(null,data);');
 blobOnce('onerror: () => finish(new Error("图片下载失败"))','onerror: event => finish(new Error(event?.code==="image-size"?"单张原图超过 128 MiB，请单独保存原图":event?.code==="image-busy"?"原图下载正在进行，请稍后重试":event?.code==="image-stream"?"原图数据传输未完成，请重试":"图片下载失败"))');
 code=code.slice(0,collageBlobStart)+nativeBlobSource+code.slice(collageBlobEnd);
+// Asynchronously encode the same lossless PNG and release its render surface before base64.
+once("  async function composeCollage(models,",read(path.join(src,"native-collage-encode.js"))+"\n  async function composeCollage(models,");
+once("      // Yield before synchronous PNG encoding so the phase can be painted.\n      await new Promise((resolve) => setTimeout(resolve, 0));\n      const dataUrl = canvas.toDataURL(\"image/png\");\n      if (!/^data:image\\/png;base64,/.test(dataUrl)) throw new Error(\"PNG 导出失败\");\n      return { dataUrl: dataUrl, width: canvas.width, height: canvas.height };\n","      return await nativeEncodeCollagePNG(canvas);\n");
 // Native receipt wait shares only already completed, epoch-bound recent-page
 // reads. It does not add a poll or treat HTTP acceptance as a receipt.
 once("  async function confirmAll(results, statusInfo, excludedKeys) {", read(path.join(src,"native-receipt-wake.js"))+"\n  async function confirmAll(results, statusInfo, excludedKeys) {");
+// Coalesce receipt-map persistence only; all exact matching and live claims remain immediate.
+once('    setCfg("assetReceipts", Array.from(map.entries()));','    nativeScheduleReceiptStorage(map);');
 once("    while (excludedKeys) {\n      const recent = (await refreshLibrary(100)) || [];", "    let observed=null;\n    while (excludedKeys) {\n      const recent=observed||(await refreshLibrary(100))||[];observed=null;");
 once("      const available = (it) => !excludedKeys.has(itemKeyOf(it, normalizeNameKey(it.name)));","      const available=it=>{const key=itemKeyOf(it,normalizeNameKey(it.name));return !excludedKeys.has(key)&&!nativeReceiptClaimed(key);};");
 once("      entry.item = it;\n      excludedKeys.add(itemKeyOf(it, normalizeNameKey(it.name)));", "      entry.item=it;\n      const receiptKey=itemKeyOf(it,normalizeNameKey(it.name));excludedKeys.add(receiptKey);nativeRecordReceiptClaim(receiptKey);");

@@ -84,15 +84,18 @@
     box.dataset.previewState="pending";
     savePreviewOwner=anchor&&anchor.nodeType===1?anchor:null;
     savePreviewOwnerValid=ownerValid||null;
-    const models=previewModels(article,targets),thumbs=el("div","eagle-sp-thumbs");
-    for(const model of models.slice(0,3)){
-      const thumb=el("div","eagle-sp-thumb"+(models.length===1?" single":""));
+    // Only three previews can be shown. Resolve cached DOM nodes for those
+    // three, not every member of a large album; the complete submission and
+    // count still use the untouched target array.
+    const count=targets.length,models=previewModels(article,targets.slice(0,3)),thumbs=el("div","eagle-sp-thumbs");
+    for(const model of models){
+      const thumb=el("div","eagle-sp-thumb"+(count===1?" single":""));
       if(!nativeAppendInlinePreview(thumb,model,article)){thumb.dataset.placeholder="true";thumb.textContent=model.type==="video"?"视频":"图片";}
       nativeRememberPreviewRatio(thumb,box);
       thumbs.append(thumb);
     }
     // Existing +N suffix count and three-image ceiling: deliberately unchanged.
-    if(models.length>3)thumbs.append(el("span","eagle-sp-more","+"+(models.length-3)));
+    if(count>3)thumbs.append(el("span","eagle-sp-more","+"+(count-3)));
     box.append(thumbs);
     const authors=uniq(targets.map(t=>t.sourceStatus?.handle).filter(Boolean));
     if(authors.length)box.append(el("div","eagle-sp-label eagle-sp-origin",escapeHtml(actionText("原始素材：","Original media: ")+authors.map(h=>"@"+h).join(" · "))));

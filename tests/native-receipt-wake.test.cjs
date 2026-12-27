@@ -2,9 +2,9 @@ const test=require("node:test"),assert=require("node:assert/strict"),fs=require(
 const source=fs.readFileSync(path.join(__dirname,"../native-extension/native-receipt-wake.js"),"utf8");
 function harness(){
   const library={epoch:7,recentValid:true};
-  const ctx={library,setTimeout,clearTimeout};vm.createContext(ctx);
-  vm.runInContext(source+"\nthis.wake=nativeAwaitRecent;this.publish=nativePublishRecent;this.claim=nativeRecordReceiptClaim;this.claimed=nativeReceiptClaimed;this.waiters=nativeReceiptWaiters;this.claims=nativeReceiptClaims;",ctx);
-  return {ctx,library};
+  const writes=[];const ctx={library,setTimeout,clearTimeout,queueMicrotask,setCfg:(key,rows)=>writes.push({key,rows})};vm.createContext(ctx);
+  vm.runInContext(source+"\nthis.wake=nativeAwaitRecent;this.publish=nativePublishRecent;this.claim=nativeRecordReceiptClaim;this.claimed=nativeReceiptClaimed;this.waiters=nativeReceiptWaiters;this.claims=nativeReceiptClaims;this.persist=nativeScheduleReceiptStorage;",ctx);
+  return {ctx,library,writes};
 }
 test("active receipt wait consumes only fresh current-epoch recent pages and removes its listener",async()=>{
   const {ctx,library}=harness();
@@ -36,4 +36,15 @@ test("fresh receipt ownership is tab-local, epoch-bound and bounded; active and 
   for(let i=0;i<4100;i++)ctx.claim("item"+i);
   assert.equal(ctx.claims.size,4096);
   assert.equal(ctx.claimed("item0"),false);assert.equal(ctx.claimed("item4099"),true);
+});
+test("receipt persistence coalesces a same-turn batch without dropping exact bindings or delaying separate turns",async()=>{
+  const {ctx,writes}=harness();const map=new Map(Array.from({length:1947},(_,i)=>["old"+i,{itemId:"old"+i}]));
+  for(let i=0;i<53;i++){
+    map.set("new"+i,{itemId:"new"+i});ctx.persist(map);
+  }
+  assert.equal(map.size,2000);assert.equal(writes.length,0);await Promise.resolve();
+  assert.equal(writes.length,1);assert.equal(writes[0].key,"assetReceipts");assert.equal(writes[0].rows.length,2000);
+  assert.equal(writes[0].rows[1999][1].itemId,"new52");
+  map.delete("old0");map.set("next",{itemId:"next"});ctx.persist(map);await Promise.resolve();
+  assert.equal(writes.length,2);assert.equal(writes[1].rows.length,2000);assert.equal(writes[1].rows[1999][1].itemId,"next");
 });

@@ -29,3 +29,16 @@
     claims.set(key,true);
     while(claims.size>4096)claims.delete(claims.keys().next().value);
   }
+  // A synchronous pass may confirm dozens of assets. Keep each exact
+  // binding immediately in the existing live Map; serialize its final state
+  // once in the same event-loop turn, rather than clone/write all 2000 cached
+  // bindings for every claim. Separate turns still flush independently.
+  let nativeReceiptStorageQueued=false;
+  function nativeScheduleReceiptStorage(map){
+    if(nativeReceiptStorageQueued)return;
+    nativeReceiptStorageQueued=true;
+    queueMicrotask(()=>{
+      nativeReceiptStorageQueued=false;
+      setCfg("assetReceipts",Array.from(map.entries()));
+    });
+  }

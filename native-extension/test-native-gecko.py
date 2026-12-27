@@ -42,7 +42,17 @@ class Marionette:
  def context(self,ctx):return self.call("Marionette:SetContext",{"value":ctx})
  def click(self,x,y,button=0):
   return self.call("WebDriver:PerformActions",{"actions":[{"type":"pointer","id":"mouse","parameters":{"pointerType":"mouse"},"actions":[{"type":"pointerMove","duration":0,"origin":"viewport","x":int(x),"y":int(y)},{"type":"pointerDown","button":button},{"type":"pointerUp","button":button}]}]})
-held=[];rows=[];sent=[];hits=[];creates=[];timings=[];snapshot_submit_gate=threading.Event();baseline_refuse=threading.Event();folders=[{"id":"root","name":"Root","children":[]}];tree_lock=threading.Lock()
+decoded_fixtures={}
+if os.environ.get("EAGLE_TEST_DECODE_STRESS_ONLY"):
+ # Four bounded, independently generated originals: actual 20.25M total
+ # source pixels, 16M-pixel output canvas, not padded low-resolution PNGs.
+ from PIL import Image
+ import numpy as np
+ for i,color in enumerate(((220,30,30),(30,200,30),(30,30,220),(220,170,20)),1):
+  rng=np.random.default_rng(408+i);pixels=rng.integers(0,256,(2250,2250,3),dtype=np.uint8)
+  pixels[0:280,0:280]=color
+  buf=io.BytesIO();Image.fromarray(pixels).save(buf,format="JPEG",quality=94,subsampling=0);decoded_fixtures[i]=buf.getvalue()
+held=[];rows=[];sent=[];hits=[];creates=[];timings=[];snapshot_submit_gate=threading.Event();baseline_refuse=threading.Event();oversize_api_gate=threading.Event();folders=[{"id":"root","name":"Root","children":[]}];tree_lock=threading.Lock()
 def find_folder(id,tree=folders):
  for f in tree:
   if f["id"]==id:return f
@@ -86,6 +96,24 @@ def gif_poster(post,i):return "https://pbs.twimg.com/tweet_video_thumb/"+gif_id(
 def gif_video(post,i):return "https://video.twimg.com/tweet_video/"+gif_id(post,i)+".mp4"
 def gif_media(post,amount):
  return [{"type":"animated_gif","id_str":post+str(i),"expanded_url":"https://x.com/fixture/status/"+post+"/video/"+str(i),"media_url_https":gif_poster(post,i),"video_info":{"variants":[{"content_type":"video/mp4","url":gif_video(post,i)}]}} for i in range(1,amount+1)]
+def stress_count(post):return (22,0) if post=="701" else (35,18) if post=="702" else (12,10)
+def stress_image(post,i):return "https://pbs.twimg.com/media/FixtureStress"+post+str(i).zfill(3)+".jpg"
+def stress_metadata(post):
+ photos,gifs=stress_count(post)
+ media=[{"type":"photo","id_str":post+"p"+str(i),"expanded_url":"https://x.com/fixture/status/"+post+"/photo/"+str(i),"media_url_https":stress_image(post,i)} for i in range(1,photos+1)]
+ return gif_post_record(post,media+gif_media(post,gifs))
+def stress_page(page,post):
+ photos,gifs=stress_count(post)
+ page=page.replace("img-src data:","img-src data: 'self' https://pbs.twimg.com;media-src blob: data:").replace('id="card"','id="card" style="height:auto"')
+ gallery='<div id="stress-gallery" style="display:flex;flex-wrap:wrap;gap:2px">'
+ for i in range(1,photos+1):
+  gallery+='<a href="https://x.com/fixture/status/'+post+'/photo/'+str(i)+'"><img data-testid="tweetPhoto" style="width:45px;height:40px;object-fit:contain" src="'+stress_image(post,i)+'"></a>'
+ for i in range(1,gifs+1):
+  inner='<video controls width="60" height="40" poster="'+gif_poster(post,i)+'"></video>' if i<=2 else '<img width="60" height="40" src="'+gif_poster(post,i)+'"><button aria-label="Play video" onclick="window.lazyActivated++">Play</button>'
+  gallery+='<a href="https://x.com/fixture/status/'+post+'/video/'+str(i)+'"><div data-testid="videoPlayer" style="width:60px;height:62px">'+inner+'</div></a>'
+ gallery+='</div>'
+ start=page.index('<a href="https://x.com/fixture/status/'+post+'/photo/1">');end=page.index('</a>',start)+4
+ return page[:start]+gallery+page[end:]+'<script>window.lazyActivated=0;for(const v of document.querySelectorAll("video")){v.src=URL.createObjectURL(new Blob([Uint8Array.from(atob("'+VIDEO_FIXTURE+'"),c=>c.charCodeAt(0))],{type:"video/webm"}));v.load();}</script>'
 def gif_metadata(post):
  if post=="315":
   return {"parent":gif_post_record("315",[gif_photo("315")]),"quote":gif_post_record("995",gif_media("995",5))}
@@ -173,7 +201,7 @@ def preview_page(page,id):
  page=page.replace('<a href="https://x.com/fixture/status/'+id+'/photo/1"><img src="https://pbs.twimg.com/media/FixtureNative'+id+'.jpg"></a>','<div id="fixture-album" style="display:flex;gap:5px;flex-wrap:wrap"></div>')
  script="""<script>let album=document.querySelector('#fixture-album');for(let i=1;i<=COUNT;i++){let link=document.createElement('a');link.href='https://x.com/fixture/status/POSTID/photo/'+i;let image=document.createElement('img');image.dataset.testid='tweetPhoto';image.style.cssText='width:65px;height:60px;object-fit:contain';image.src='https://pbs.twimg.com/media/FixturePreview00'+i+'.jpg';link.append(image);album.append(link)}</script>"""
  if id=="506":script=script.replace("width:65px;height:60px;object-fit:contain","width:82px;height:60px;object-fit:cover;object-position:50% 0%").replace("link.append(image)","if(i===2)image.style.objectPosition='100% 50%';link.append(image)")
- return page+script.replace("POSTID",id).replace("COUNT",str(7 if id=="501" else 5 if id=="506" else 3 if id=="604" else 2 if id in ("503","551") else 1))
+ return page+script.replace("POSTID",id).replace("COUNT",str(7 if id=="501" else 5 if id=="506" else 3 if id=="604" else 4 if id=="706" else 2 if id in ("503","551") else 1))
 def hover_page(page):
  page=preview_page(page,"551").replace('height:440px','height:530px')
  page=page.replace('Visible quote</article>','<div id="quote-text">Visible quote</div><a href="https://x.com/quoted/status/991/photo/1"><img id="quote-image" src="https://pbs.twimg.com/media/FixturePreview003.jpg" style="display:block;width:100px;height:70px"></a></article>')
@@ -208,7 +236,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
    timings.append(("large-cancel",str(i),sent_bytes))
  def do_GET(self):
   p=urllib.parse.urlparse(self.path);hits.append(("GET",p.path+"?"+p.query if p.path=="/fixtureTrace" else p.path))
+  if p.path=="/fixture-decoded":
+   i=int(urllib.parse.parse_qs(p.query)["i"][0]);timings.append(("decode_get_start",str(i),time.monotonic()))
+   try:return self.respond(decoded_fixtures[i],"image/jpeg")
+   finally:timings.append(("decode_get_end",str(i),time.monotonic()))
   if p.path=="/fixture-large-png":return self.large_png(int(urllib.parse.parse_qs(p.query)["i"][0]))
+  if p.path=="/fixture-stress-png":
+   # One tiny deterministic image for every distinct gallery identity.
+   from PIL import Image
+   buf=io.BytesIO();Image.new("RGB",(64,48),(20,130,220)).save(buf,format="PNG");return self.respond(buf.getvalue(),"image/png")
   if p.path=="/fixture-png":
    from PIL import Image,ImageDraw
    i=int(urllib.parse.parse_qs(p.query)["i"][0]);w,h=[(200,800),(800,200),(480,480),(400,300),(240,540),(840,240),(500,500)][i-1]
@@ -219,6 +255,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
   if p.path in ("/api/v2/library/info","/api/library/info"):return self.obj({"path":"only-fixture.library"})
   if p.path=="/api/item/list":
    if baseline_refuse.is_set():return self.send_error(503)
+   if oversize_api_gate.is_set():
+    prefix=b'{"status":"success","data":[';suffix=b']}';block=b" "*(1024*1024)
+    self.send_response(200);self.send_header("Content-Type","application/json");self.send_header("Content-Length",str(len(prefix)+33*len(block)+len(suffix)));self.end_headers()
+    try:
+     self.wfile.write(prefix)
+     for _ in range(33):self.wfile.write(block)
+     self.wfile.write(suffix)
+    except OSError:pass
+    return
+   if os.environ.get("EAGLE_TEST_STRESS_ONLY"):
+    q=urllib.parse.parse_qs(p.query);limit=int(q.get("limit",["100"])[0]);offset=int(q.get("offset",["0"])[0]);return self.obj(rows[offset*limit:(offset+1)*limit])
    return self.obj(rows)
   if p.path=="/api/folder/list":
    with tree_lock:tree=json.loads(json.dumps(folders))
@@ -228,6 +275,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
    id=urllib.parse.parse_qs(p.query).get("id",[""])[0]
    return self.obj(next((r for r in rows if r["id"]==id),None))
   id=urllib.parse.parse_qs(p.query).get("post",["101"])[0]
+  if p.path=="/graphql" and id in ("701","702","703"):return self.obj(stress_metadata(id))
   if p.path=="/graphql" and id in ("311","312","313","314","315","316","317","318","319","320"):return self.obj(gif_metadata(id))
   if p.path=="/graphql" and id in ("301","302","303","304","305","306","307","308"):return self.obj(video_graphql(id))
   if p.path=="/graphql":return self.obj({"rest_id":id,"legacy":{"id_str":id,"full_text":"Fixture GraphQL observed","extended_entities":{"media":[{"type":"photo","id_str":"123"+id,"expanded_url":"https://x.com/fixture/status/"+id+"/photo/1","media_url_https":"https://pbs.twimg.com/media/FixtureNative"+id+".jpg"}]}}})
@@ -237,8 +285,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
   if id in ("316","317","318","319","320"):page=gif_shared_page(page,id)
   layout=urllib.parse.parse_qs(p.query).get("layout",[""])[0]
   if layout in ("timeline","detail"):page=ui_page(page,id,layout)
-  if id in ("501","502","503","504","506","601","602","603","604"):page=preview_page(page,id)
+  if id in ("501","502","503","504","506","601","602","603","604","706"):page=preview_page(page,id)
   if id=="551":page=hover_page(page)
+  if id in ("701","702","703"):page=stress_page(page,id)
   return self.respond(page.encode(),"text/html; charset=utf-8")
  def do_POST(self):
   body=json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -254,6 +303,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
   if self.path!="/api/item/addFromURL":self.send_error(404);return
   sent.append(body)
   clock=time.monotonic();site=body["website"];is_timing=any("/status/"+i+"/photo/" in site for i in ("601","602","603","604"))
+  is_stress=any("/status/"+id+"/" in site for id in ("701","702","703"))
+  if is_stress:
+   timings.append(("stress_submit",site,clock));time.sleep(.04)
+   if "/status/703/" in site and len([x for x in timings if x[0]=="stress_submit" and "/status/703/" in x[1]])==5:
+    self.send_response(429);self.send_header("Retry-After","3");self.send_header("Content-Length","0");self.end_headers();return
   if is_timing:
    timings.append(("submit",site,clock));time.sleep(.20) # controlled client acceptance latency
   if "/status/502/photo/" in body["website"] or "/status/503/photo/2" in body["website"] or body["website"].endswith("/status/652"):
@@ -268,6 +322,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
     threading.Timer(.25,index).start()
    timings.append(("accepted",site,time.monotonic()))
    threading.Timer(.55,remote_and_index).start()
+  elif is_stress:
+   def stress_record():
+    rows.insert(0,record);timings.append(("stress_record",site,time.monotonic()))
+   timings.append(("stress_accept",site,time.monotonic()));threading.Timer(.12,stress_record).start()
   else:rows.insert(0,record)
   # Controlled first snapshot POST: keep the background reservation active
   # while real duplicate camera/menu gestures occur, then leave indexing
@@ -326,14 +384,28 @@ collector=(addon/"collector.js").read_text(encoding="utf8").replace('const EAGLE
 assert "http://localhost:41595" not in collector
 # Only the fixture install receives these real extension storage settings.
 bg=addon/"background.js"
-if not (os.environ.get("EAGLE_TEST_DEFAULTS_ONLY") or os.environ.get("EAGLE_TEST_TIMING_ONLY") or os.environ.get("EAGLE_TEST_GIF_ONLY") or os.environ.get("EAGLE_TEST_RECEIPT_WAKE_ONLY") or os.environ.get("EAGLE_TEST_LARGE_BLOB_ONLY")):bg.write_text(bg.read_text(encoding="utf8")+'\n browser.runtime.onInstalled.addListener(()=>browser.storage.local.set({authorFolderEnabled:true,authorGroupEnabled:true,authorQuarterEnabled:true,authorRootId:"root",askCategory:false,rememberFolder:true,notificationMode:"both",showSavePostIcon:false}));\n',encoding="utf8")
+if not (os.environ.get("EAGLE_TEST_DEFAULTS_ONLY") or os.environ.get("EAGLE_TEST_TIMING_ONLY") or os.environ.get("EAGLE_TEST_GIF_ONLY") or os.environ.get("EAGLE_TEST_RECEIPT_WAKE_ONLY") or os.environ.get("EAGLE_TEST_LARGE_BLOB_ONLY") or os.environ.get("EAGLE_TEST_STRESS_ONLY") or os.environ.get("EAGLE_TEST_DECODE_STRESS_ONLY")):bg.write_text(bg.read_text(encoding="utf8")+'\n browser.runtime.onInstalled.addListener(()=>browser.storage.local.set({authorFolderEnabled:true,authorGroupEnabled:true,authorQuarterEnabled:true,authorRootId:"root",askCategory:false,rememberFolder:true,notificationMode:"both",showSavePostIcon:false}));\n',encoding="utf8")
 bg.write_text(bg.read_text(encoding="utf8")+'\n browser.webRequest.onBeforeRequest.addListener(d=>{const m=d.url.match(/FixturePreview00([1-7])\\.jpg$/);if(m)return {redirectUrl:"'+origin+'/fixture-png?i="+m[1]};return {};},{urls:["https://pbs.twimg.com/media/FixturePreview00*.jpg"],types:["image"]},["blocking"]);\n',encoding="utf8")
-if os.environ.get("EAGLE_TEST_LARGE_BLOB_ONLY") or os.environ.get("EAGLE_TEST_MEDIA_PERMISSION"):
+if os.environ.get("EAGLE_TEST_STRESS_ONLY"):
+ # Test-only instrumentation, neither production code nor page bridge. Count
+ # actual hidden preview model work and extension storage serialization/ack.
+ c=addon/"collector.js";code=c.read_text(encoding="utf8")
+ old="  function previewModelForTarget(article, target) {"
+ assert code.count(old)==1
+ code=code.replace(old,old+'\n    document.documentElement.dataset.fixturePreviewModels=String(Number(document.documentElement.dataset.fixturePreviewModels||0)+1);')
+ c.write_text(code,encoding="utf8")
+ a=addon/"adapter.js";code=a.read_text(encoding="utf8")
+ old="browser.storage.local.set({[key]:value}).catch"
+ new='(key==="assetReceipts"?(document.documentElement.dataset.fixtureReceiptWrites=String(Number(document.documentElement.dataset.fixtureReceiptWrites||0)+1),document.documentElement.dataset.fixtureReceiptRows=String(value.length),browser.storage.local.set({[key]:value}).then(()=>{document.documentElement.dataset.fixtureReceiptAcks=String(Number(document.documentElement.dataset.fixtureReceiptAcks||0)+1)})):browser.storage.local.set({[key]:value})).catch'
+ assert code.count(old)==1
+ a.write_text(code.replace(old,new),encoding="utf8")
+ bg.write_text(bg.read_text(encoding="utf8")+'\n browser.webRequest.onBeforeRequest.addListener(()=>({redirectUrl:"'+origin+'/fixture-stress-png"}),{urls:["https://pbs.twimg.com/media/FixtureStress*.jpg","https://pbs.twimg.com/tweet_video_thumb/FixtureGif70*.jpg"],types:["image"]},["blocking"]);\n',encoding="utf8")
+if os.environ.get("EAGLE_TEST_LARGE_BLOB_ONLY") or os.environ.get("EAGLE_TEST_MEDIA_PERMISSION") or os.environ.get("EAGLE_TEST_DECODE_STRESS_ONLY"):
  # Only temporary test addon: policy still validates the original CDN URL;
  # redirect the privileged original read to the synthetic loopback fixture
  # after validation. No actual CDN, Eagle or extra production permission.
  source=bg.read_text(encoding="utf8")
- route='/fixture-large-png' if os.environ.get("EAGLE_TEST_LARGE_BLOB_ONLY") else '/fixture-png'
+ route='/fixture-large-png' if os.environ.get("EAGLE_TEST_LARGE_BLOB_ONLY") else '/fixture-decoded' if os.environ.get("EAGLE_TEST_DECODE_STRESS_ONLY") else '/fixture-png'
  old='const res=await fetch(req.url,{'
  new='const fixture=req.binary&&req.url.match(/FixturePreview00([1-7])\\.jpg(?:\\?|$)/);const res=await fetch(fixture?"'+origin+route+'?i="+fixture[1]:req.url,{'
  assert source.count(old)==1
@@ -342,6 +414,19 @@ if os.environ.get("EAGLE_TEST_LARGE_BLOB_ONLY") or os.environ.get("EAGLE_TEST_ME
   # The temporary route is still required to end at exactly its expected URL.
   source=source.replace('res.url!==req.url','res.url!==(fixture?"'+origin+route+'?i="+fixture[1]:req.url)')
  bg.write_text(source,encoding="utf8")
+if os.environ.get("EAGLE_TEST_DECODE_STRESS_ONLY"):
+ c=addon/"collector.js";code=c.read_text(encoding="utf8")
+ old="  async function decodeImageBlob(blob) {"
+ assert code.count(old)==1
+ code=code.replace(old,old+'\n    const fixtureDecodeStart=performance.now();')
+ old='      return {\n        source: bitmap,' # fixture-only profiling
+ assert code.count(old)==1
+ code=code.replace(old,'      const fixtureData=document.documentElement.dataset;\n      fixtureData.fixtureDecodeCount=String(Number(fixtureData.fixtureDecodeCount||0)+1);\n      fixtureData.fixtureDecodeMS=String(Number(fixtureData.fixtureDecodeMS||0)+performance.now()-fixtureDecodeStart);\n'+old)
+ c.write_text(code,encoding="utf8")
+if os.environ.get("EAGLE_TEST_API_CAP_ONLY"):
+ code=bg.read_text(encoding="utf8");old='if(length>EaglePolicy.RESPONSE_LIMIT)throw sizeError("response-size");'
+ assert code.count(old)==1
+ bg.write_text(code.replace(old,'if(length>EaglePolicy.RESPONSE_LIMIT){fetch("'+origin+'/fixtureTrace?cap=response-size").catch(()=>{});throw sizeError("response-size");}'),encoding="utf8")
 p=subprocess.Popen([str(GECKO),"-headless","-no-remote","-new-instance","-profile",str(profile),"-marionette","-remote-allow-system-access","about:blank"],stdout=log,stderr=log,creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0),env={**os.environ,"MOZ_REMOTE_ALLOW_SYSTEM_ACCESS":"1"})
 try:
  m=Marionette(marionette_port)
@@ -360,6 +445,98 @@ try:
  def status_contains(text):
   return m.js("return document.querySelector('.eagle-native-toast')?.textContent||''").find(text)>=0
  direct="#card .eagle-bar-btn:not(.eagle-gear):not(.eagle-native-snapshot)"
+ if os.environ.get("EAGLE_TEST_DECODE_STRESS_ONLY"):
+  import psutil
+  from PIL import Image
+  proc=psutil.Process(p.pid)
+  def mem():
+   return sum(q.memory_info().rss for q in [proc,*proc.children(recursive=True)] if q.is_running())
+  m.call("WebDriver:Navigate",{"url":origin+"/?post=706"})
+  poll(lambda:m.js("return [...document.querySelectorAll('#fixture-album img')].filter(i=>i.complete&&i.naturalWidth>0).length===4"),15)
+  point=m.js("let r=document.querySelector('#fixture-album img').getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]")
+  m.call("WebDriver:PerformActions",{"actions":[{"type":"pointer","id":"mouse","parameters":{"pointerType":"mouse"},"actions":[{"type":"pointerMove","duration":0,"origin":"viewport","x":int(point[0]),"y":int(point[1])}]}]})
+  poll(lambda:m.js("return !!document.querySelector('.eagle-collage-fab.show')"),8);pointer(".eagle-collage-fab")
+  poll(lambda:m.js("return !!document.querySelector('.eagle-collage-stage canvas')"),8)
+  pointer('.eagle-collage-mode[data-layout=grid]')
+  m.js("window.fixtureTickGap=0;window.fixtureLastTick=performance.now();window.fixtureTimer=setInterval(()=>{let n=performance.now();window.fixtureTickGap=Math.max(window.fixtureTickGap,n-window.fixtureLastTick);window.fixtureLastTick=n},16)")
+  before=len(sent);memory=[mem()];stop=threading.Event()
+  def sample():
+   while not stop.wait(.2):
+    try:memory.append(mem())
+    except (psutil.Error,OSError):pass
+  worker=threading.Thread(target=sample,daemon=True);worker.start()
+  start=time.monotonic()
+  try:
+   pointer(".eagle-panel-mask button.eagle-btn.primary")
+   outcome=poll(lambda:m.js("let s=document.querySelector('.eagle-save-preview.show')?.dataset.previewState;return ['confirmed','failed'].includes(s)?s:''"),75)
+   end=time.monotonic()
+   stats=m.js("clearInterval(window.fixtureTimer);return {tickGapMS:window.fixtureTickGap,decodeCount:Number(document.documentElement.dataset.fixtureDecodeCount||0),decodeMS:Number(document.documentElement.dataset.fixtureDecodeMS||0),reason:document.querySelector('.eagle-sp-announcement')?.textContent}")
+   reads=[x for x in timings if x[0].startswith("decode_get_")]
+   assert sorted(x[1] for x in reads if x[0]=="decode_get_start")==["1","2","3","4"],reads
+   active=peak=0
+   for x in reads:
+    active+=1 if x[0]=="decode_get_start" else -1;peak=max(peak,active)
+   assert 1<=peak<=2 and active==0,reads
+   actual={"version":manifest["version"],"outcome":outcome,"sourceBytes":sum(map(len,decoded_fixtures.values())),"originalReads":4,"peakOriginalGets":peak,"totalMs":round((end-start)*1000),"memoryStartMiB":round(memory[0]/2**20,1),"memoryPeakMiB":round(max(memory)/2**20,1),**stats}
+   if outcome=="confirmed":
+    assert len(sent)==before+1
+    original=sent[-1]["url"];assert original.startswith("data:image/png;base64,")
+    raw=base64.b64decode(original.split(",",1)[1]);pic=Image.open(io.BytesIO(raw)).convert("RGB")
+    assert pic.size==(4000,4000),pic.size
+    for point,expected in zip(((100,100),(2100,100),(100,2100),(2100,2100)),((220,30,30),(30,200,30),(30,30,220),(220,170,20))):
+     color=pic.getpixel(point);assert max(abs(a-b) for a,b in zip(color,expected))<=4,(point,color,expected)
+    import hashlib
+    actual.update({"pngBytes":len(raw),"rgbPixelsSHA256":hashlib.sha256(pic.tobytes()).hexdigest(),"pngSHA256":hashlib.sha256(raw).hexdigest()})
+   else:actual["posted"]=len(sent)-before
+   print("DECODE_STRESS",json.dumps(actual,ensure_ascii=False),flush=True)
+   assert outcome=="confirmed",actual
+  finally:stop.set();worker.join(timeout=1)
+  raise SystemExit(0)
+ if os.environ.get("EAGLE_TEST_STRESS_ONLY"):
+  import statistics,psutil
+  proc=psutil.Process(p.pid)
+  def mem():
+   return sum(q.memory_info().rss for q in [proc,*proc.children(recursive=True)] if q.is_running())
+  for post in ("701","702","703"):
+   photos,gifs=stress_count(post);count=photos+gifs
+   m.call("WebDriver:Navigate",{"url":origin+"/?post="+post})
+   poll(lambda:m.js("return [...document.querySelectorAll('#stress-gallery img')].every(i=>i.complete&&i.naturalWidth>0)"),15)
+   poll(lambda:m.js("return !!document.querySelector(arguments[0])",[direct]),10);time.sleep(.6)
+   before=len(sent);source_reads=sum(h[1] in ("/fixture-stress-png","/fixture-png") for h in hits);api_before=sum(h[1].startswith("/api/") for h in hits)
+   memory=[mem()];stop=threading.Event()
+   def sample():
+    while not stop.wait(.25):
+     try:memory.append(mem())
+     except (psutil.Error,OSError):pass
+   worker=threading.Thread(target=sample,daemon=True);worker.start()
+   start=time.monotonic();pointer(direct)
+   expected=5 if post=="703" else count
+   try:
+    poll(lambda:len(sent)>=before+expected,75)
+    poll(lambda:m.js("return document.querySelector('.eagle-save-preview.show')?.dataset.previewState===arguments[0]",["failed" if post=="703" else "confirmed"]),25)
+    displayed=time.monotonic()
+    metrics=m.js("""let d=document.documentElement.dataset;return {models:Number(d.fixturePreviewModels||0),writes:Number(d.fixtureReceiptWrites||0),acks:Number(d.fixtureReceiptAcks||0),rows:Number(d.fixtureReceiptRows||0),preview:document.querySelectorAll('.eagle-save-preview.show .eagle-sp-thumb').length,badge:document.querySelector('.eagle-save-preview.show .eagle-sp-more')?.textContent,activated:window.lazyActivated}""")
+    got=sent[before:];assert len(got)==expected,(post,len(got),metrics)
+    source="https://x.com/fixture/status/"+post
+    intended={stress_image(post,i)+"?name=orig":source+"/photo/"+str(i) for i in range(1,photos+1)}
+    intended.update({gif_video(post,i):source+"/video/"+str(i) for i in range(1,gifs+1)})
+    assert len({p["url"] for p in got})==len(got) and set(p["url"] for p in got).issubset(intended)
+    assert all(p["website"]==intended[p["url"]] for p in got),got
+    if post!="703":
+     receipts=[r for r in rows if "/status/"+post+"/" in r["url"]]
+     assert set(p["url"] for p in got)==set(intended) and len(receipts)==count and {r["url"] for r in receipts}==set(intended.values()),(post,got,receipts)
+    assert metrics["preview"]==3 and metrics["badge"]=="+"+str(count-3) and metrics["activated"]==0,metrics
+    if manifest["version"]=="4.0.9":
+     assert metrics["models"]<=6 and 0<metrics["writes"]<=3 and metrics["rows"]==(count if post=="701" else 75 if post=="702" else 79),metrics
+    assert sum(h[1] in ("/fixture-stress-png","/fixture-png") for h in hits)==source_reads,"preview triggered a fetch"
+    trace=[x for x in timings if "/status/"+post+"/" in x[1]]
+    submits=[x[2] for x in trace if x[0]=="stress_submit"];gaps=[b-a for a,b in zip(submits,submits[1:])]
+    assert min(gaps)>=.34,(post,gaps)
+    if post=="703":time.sleep(.7);assert len(sent)==before+expected and len([x for x in trace if x[0]=="stress_accept"])==4
+    else:poll(lambda:m.js("return Number(document.documentElement.dataset.fixtureReceiptAcks||0)===Number(document.documentElement.dataset.fixtureReceiptWrites||0)"),6)
+    print("STRESS",manifest["version"],post,json.dumps({"count":count,"actualPosts":expected,"click_first_ms":round(1000*(submits[0]-start)),"total_ms":round(1000*(displayed-start)),"minSubmitGap_ms":round(1000*min(gaps)),"medianSubmitGap_ms":round(1000*statistics.median(gaps)),"apiCount":sum(h[1].startswith("/api/") for h in hits)-api_before,"memoryStartMiB":round(memory[0]/2**20,1),"memoryPeakMiB":round(max(memory)/2**20,1),**metrics}),flush=True)
+   finally:stop.set();worker.join(timeout=1)
+  raise SystemExit(0)
  if os.environ.get("EAGLE_TEST_GIF_ONLY"):
   for post,count,state in [("311",5,"confirmed"),("312",2,"failed"),("313",4,"failed"),("314",4,"confirmed")]:
    m.call("WebDriver:Navigate",{"url":origin+"/?post="+post})
@@ -430,6 +607,19 @@ try:
   result=poll(lambda:m.js("let e=[...document.querySelectorAll('menuitem')].find(e=>(e.label||'').includes('保存原帖截图到 Eagle'));return e?.id"),7)
   assert m.js("return ![...document.querySelectorAll('menuitem')].some(e=>(e.label||'').includes('Eagle 收藏设置'))"),"duplicate browser context entry"
   m.js("document.getElementById(arguments[0]).doCommand();document.getElementById('contentAreaContextMenu')?.hidePopup();",[result]);m.context("content")
+ if os.environ.get("EAGLE_TEST_API_CAP_ONLY"):
+  m.call("WebDriver:Navigate",{"url":origin+"/?post=699"})
+  poll(lambda:m.js("return !!document.querySelector('#card .eagle-native-snapshot')"),8)
+  old=len(sent);oversize_api_gate.set()
+  try:
+   native_menu()
+   poll(lambda:status_contains("无法读取 Eagle 入库基线"),12)
+   poll(lambda:any(x[1]=="/fixtureTrace?cap=response-size" for x in hits),5)
+   assert len(sent)==old,"oversized API read produced unsafe write"
+  finally:oversize_api_gate.clear()
+  native_menu();poll(lambda:len(sent)==old+1,15);poll(lambda:status_contains("快照已入库"),12)
+  print("PASS generic 33 MiB JSON response rejected at actual 32 MiB threshold; zero unsafe writes; retry with normal library response confirms",flush=True)
+  raise SystemExit(0)
  def media_permission_phase(phase,photo,gif,collage):
   # Test ordinary real user entry points in a fresh tab of the same
   # isolated browser before/after capture grant, not screenshot-only proof.
