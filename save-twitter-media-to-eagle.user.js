@@ -1338,13 +1338,13 @@
     const website = mediaWebsite(status, extra?.mediaTarget, extra?.collage);
     // Keep Eagle's native download notification; the in-page preview is only an
     // immediate cached cue and must not replace the user's native feedback.
-    const payload = { url: url, name: name, notification: officialNotice() };
+    const payload = { url: url, name: name, notification: extra?.notification ?? officialNotice() };
     if (website) payload.website = website;
     else log("来源链接缺失：未识别到当前帖子的状态链接");
     if (extra && extra.folderId) payload.folderId = extra.folderId;
     const tags = [...(Array.isArray(extra?.tags) ? extra.tags : [])];
-    const author = art && authorProfileFor(art, status);
-    if (getCfg("authorTag") && author?.handle) tags.push("@" + author.handle.toLowerCase());
+    const author = extra?.authorProfile || (art && authorProfileFor(art, status));
+    if ((extra?.authorTagEnabled ?? getCfg("authorTag")) && author?.handle) tags.push("@" + author.handle.toLowerCase());
     if (tags.length) payload.tags = uniq(tags);
     // The category panel prefills the note with the auto text (the Grok
     // translation when active) and lets the user edit it, so its value is
@@ -1353,6 +1353,12 @@
     if (extra && typeof extra.annotation === "string") annotation = extra.annotation;
     else if (art) annotation = [annotationTextOf(art, "", extra?.mediaSource), derivedSourcesNote(extra?.derivedSources)].filter(Boolean).join("\n\n");
     if (annotation) payload.annotation = annotation;
+    // Folder resolution can take time; detached collage jobs must never write
+    // to a different library merely because the original X post was recycled.
+    if (extra?.collage && extra.libraryEpoch !== undefined) {
+      await ensureCurrentLibrary();
+      if (library.epoch !== extra.libraryEpoch) throw new Error("Eagle 库已切换，本项未提交");
+    }
     return apiPost("/api/item/addFromURL", payload);
   }
 
@@ -2224,6 +2230,8 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
   font:12px/1.3 system-ui,"Segoe UI","Microsoft YaHei",sans-serif;
 }
 .eagle-save-preview.show{ opacity:1; visibility:visible; }
+.eagle-collage-result{ position:fixed; left:0; bottom:0; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); pointer-events:none; }
+.eagle-collage-result.show-error{ z-index:2147483500; left:auto; right:14px; bottom:14px; width:max-content; max-width:calc(100vw - 28px); height:auto; clip-path:none; border-radius:14px; padding:8px 12px; background:#303030; color:#fff; font:12px/16px system-ui,sans-serif; box-sizing:border-box; overflow-wrap:anywhere; }
 .eagle-promoted-hidden{ display:none !important; }
 .eagle-sp-thumbs{ display:flex; align-items:center; justify-content:center; min-height:58px; padding:0 2px; }
 .eagle-sp-thumb{
@@ -2572,7 +2580,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
 
   let savePreviewEl = null;
   let savePreviewTimer = null;
-  let savePreviewOwner = null;
+  let savePreviewOwner = null, savePreviewOwnerValid = null;
   let savePreviewSeq = 0;
   let savePreviewFrame = 0;
 
@@ -2588,7 +2596,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
 
   function placeSavePreview(anchor) {
     if (!savePreviewEl || !savePreviewEl.classList.contains("show")) return;
-    const rect = anchor && anchor.isConnected ? anchor.getBoundingClientRect() : null;
+    const rect = anchor && anchor.isConnected && (!savePreviewOwnerValid || savePreviewOwnerValid()) ? anchor.getBoundingClientRect() : null;
     if (!rect || !(rect.width > 0 && rect.height > 0) || rect.bottom <= 0 || rect.top >= innerHeight || rect.right <= 0 || rect.left >= innerWidth) {
       // No sticky top/viewport edge when the associated post leaves view.
       // Keep confirmation tracking independent of the visual notice.
@@ -2611,13 +2619,14 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     });
   }
 
-  function showSavePreview(anchor, article, targets, label) {
+  function showSavePreview(anchor, article, targets, label, ownerValid) {
     clearTimeout(savePreviewTimer);
     savePreviewSeq++;
     if (!customNotice()) return;
     const box = ensureSavePreview();
     box.innerHTML = "";
     savePreviewOwner = anchor && anchor.nodeType === 1 ? anchor : null;
+    savePreviewOwnerValid = ownerValid || null;
     const models = previewModels(article, targets);
     const thumbs = el("div", "eagle-sp-thumbs");
     for (const model of models.slice(0, 3)) {
@@ -2648,6 +2657,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     const hide = () => {
       if (savePreviewEl) savePreviewEl.classList.remove("show");
       savePreviewOwner = null;
+      savePreviewOwnerValid = null;
       savePreviewSeq++;
     };
     if (delay > 0) savePreviewTimer = setTimeout(hide, delay);
@@ -2656,15 +2666,15 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
 
   // Only the request that painted this preview may replace its contents or
   // schedule its dismissal. A later click owns the shared panel immediately.
-  function beginSavePreview(anchor, article, targets, label) {
+  function beginSavePreview(anchor, article, targets, label, ownerValid) {
     if (!customNotice()) return { current: () => false, replace() {}, status() {} };
-    showSavePreview(anchor, article, targets, label);
+    showSavePreview(anchor, article, targets, label, ownerValid);
     let token = savePreviewSeq;
     return {
-      current: () => token === savePreviewSeq,
+      current: () => token === savePreviewSeq && !!savePreviewOwner,
       replace(next, text) {
         if (token !== savePreviewSeq || !customNotice()) return;
-        showSavePreview(anchor, article, next, text);
+        showSavePreview(anchor, article, next, text, ownerValid);
         token = savePreviewSeq;
       },
       status(text, delay) {
@@ -3942,41 +3952,76 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     return null;
   }
 
-  const busyCollageIds = new Set();
-  async function submitCollage(article, target, name, extra, activePreview) {
-    const anchor = firstOwnImageElement(article) || article.querySelector(".eagle-bar-wrap") || article;
-    const preview = activePreview || beginSavePreview(anchor, article, [target], "");
-    await ensureCurrentLibrary();
-    const expectedEpoch = extra?.libraryEpoch ?? library.epoch;
-    if (expectedEpoch !== library.epoch) { preview.status("Eagle 库已切换，未提交拼图", 3000); return { ok: false, error: "Eagle 库已切换" }; }
-    const statusInfo = extra?.mediaSource || getStatusInfo(article);
-    const excludedKeys = await snapshotReceiptKeys();
-    name = collageFileName(name);
-    const entry = { url: target.url, type: "image", name: name, item: null, error: null, collage: true };
-    const sent = await submitOne(target.url, name, { ...extra, collage: true, libraryEpoch: expectedEpoch }, article);
-    if (!sent.started) {
-      const error = sent.error || "提交失败";
-      preview.status("保存拼图失败：" + String(error).slice(0, 40), 3200);
-      return { ok: false, error: error };
+  const busyCollageIds = new Set(), pendingCollageIds = new Set();
+  let collageResultTimer = null;
+  function collageTerminal(preview,text,failed = false) {
+    preview?.status(text,failed ? 4500 : 1800);
+    if (!document.body) return;
+    let status = document.getElementById("eagle-collage-result");
+    if (!status) {
+      status = el("div", "eagle-collage-result");
+      status.id = "eagle-collage-result";
+      status.setAttribute("role","status"); status.setAttribute("aria-live","polite");
+      document.body.appendChild(status);
     }
-    if (getCfg("likeOnSave")) { try { likeCurrentPost(article); } catch (e) {} }
-    const finish = (items) => {
-      preview.status("拼图已保存到 Eagle", 1800);
-      if (getCfg("autoOpen") && items[0] && items[0].item && items[0].item.id) {
-        setTimeout(() => openEagleItem(items[0].item.id), 300);
+    // The receipt/error is communicated even if the originating post disappeared.
+    // Only actual failures can surface a short independent, bottom-edge notice.
+    clearTimeout(collageResultTimer);
+    status.textContent = text;
+    status.classList.toggle("show-error",failed && customNotice() && !preview?.current());
+    if (status.classList.contains("show-error")) collageResultTimer = setTimeout(()=>status.classList.remove("show-error"),4500);
+  }
+  function sameCollagePost(article, referenceId) {
+    return !!(article?.isConnected && referenceId && getStatusInfo(article)?.id === referenceId);
+  }
+  async function submitCollage(article, target, name, extra, activePreview) {
+    const statusInfo = extra?.mediaSource || getStatusInfo(article);
+    const key = extra?.referenceId || statusInfo?.id || article;
+    if (pendingCollageIds.has(key)) return {ok:false,error:"拼图正在保存"};
+    pendingCollageIds.add(key);
+    const uiAllowed = () => sameCollagePost(article, key);
+    const anchor = (uiAllowed() || !extra?.referenceId) ? firstOwnImageElement(article) || article?.querySelector?.(".eagle-bar-wrap") || article : null;
+    const preview = activePreview || beginSavePreview(anchor, article, [target], "", extra?.referenceId ? uiAllowed : undefined);
+    const done = (text, failed) => {
+      pendingCollageIds.delete(key); collageTerminal(preview,text,failed);
+      if (failed && uiAllowed()) {
+        const btn=ownedWrap(article)?.querySelector(".eagle-bar-btn:not(.eagle-gear)");
+        if (btn) { btn.classList.add("eagle-fail"); setButtonTip(btn,text); setTimeout(()=>{if(uiAllowed())syncButton(btn,article);},5000); }
       }
     };
-    const timedOut = () => {
-      preview.status("拼图状态未确认，请到 Eagle 查看", 6000);
-    };
-    confirmAll([entry], statusInfo, excludedKeys).then(() => {
-      if (entry.item) finish([entry]);
-      else if (entry.error) timedOut();
-      else trackPendingSaveEntries([entry], statusInfo, excludedKeys, finish, timedOut);
-    }).catch(() => {
-      trackPendingSaveEntries([entry], statusInfo, excludedKeys, finish, timedOut);
-    });
-    return { ok: true };
+    try {
+      await ensureCurrentLibrary();
+      const expectedEpoch = extra?.libraryEpoch ?? library.epoch;
+      if (expectedEpoch !== library.epoch) { const error="Eagle 库已切换，未提交拼图"; done(error,true); return { ok:false,error }; }
+      const excludedKeys = await snapshotReceiptKeys();
+      name = collageFileName(name);
+      const entry = { url: target.url, type: "image", name: name, item: null, error: null, collage: true };
+      // A snapshot job never reads the mutable article for source/author/note.
+      const sent = await submitOne(target.url,name,{...extra,collage:true,libraryEpoch:expectedEpoch},extra?.referenceId ? null : article);
+      if (!sent.started) {
+        const error=sent.error||"提交失败"; done("保存拼图失败："+String(error).slice(0,40),true);
+        return {ok:false,error};
+      }
+      if ((extra?.likeOnSave ?? getCfg("likeOnSave")) && uiAllowed()) {
+        try { likeCurrentPost(article); } catch (e) {}
+      }
+      const finish = items => {
+        done("拼图已保存到 Eagle",false);
+        if ((extra?.autoOpen ?? getCfg("autoOpen")) && items[0]?.item?.id) setTimeout(()=>openEagleItem(items[0].item.id),300);
+      };
+      const timedOut = () => done("拼图状态未确认，请到 Eagle 查看",true);
+      const track = () => trackPendingSaveEntries([entry],statusInfo,excludedKeys,finish,timedOut);
+      confirmAll([entry],statusInfo,excludedKeys).then(()=>{
+        if (entry.item) finish([entry]);
+        else if (entry.error) timedOut();
+        else track();
+      }).catch(track);
+      return {ok:true};
+    } catch(error) {
+      const reason=String(error?.message||"未知原因").slice(0,42);
+      done("保存拼图失败："+reason,true);
+      return {ok:false,error:reason};
+    }
   }
 
   function ensureCollageFab() {
@@ -4153,7 +4198,15 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
   function openCollagePreview(article) {
     const models = collageModelsForArticle(article);
     const originalStatus = getStatusInfo(article);
-    if (models.length < 2 || busyCollageIds.has(originalStatus?.id || article)) return false;
+    if (models.length < 2 || !originalStatus?.id || busyCollageIds.has(originalStatus.id) || pendingCollageIds.has(originalStatus.id)) return false;
+    const reference = {...originalStatus};
+    const origins = models.map(model => ({...(model.target.sourceStatus || reference)}));
+    const singleSource = origins.every(origin => origin.id && origin.id === origins[0].id) ? origins[0] : reference;
+    const sourceUrls = uniq(origins.map(origin=>origin.url).filter(Boolean));
+    const derived = sourceUrls.length > 1 ? sourceUrls : [];
+    const collageName = collageFileName(buildName(article,models[0].target.url,singleSource));
+    const annotation = [annotationTextOf(article,"",singleSource),derivedSourcesNote(derived)].filter(Boolean).join("\n\n");
+    const authorProfile = {...authorProfileFor(article,singleSource)};
     hideCollageFab();
     closeEaglePanels();
     let mode = "row";
@@ -4307,59 +4360,48 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     closeBtn.addEventListener("click", close);
 
     saveBtn.addEventListener("click", async () => {
-      const key = originalStatus?.id || article;
-      if (busy || busyCollageIds.has(key)) return;
-      busy = true; saveBtn.disabled = true;
-      busyCollageIds.add(key);
-      // Snapshot order, layout and exact original URLs while the dialog still
-      // belongs to this post. Dismiss before any original fetch; the detached
-      // thumbnail cue belongs to this click and can't overwrite a newer one.
-      const ordered = orderedModels().map(model => ({...model,target:{...model.target}}));
-      const layout = mode, cols = customCols, reference = getStatusInfo(article);
-      const origins = ordered.map(model => model.target.sourceStatus || reference);
-      const sourceUrls = uniq(origins.map(origin => origin?.url).filter(Boolean));
-      const singleSource = origins.every(origin => origin?.id && origin.id === origins[0]?.id) ? origins[0] : reference;
-      const derived = sourceUrls.length > 1 ? sourceUrls : [];
-      const collageName = collageFileName(buildName(article, models[0].target.url, singleSource));
-      const note = [annotationTextOf(article,"",singleSource),derivedSourcesNote(derived)].filter(Boolean).join("\n\n");
-      const categorise = getCfg("askCategory");
-      const anchor = firstOwnImageElement(article) || article;
+      const key = reference.id;
+      if (busy || busyCollageIds.has(key) || pendingCollageIds.has(key)) return;
+      busy = true; saveBtn.disabled = true; busyCollageIds.add(key);
+      const ordered = orderedModels().map(model=>({target:{...model.target,sourceStatus:model.target.sourceStatus ? {...model.target.sourceStatus} : null}}));
+      const layout=mode, cols=customCols, clickEpoch=library.epoch;
+      const categorise=getCfg("askCategory");
+      const extraSnapshot={referenceId:key,mediaSource:singleSource,derivedSources:derived,authorProfile,annotation,
+        authorTagEnabled:!!getCfg("authorTag"),authorFolderEnabled:!!getCfg("authorFolderEnabled"),authorRootId:String(getCfg("authorRootId")||""),
+        notification:officialNotice(),likeOnSave:!!getCfg("likeOnSave"),autoOpen:!!getCfg("autoOpen")};
+      const live=()=>sameCollagePost(article,key);
+      const anchor=live() ? firstOwnImageElement(article)||article : null;
       close();
-      const preview = beginSavePreview(anchor,article,ordered.map(model=>model.target),"");
-      const fail = text => {
-        preview.status(text,4500);
-        const wrap = ownedWrap(article);
-        const btn = wrap?.querySelector(".eagle-bar-btn:not(.eagle-gear)");
-        if (btn && getStatusInfo(article)?.id === reference?.id) {
-          btn.classList.add("eagle-fail"); setButtonTip(btn,text);
-          setTimeout(()=>syncButton(btn,article),5000);
-        }
+      const preview=beginSavePreview(anchor,live()?article:null,ordered.map(model=>model.target),"",live);
+      const fail=text=>{
+        collageTerminal(preview,text,true);
+        if (!live()) return;
+        const btn=ownedWrap(article)?.querySelector(".eagle-bar-btn:not(.eagle-gear)");
+        if (btn) { btn.classList.add("eagle-fail"); setButtonTip(btn,text); setTimeout(()=>{if(live())syncButton(btn,article);},5000); }
       };
       try {
         await ensureCurrentLibrary();
-        const collageEpoch = library.epoch;
-        const result = await composeCollage(ordered,layout,cols);
-        if (!article.isConnected || getStatusInfo(article)?.id !== reference?.id) throw new Error("帖子已切换，请重新选择原帖");
-        const target = {type:"image",url:result.dataUrl,sourceStatus:singleSource,derivedSources:derived};
-        const collageExtra = {mediaSource:singleSource,derivedSources:derived,libraryEpoch:collageEpoch,annotation:note};
+        if (library.epoch!==clickEpoch) throw new Error("Eagle 库已切换，未提交拼图");
+        const result=await composeCollage(ordered,layout,cols);
+        await ensureCurrentLibrary();
+        if (library.epoch!==clickEpoch) throw new Error("Eagle 库已切换，未提交拼图");
+        const target={type:"image",url:result.dataUrl,sourceStatus:singleSource,derivedSources:derived};
+        const extra={...extraSnapshot,libraryEpoch:clickEpoch};
         if (categorise) {
           if (preview.current()) hideSavePreview(0);
-          // The separate pre-save folder workflow remains an explicit choice.
-          openCategoryPanel([target],article,async extra=>{
-            if (getStatusInfo(article)?.id !== reference?.id) return fail("帖子已切换，未保存");
-            try {
-              const sent=await submitCollage(article,target,collageFileName(extra.name||collageName),{...collageExtra,...extra},null);
-              if (!sent.ok) fail("保存失败");
-            } catch(error){fail("保存失败");log("拼图保存失败",error?.message);}
-          },collageName);
+          openCategoryPanel([target],null,async choice=>{
+            // The category panel itself is built entirely from captured source
+            // information; saving does not depend on the original post staying mounted.
+            await submitCollage(article,target,collageFileName(choice.name||collageName),{...extra,...choice},null);
+          },collageName,extraSnapshot);
           return;
         }
-        const sent=await submitCollage(article,target,collageName,collageExtra,preview);
-        if (!sent.ok) fail("保存失败：" + String(sent.error||"").slice(0,32));
-      } catch (error) {
-        fail("拼图失败：" + String(error?.message||"未知原因").slice(0,42));
+        await submitCollage(article,target,collageName,extra,preview);
+      } catch(error) {
+        fail("拼图失败："+String(error?.message||"未知原因").slice(0,42));
         log("拼图后台处理失败",error?.message);
       } finally { busyCollageIds.delete(key); }
+
     });
 
     updateControls();
@@ -4792,21 +4834,29 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     foldersCache = result.data;
     return result.data;
   }
-  async function ensureAuthorFolder(rootId, profile) {
+  async function ensureAuthorFolder(rootId, profile, expectedEpoch) {
     const handle = validHandle(profile?.handle).toLowerCase();
     if (!rootId) throw new Error("尚未选择归档根目录");
     if (!handle) throw new Error("当前帖作者身份未确认，请手动选择目录");
-    const key = rootId + ":" + handle;
+    const key = rootId + ":" + handle + ":" + (expectedEpoch ?? library.epoch);
     if (authorFolderJobs.has(key)) return authorFolderJobs.get(key);
+    const verifyEpoch = async () => {
+      if (expectedEpoch === undefined) return;
+      await ensureCurrentLibrary();
+      if (library.epoch !== expectedEpoch) throw new Error("Eagle 库已切换，未创建作者目录");
+    };
     const task = async () => {
+      await verifyEpoch();
       const root = folderAtId(await currentFolderTree(), rootId);
       if (!root || !Array.isArray(root.children)) throw new Error("选定根目录不在当前 Eagle 库中");
       const existing = authorChild(root, handle);
       if (existing?.id) return existing.id;
+      await verifyEpoch();
       const created = await apiPost("/api/folder/create", { folderName: authorFolderName(profile), parent: rootId });
       if (created?.status !== "success") throw new Error("Eagle 创建作者目录失败");
       // Verify the new folder in the selected parent. Do not attempt another
       // create if the API accepted it but a receipt is missing or ambiguous.
+      await verifyEpoch();
       const updated = folderAtId(await currentFolderTree(), rootId);
       if (!updated || !Array.isArray(updated.children)) throw new Error("创建请求已接受，但根目录尚未确认");
       const child = authorChild(updated, handle);
@@ -4820,18 +4870,18 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     return promise;
   }
   async function prepareSaveExtra(extra, article) {
-    if (extra?.folderPrepared || !getCfg("authorFolderEnabled")) return extra;
+    if (extra?.folderPrepared || !(extra?.authorFolderEnabled ?? getCfg("authorFolderEnabled"))) return extra;
     if (extra && Object.prototype.hasOwnProperty.call(extra, "folderId") && !extra.autoAuthorFolder) return extra;
     if (extra?.derivedSources?.length > 1) throw new Error("多个原帖的拼图需手动选择归档目录");
-    const rootId = String(getCfg("authorRootId") || "");
-    const folderId = await ensureAuthorFolder(rootId, authorProfileFor(article, extra?.mediaSource || getStatusInfo(article)));
+    const rootId = String((extra?.authorRootId ?? getCfg("authorRootId")) || "");
+    const folderId = await ensureAuthorFolder(rootId, extra?.authorProfile || authorProfileFor(article, extra?.mediaSource || getStatusInfo(article)),extra?.collage ? extra.libraryEpoch : undefined);
     return { ...extra, folderId, folderPrepared: true };
   }
   function derivedSourcesNote(sources) {
     return sources?.length > 1 ? actionText("拼图素材来源：", "Collage media sources:") + "\n" + sources.join("\n") : "";
   }
 
-  function openCategoryPanel(targets, article, onConfirm, previewName) {
+  function openCategoryPanel(targets, article, onConfirm, previewName, snapshot) {
     closeEaglePanels();
 
     const mask = el("div", "eagle-panel-mask");
@@ -4878,8 +4928,8 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     folderSelect.appendChild(folderBtn);
     folderSelect.appendChild(folderMenu);
     card.appendChild(mkField("文件夹", folderSelect));
-    const chosenAuthorName = targets.length === 1 ? authorFolderName(authorProfileFor(article, targets[0].sourceStatus || getStatusInfo(article))) : "";
-    const authorOption = getCfg("authorFolderEnabled") ? { id: AUTO_AUTHOR_FOLDER, name: chosenAuthorName ? "按作者归档：" + chosenAuthorName : "分别按素材原作者自动归档" } : null;
+    const chosenAuthorName = targets.length === 1 ? authorFolderName(snapshot?.authorProfile || authorProfileFor(article, targets[0].sourceStatus || getStatusInfo(article))) : "";
+    const authorOption = (snapshot?.authorFolderEnabled ?? getCfg("authorFolderEnabled")) ? { id: AUTO_AUTHOR_FOLDER, name: chosenAuthorName ? "按作者归档：" + chosenAuthorName : "分别按素材原作者自动归档" } : null;
     let folderValue = authorOption ? AUTO_AUTHOR_FOLDER : "";
     let folderOptions = [{ id: "", name: "不指定（存到「全部」）" }];
     function renderFolderMenu() {
@@ -5146,7 +5196,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     anno.placeholder = "添加备注（可选）";
     // Preview the automatic note (translation when X is showing one) so the
     // save panel shows exactly what will be stored; the user can still edit it.
-    const autoNote = article ? [annotationTextOf(article, "", targets.length === 1 ? targets[0].sourceStatus : null), derivedSourcesNote(targets.length === 1 ? targets[0].derivedSources : null)].filter(Boolean).join("\n\n") : "";
+    const autoNote = snapshot?.annotation ?? (article ? [annotationTextOf(article, "", targets.length === 1 ? targets[0].sourceStatus : null), derivedSourcesNote(targets.length === 1 ? targets[0].derivedSources : null)].filter(Boolean).join("\n\n") : "");
     const mixedSources = targets.length > 1 && targets.some((target) => target.sourceStatus);
     if (autoNote) anno.value = autoNote;
     card.appendChild(mkField("备注", anno));
@@ -5349,6 +5399,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
             if (rec.removedNodes.length) { removed = true; if (queueArticleNode(rec.target)) queued = true; }
           }
           if (removed) pruneBarObservers();
+          if ((removed || queued) && savePreviewOwnerValid && savePreviewOwner) scheduleSavePreviewPosition();
           if (queued) scheduleMediaScan(220);
         });
         scanObserver.observe(document.documentElement, {

@@ -50,5 +50,5 @@ node tests/run-browser-fixtures.cjs "C:/Program Files (x86)/Microsoft/Edge/Appli
 
 - browser-lazy-video.html: 保存按钮随明确视频占位出现，不主动播放、不跨内容警告；原始高质量 MP4 / 图片 URL 与缓存预览分离；作者标签仅在设置启用时加入。
 - browser-action-layout.html: 小号提示文字、Edit image 框尺寸/内边距和底边、媒体区域悬浮、不覆盖收藏工具栏、设置独立展开。
-- browser-collage-flow.html: 点击保存即关闭、原图下载与 PNG 后台合成、失败无半成品、精确库回执、无自动拼图标签、规范原帖 URL。
+- browser-collage-flow.html: 点击保存即关闭、原图下载与 PNG 后台合成、失败无半成品、精确库回执、无自动拼图标签、规范原帖 URL。删除/复用 DOM 后继续合成并核验快照、晚到回执与禁止重复启动；原库切换时不提交；显式分类对话框也使用快照。
 - browser-polish-flow.html: 提交与导入待确认只有安静动效；滚动离屏立即自然消失，回执确认独立继续。
