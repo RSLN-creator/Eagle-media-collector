@@ -2,7 +2,7 @@
 // @name         Save Twitter/X Media to Eagle
 // @name:zh-CN   Twitter/X 媒体收藏到 Eagle
 // @namespace    https://github.com/Frostleaf0929/Eagle-media-collector
-// @version      3.6.9.8
+// @version      3.7.0
 // @description  Add an Eagle button to the tweet action bar: one click saves the original video/images into Eagle. Visual settings panel, custom filename template with sequence numbers, optional categorize dialog, jump-to-Eagle links.
 // @description:zh-CN  在推文操作栏加 Eagle 按钮，一键把原视频/原图存进 Eagle；可视化设置面板、自定义文件名与序号、可选分类面板、可跳转 Eagle
 // @author       Frostleaf0929
@@ -75,6 +75,9 @@
     originalAndTranslation: true,
     // Panel appearance. Independent from the browser/X theme; default light.
     darkMode: false,
+    hidePromoted: false,
+    notificationMode: "both", // v3.6.x always requested both native and custom notices
+    actionLanguage: "zh-CN",
     nameTemplate: DEFAULT_TEMPLATE,
     lastFolderId: "",
     lastTags: "",
@@ -102,6 +105,17 @@
       else localStorage.setItem("eagle_save_" + k, JSON.stringify(v));
     } catch (e) {}
   }
+
+  function notificationMode() {
+    const mode = getCfg("notificationMode");
+    // No notification preference existed in the supported 3.6.x release.
+    // Missing/unknown values preserve the prior both-notices behavior.
+    if (mode === false) return "custom"; // legacy boolean treated as native disabled
+    return ["custom", "official", "both"].includes(mode) ? mode : "both";
+  }
+  function customNotice() { return notificationMode() !== "official"; }
+  function officialNotice() { return notificationMode() !== "custom"; }
+  function actionText(zh, en) { return getCfg("actionLanguage") === "en" ? en : zh; }
 
   // One-time migration: v3.0 appended [{status-id}] to the default template.
   // Upgrade only unchanged legacy defaults; never overwrite custom templates.
@@ -489,6 +503,53 @@
       out.push(art);
     }
     return out;
+  }
+
+  // X labels paid placements "Ad" / "Promoted". Never infer advertising
+  // from the author's name, post text, a link, or an ordinary sponsored hashtag.
+  const AD_LABELS = new Set(["ad", "promoted", "广告", "廣告", "推广", "推廣", "広告", "werbung", "publicité", "publicidad", "anúncio", "광고"]);
+  const AD_MARK = '[data-testid="promotedIndicator"], [data-testid="promotedLabel"], [data-testid="adLabel"], [data-testid="advertisementLabel"], [data-promoted="true"], [data-ad="true"]';
+  function isPromotedArticle(article) {
+    if (!article) return false;
+    const ownId = getStatusInfo(article)?.id || "";
+    const ownedLabel = (n) => !isInQuotedTweet(n, article) && !isInForeignStatusCard(n, article, ownId) &&
+      !n.closest('[data-testid="tweetText"], [id$="-text"], [data-testid="User-Name"], [id$="-author"], a');
+    try {
+      if (article.matches(AD_MARK)) return true;
+      if (Array.from(article.querySelectorAll(AD_MARK)).some(ownedLabel)) return true;
+      for (const label of article.querySelectorAll('span,[aria-label]')) {
+        const text = String(label.getAttribute("aria-label") || label.textContent || "").trim().toLowerCase();
+        if (!AD_LABELS.has(text) || !ownedLabel(label)) continue;
+        if (label.closest('[data-testid="placementTracking"], [data-testid="socialContext"]')) return true;
+        // Current timeline badge is near the post's overflow menu, not in its
+        // body. Require this structural corroboration for a plain text badge.
+        let n = label.parentElement;
+        for (let depth = 0; n && n !== article && depth < 3; depth++, n = n.parentElement) {
+          if (n.querySelector('[data-testid="caret"]') && !n.querySelector('[data-testid="tweetText"], [id$="-text"]')) return true;
+        }
+      }
+    } catch (e) {}
+    return false;
+  }
+  function promotedHost(article) {
+    const cell = article.closest('[data-testid="cellInnerDiv"]');
+    if (!cell) return article;
+    const top = new Set(Array.from(cell.querySelectorAll('article,[role="article"]')).map(postRoot).filter((r) => r && !isNestedPostRoot(r)));
+    return top.size === 1 ? cell : article;
+  }
+  function applyPromotedVisibility(article) {
+    if (!getCfg("hidePromoted")) { article.closest(".eagle-promoted-hidden")?.classList.remove("eagle-promoted-hidden"); return false; }
+    const host = promotedHost(article);
+    const hidden = isPromotedArticle(article);
+    const cell = article.closest('[data-testid="cellInnerDiv"]');
+    if (cell && cell !== host) cell.classList.remove("eagle-promoted-hidden");
+    host.classList.toggle("eagle-promoted-hidden", hidden);
+    if (host !== article) article.classList.remove("eagle-promoted-hidden");
+    return hidden;
+  }
+  function refreshPromotedVisibility() {
+    for (const node of document.querySelectorAll(".eagle-promoted-hidden")) node.classList.remove("eagle-promoted-hidden");
+    injectAll();
   }
 
   // Show an independent save button inside recognized quote cards.
@@ -1017,7 +1078,7 @@
     const website = status?.url ? status.url + (extra?.collage ? COLLAGE_LINK_HASH : "") : "";
     // Keep Eagle's native download notification; the in-page preview is only an
     // immediate cached cue and must not replace the user's native feedback.
-    const payload = { url: url, name: name, notification: true };
+    const payload = { url: url, name: name, notification: officialNotice() };
     if (website) payload.website = website;
     else log("来源链接缺失：未识别到当前帖子的状态链接");
     if (extra && extra.folderId) payload.folderId = extra.folderId;
@@ -1432,7 +1493,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
   transform:translateY(-2px); transition:opacity .12s ease,transform .12s ease;
   width:max-content; max-width:min(260px,calc(100vw - 16px));
   padding:calc(var(--spacing,4px) * 1) calc(var(--spacing,4px) * 2);
-  border-radius:calc(var(--spacing,4px) * 1.5);
+  border-radius:999px;
   background:var(--x-tooltip-bg,#0f1419); color:var(--x-tooltip-fg,#fff);
   font-family:var(--x-font-sans,TwitterChirp,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif);
   font-weight:500;
@@ -1560,6 +1621,8 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
 .eagle-settings .eagle-btn.primary:hover{ background:var(--x-btn-brand-hover,var(--x-btn-brand,#1D9BF0)); }
 .eagle-settings .eagle-btn.ghost{ background:transparent; color:var(--x-fg-primary,#0f1419); border-color:var(--x-border-hover,rgba(128,128,128,.35)); }
 .eagle-settings .eagle-btn.ghost:hover{ background:var(--x-btn-ghost-hover,rgba(128,128,128,.08)); border-color:var(--x-border-active,rgba(128,128,128,.55)); color:var(--x-fg-primary,#0f1419); }
+.eagle-settings .eagle-choice{ max-width:50%; background:var(--x-bg-primary,#fff); color:var(--x-fg-primary,#0f1419); border:1px solid var(--x-border-hover,#cfd9de); border-radius:999px; padding:7px 10px; font:inherit; }
+.eagle-settings .eagle-choice:focus-visible{ outline:2px solid var(--x-fg-brand,#1d9bf0); outline-offset:2px; }
 
 /* ===== Panel theme switch (independent from X/browser theme) ===== */
 .eagle-panel.eagle-theme-light{
@@ -1702,13 +1765,14 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
 .eagle-save-preview{
   position:fixed; z-index:2147483500; pointer-events:none;
   opacity:0; visibility:hidden; transform:translateY(4px);
-  transition:opacity .14s ease,transform .14s ease;
+  transition:opacity .18s ease,transform .18s ease,visibility .18s;
   max-width:min(300px,calc(100vw - 16px)); padding:8px; border-radius:12px;
   background:rgba(15,20,25,.94); color:#fff;
   box-shadow:0 10px 30px rgba(0,0,0,.3);
   font:12px/1.3 system-ui,"Segoe UI","Microsoft YaHei",sans-serif;
 }
 .eagle-save-preview.show{ opacity:1; visibility:visible; transform:none; }
+.eagle-promoted-hidden{ display:none !important; }
 .eagle-sp-thumbs{ display:flex; align-items:center; justify-content:center; min-height:58px; padding:0 2px; }
 .eagle-sp-thumb{
   position:relative; width:58px; height:58px; flex:0 0 auto; overflow:hidden; border-radius:8px;
@@ -1741,9 +1805,10 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
   white-space:nowrap; -webkit-tap-highlight-color:transparent;
 }
 .eagle-media-action svg{ width:14px; height:14px; flex:0 0 14px; }
-.eagle-media-action span{ max-width:0; opacity:0; overflow:hidden; transition:max-width .14s ease,opacity .14s ease; }
-.eagle-media-action:hover,.eagle-media-action:focus-visible{ gap:5px; background:rgba(15,20,25,.96); }
-.eagle-media-action:hover span,.eagle-media-action:focus-visible span{ max-width:90px; opacity:1; }
+.eagle-media-action span{ display:none; }
+.eagle-media-action:hover,.eagle-media-action:focus-visible{ background:rgba(15,20,25,.96); }
+.eagle-media-action:hover svg,.eagle-media-action:focus-visible svg{ display:none; }
+.eagle-media-action:hover span,.eagle-media-action:focus-visible span{ display:inline; }
 .eagle-media-action:focus-visible{ outline:2px solid #1D9BF0; outline-offset:2px; }
 .eagle-media-action.eagle-saved{ color:#21d49a; }
 .eagle-collage-fab,.eagle-quote-fab{
@@ -1757,7 +1822,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
 .eagle-panel.eagle-collage-panel{ width:760px; max-width:94vw; max-height:92vh; overflow:auto; }
 .eagle-collage-panel .eagle-panel-head{ justify-content:space-between; }
 .eagle-collage-close{
-  width:30px; height:30px; border:0; border-radius:999px; background:transparent; cursor:pointer;
+  width:30px; height:30px; padding:0; display:inline-grid; place-items:center; border:0; border-radius:999px; background:transparent; cursor:pointer;
   color:var(--x-fg-secondary,#536471); font:20px/1 system-ui,sans-serif;
 }
 .eagle-collage-close:hover{ background:rgba(128,128,128,.12); color:var(--x-fg-primary,#0f1419); }
@@ -1903,6 +1968,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     if (!btn) return;
     clearTimeout(btn._eagleTipTimer);
     setButtonTip(btn, text);
+    if (!customNotice()) return;
     showTipNow(btn, text);
     btn._eagleTipTimer = setTimeout(() => {
       btn._eagleTipTimer = null;
@@ -1986,6 +2052,8 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
   let savePreviewTimer = null;
   let savePreviewOwner = null;
   let savePreviewSeq = 0;
+  let savePreviewAwayTimer = null;
+  let savePreviewFrame = 0;
 
   function ensureSavePreview() {
     if (!savePreviewEl || !savePreviewEl.isConnected) {
@@ -2000,7 +2068,14 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
   function placeSavePreview(anchor) {
     if (!savePreviewEl || !savePreviewEl.classList.contains("show")) return;
     const rect = anchor && anchor.isConnected ? anchor.getBoundingClientRect() : null;
-    if (!rect || !(rect.width > 0 && rect.height > 0)) return;
+    if (!rect || !(rect.width > 0 && rect.height > 0) || rect.bottom <= 0 || rect.top >= innerHeight || rect.right <= 0 || rect.left >= innerWidth) {
+      // Keep the last position during a short grace period rather than pinning
+      // a stale notice against the edge of the viewport on every scroll.
+      if (!savePreviewAwayTimer) savePreviewAwayTimer = setTimeout(() => hideSavePreview(0), 2500);
+      return;
+    }
+    clearTimeout(savePreviewAwayTimer);
+    savePreviewAwayTimer = null;
     const box = savePreviewEl.getBoundingClientRect();
     const left = Math.min(Math.max(8, rect.left + rect.width / 2 - box.width / 2), Math.max(8, innerWidth - box.width - 8));
     let top = rect.top - box.height - 10;
@@ -2010,9 +2085,20 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     savePreviewEl.style.top = Math.round(top) + "px";
   }
 
+  function scheduleSavePreviewPosition() {
+    if (savePreviewFrame) return;
+    savePreviewFrame = requestAnimationFrame(() => {
+      savePreviewFrame = 0;
+      placeSavePreview(savePreviewOwner);
+    });
+  }
+
   function showSavePreview(anchor, article, targets, label) {
     clearTimeout(savePreviewTimer);
+    clearTimeout(savePreviewAwayTimer);
+    savePreviewAwayTimer = null;
     savePreviewSeq++;
+    if (!customNotice()) return;
     const box = ensureSavePreview();
     box.innerHTML = "";
     savePreviewOwner = anchor && anchor.nodeType === 1 ? anchor : null;
@@ -2050,6 +2136,8 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
   function hideSavePreview(delay) {
     clearTimeout(savePreviewTimer);
     const hide = () => {
+      clearTimeout(savePreviewAwayTimer);
+      savePreviewAwayTimer = null;
       if (savePreviewEl) savePreviewEl.classList.remove("show");
       savePreviewOwner = null;
       savePreviewSeq++;
@@ -2061,17 +2149,18 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
   // Only the request that painted this preview may replace its contents or
   // schedule its dismissal. A later click owns the shared panel immediately.
   function beginSavePreview(anchor, article, targets, label) {
+    if (!customNotice()) return { current: () => false, replace() {}, status() {} };
     showSavePreview(anchor, article, targets, label);
     let token = savePreviewSeq;
     return {
       current: () => token === savePreviewSeq,
       replace(next, text) {
-        if (token !== savePreviewSeq) return;
+        if (token !== savePreviewSeq || !customNotice()) return;
         showSavePreview(anchor, article, next, text);
         token = savePreviewSeq;
       },
       status(text, delay) {
-        if (token !== savePreviewSeq) return;
+        if (token !== savePreviewSeq || !customNotice()) return;
         updateSavePreview(text);
         if (delay != null) hideSavePreview(delay);
       },
@@ -2499,6 +2588,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
 
   function injectOneArticle(art) {
     if (!art || !art.isConnected || isNestedPostRoot(postRoot(art))) return;
+    if (applyPromotedVisibility(art)) return;
     bindCollageTrigger(art);
     const hasQuote = syncQuoteButtons(art);
     const existing = ownedWrap(art);
@@ -2730,6 +2820,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
            This made saves look partial and let one slow item delay the rest.
          Submit everything first, then confirm together so one click submits all. */
     for (let i = 0; i < total; i++) {
+      preview.status(actionText("正在提交 " + (i + 1) + " / " + total, "Submitting " + (i + 1) + " / " + total));
       const plan = plans[i];
       const result = await submitOne(plan.url, plan.name, extra, article);
       results.push({ ...plan, item: null, error: result.started ? null : result.error || "提交失败" });
@@ -2737,12 +2828,13 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     }
 
     const failedSubmit = results.filter((r) => r.error);
+    if (total > failedSubmit.length) preview.status(actionText((total - failedSubmit.length) + " 项已提交 · 等待 Eagle 下载确认", (total - failedSubmit.length) + " submitted · awaiting Eagle import"));
     log("提交阶段完成：成功 " + (total - failedSubmit.length) + " / " + total);
     let likeOutcome = "";
     if (getCfg("likeOnSave") && results.some((r) => !r.error)) likeOutcome = likeCurrentPost(article);
 
     /* Phase 2: confirm concurrently with one shared deadline (Eagle returns 200 async).
-       The page preview mirrors progress; Eagle's native notification reports completion. */
+       The in-page preview reports only observed states. Native notice is a client request, not a receipt. */
     await confirmAll(results, saveStatus, excludedKeys);
 
     btn.classList.remove("eagle-busy");
@@ -3332,10 +3424,10 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
 
   function ensureCollageFab() {
     if (collageFab && collageFab.isConnected) return collageFab;
-    collageFab = el("button", "eagle-media-action eagle-collage-fab", COLLAGE_SVG + "<span>拼图</span>");
+    collageFab = el("button", "eagle-media-action eagle-collage-fab", COLLAGE_SVG + "<span>" + actionText("拼图", "Collage") + "</span>");
     collageFab.id = "eagle-collage-fab";
     collageFab.type = "button";
-    collageFab.setAttribute("aria-label", "拼接本帖图片（Alt+Shift+G）");
+    collageFab.setAttribute("aria-label", actionText("拼接本帖图片（Alt+Shift+G）", "Stitch post images (Alt+Shift+G)"));
     collageFab.addEventListener("pointerenter", () => {
       clearTimeout(collageHideTimer);
     });
@@ -3395,6 +3487,8 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     collageFabArticle = article;
     collageFabContainer = container;
     const fab = ensureCollageFab();
+    fab.querySelector("span").textContent = actionText("拼图", "Collage");
+    fab.setAttribute("aria-label", actionText("拼接本帖图片（Alt+Shift+G）", "Stitch post images (Alt+Shift+G)"));
     fab.classList.add("show");
     positionCollageFab();
     return true;
@@ -3892,6 +3986,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     body.appendChild(card2);
 
     const switchMap = {};
+    const choiceMap = {};
     const addSwitch = (card, key, title, desc, after) => {
       const row = rowSwitch(title, desc, getCfg(key), (v) => {
         setCfg(key, v);
@@ -3900,6 +3995,24 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
       switchMap[key] = row.querySelector("input");
       card.appendChild(row);
     };
+    const addChoice = (card, key, title, desc, options, current, after) => {
+      const row = el("div", "eagle-row");
+      const text = el("div", "txt");
+      text.appendChild(el("div", "ttl", escapeHtml(title)));
+      if (desc) text.appendChild(el("div", "desc", escapeHtml(desc)));
+      row.appendChild(text);
+      const select = el("select", "eagle-choice");
+      select.setAttribute("aria-label", title);
+      select.dataset.eagleSetting = key;
+      for (const [value, label] of options) {
+        const option = document.createElement("option");
+        option.value = value; option.textContent = label; select.appendChild(option);
+      }
+      select.value = current();
+      select.addEventListener("change", () => { setCfg(key, select.value); if (after) after(); hint.textContent = "已保存"; });
+      choiceMap[key] = { select, current };
+      row.appendChild(select); card.appendChild(row);
+    };
 
     /* Appearance card. */
     const cardAppearance = el("div", "eagle-card");
@@ -3907,10 +4020,16 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     addSwitch(cardAppearance, "darkMode", "深色模式",
       "开启后设置面板和保存前选择文件夹面板使用深色外观；默认关闭（浅色）。",
       () => applyPanelTheme(panel));
+    addChoice(cardAppearance, "actionLanguage", "浮动操作语言", "拼图、引用保存等浮动操作文字；默认简体中文。", [["zh-CN", "简体中文"], ["en", "English"]],
+      () => getCfg("actionLanguage") === "en" ? "en" : "zh-CN", () => { hideCollageFab(); hideQuoteFab(); });
     body.appendChild(cardAppearance);
 
     /* Card 3: behavior. */
     const card3 = el("div", "eagle-card");
+    card3.appendChild(el("div", "eagle-card-title", "收藏与浏览"));
+    addChoice(card3, "notificationMode", "保存通知", "网页通知显示实际提交与入库确认；Eagle 原生通知由客户端决定，可能因版本或设置不同。", [["custom", "仅网页"], ["official", "仅 Eagle"], ["both", "两者"]],
+      notificationMode, () => { if (!customNotice()) { hideSavePreview(0); hideButtonTip(); } });
+    addSwitch(card3, "hidePromoted", "隐藏广告帖子", "仅隐藏带明确广告标记的帖子；不按正文关键词过滤，可随时恢复。", refreshPromotedVisibility);
     addSwitch(card3, "askCategory", "保存前选择文件夹", "点击后先选文件夹、标签和备注。");
     addSwitch(card3, "preventResave", "防止重复下载",
       "开启后，已保存的条目再次点击不会重复保存；关闭后可再次保存（便于测试）。");
@@ -3973,6 +4092,8 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
       }
       tpl.value = DEFAULT_TEMPLATE;
       for (const [key, inp] of Object.entries(switchMap)) inp.checked = !!getCfg(key);
+      for (const { select, current } of Object.values(choiceMap)) select.value = current();
+      refreshPromotedVisibility();
       applyPanelTheme(panel);
       const cur = currentSegKey();
       segEls.forEach((x) => {
@@ -4460,6 +4581,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     let queued = false;
     const candidates = [];
     try {
+      if (node.closest('.eagle-bar-wrap,.eagle-panel-mask,.eagle-save-preview,.eagle-media-action')) return false;
       if (node.matches('article,[role="article"]')) candidates.push(node);
       const anc = node.closest && node.closest('article,[role="article"]');
       if (anc) candidates.push(anc);
@@ -4532,14 +4654,15 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
           let removed = false;
           for (const rec of records) {
             if (rec.type === "attributes") { if (queueArticleNode(rec.target)) queued = true; continue; }
+            if (rec.type === "characterData") { if (queueArticleNode(rec.target.parentElement)) queued = true; continue; }
             for (const node of rec.addedNodes) if (queueArticleNode(node)) queued = true;
-            if (rec.removedNodes.length) removed = true;
+            if (rec.removedNodes.length) { removed = true; if (queueArticleNode(rec.target)) queued = true; }
           }
           if (removed) pruneBarObservers();
           if (queued) scheduleMediaScan(220);
         });
         scanObserver.observe(document.documentElement, {
-          childList: true, subtree: true, attributes: true, attributeFilter: ["src"],
+          childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["src", "data-testid", "data-promoted", "data-ad", "aria-label"],
         });
       } catch (e) { scanObserver = null; }
     }
@@ -4598,7 +4721,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
   }
 
   function boot() {
-    log("脚本已加载 v3.6.9.8");
+    log("脚本已加载 v3.7.0");
     injectCSS();
     loadLibraryIndex();
     runMediaScan();
@@ -4609,7 +4732,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
       resizeTimer = setTimeout(() => {
         refreshOwnedMetrics();
         if (eagleTipOwner && eagleTipEl) placeTipBubble(eagleTipOwner, eagleTipEl);
-        placeSavePreview(savePreviewOwner);
+        scheduleSavePreviewPosition();
         scheduleCollagePosition();
         scheduleQuotePosition();
       }, 150);
@@ -4624,7 +4747,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     });
     window.addEventListener("scroll", () => {
       hideButtonTip();
-      placeSavePreview(savePreviewOwner);
+      scheduleSavePreviewPosition();
       scheduleCollagePosition();
       scheduleQuotePosition();
     }, true);
