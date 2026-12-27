@@ -1,6 +1,39 @@
 /* Privileged background. Never accessible to page scripts directly. */
 "use strict";
 const inFlight = new Set();
+const blobReads=new Set();
+const sizeError=code=>Object.assign(Error(code),{code});
+async function streamOriginalBlob(res,sendChunk,signal){
+  if(!res.ok)return 0; // preserve status/Retry-After; do not download an error body
+  const limit=EaglePolicy.BLOB_RESPONSE_LIMIT,chunkBytes=EaglePolicy.BLOB_CHUNK_BYTES;
+  const declared=Number(res.headers.get("content-length"));
+  if(declared>limit)throw sizeError("image-size");
+  if(!res.body?.getReader)throw Error("No response stream");
+  const reader=res.body.getReader();
+  let staging=new Uint8Array(chunkBytes),used=0,length=0,sequence=0,forwarded=0;
+  async function flush(){
+    if(!used)return;
+    const buffer=used===chunkBytes?staging.buffer:staging.slice(0,used).buffer;
+    await sendChunk(sequence++,forwarded,buffer); // one outstanding message, backpressure
+    forwarded+=buffer.byteLength;
+    staging=new Uint8Array(chunkBytes);used=0;
+  }
+  try{
+    for(;;){
+      if(signal.aborted)throw Error("Image stream cancelled");
+      const {done,value}=await reader.read();if(done)break;
+      length+=value.byteLength;if(length>limit)throw sizeError("image-size");
+      for(let at=0;at<value.byteLength;){
+        const take=Math.min(chunkBytes-used,value.byteLength-at);
+        staging.set(value.subarray(at,at+take),used);used+=take;at+=take;
+        if(used===chunkBytes)await flush();
+      }
+    }
+    await flush();
+    if(forwarded!==length)throw sizeError("image-stream");
+    return length;
+  }finally{try{reader.releaseLock();}catch{}}
+}
 const menuIds = {snapshot:"eagle-native-snapshot"};
 const archiveLocks=new EagleArchiveLocks(EaglePolicy.lockKey);
 const menuPatterns = [...EaglePolicy.PAGE_HOSTS].map(host=>"https://"+host+"/*");
@@ -20,12 +53,27 @@ browser.runtime.onConnect.addListener(port=>{
   let used=false,closed=false,controller=new AbortController();
   port.onDisconnect.addListener(()=>{closed=true;controller.abort();});
   const send=value=>{if(!closed)try{port.postMessage(value);}catch{}};
+  let ack=null;
+  function sendChunk(sequence,offset,data){
+    return new Promise((resolve,reject)=>{
+      const signal=controller.signal;
+      function cleanup(){signal.removeEventListener("abort",aborted);ack=null;}
+      function aborted(){cleanup();reject(Error("Image stream cancelled"));}
+      if(closed||signal.aborted){reject(Error("Image stream cancelled"));return;}
+      ack={sequence,received:offset+data.byteLength,complete:()=>{cleanup();resolve();}};
+      signal.addEventListener("abort",aborted,{once:true});
+      try{port.postMessage({kind:"chunk",sequence,offset,data});}
+      catch(error){cleanup();reject(error);}
+    });
+  }
   port.onMessage.addListener(async message=>{
-    if(used||closed)return;
+    if(closed)return;
+    if(used){if(ack&&message?.kind==="ack"&&message.sequence===ack.sequence&&message.received===ack.received)ack.complete();return;}
     used=true;let timer,timedOut=false;
     try{
       const req=EaglePolicy.request(message);
       if(inFlight.size>=16)throw Error("Collector queue full");
+      if(req.blob){if(blobReads.size>=2)throw sizeError("image-busy");blobReads.add(port);}
       inFlight.add(port);
       timer=setTimeout(()=>{timedOut=true;controller.abort();},req.timeout);
       const res=await fetch(req.url,{
@@ -33,6 +81,7 @@ browser.runtime.onConnect.addListener(port=>{
         headers:req.method==="POST"?{"Content-Type":"application/json"}:{Accept:req.binary?"image/*,*/*;q=0.8":"application/json"},
         signal:controller.signal
       });
+      if(req.blob){if(res.url!==req.url)throw sizeError("image-stream");const length=await streamOriginalBlob(res,sendChunk,controller.signal);send({kind:"result",response:{status:res.status,responseHeaders:[...res.headers].map(([k,v])=>k+": "+v).join("\r\n"),length}});return;}
       if(!res.body?.getReader)throw Error("No response stream");
       const reader=res.body.getReader(),parts=[];let length=0,last=0;
       try{
@@ -40,7 +89,7 @@ browser.runtime.onConnect.addListener(port=>{
           const {done,value}=await reader.read();
           if(done)break;
           length+=value.byteLength;
-          if(length>EaglePolicy.RESPONSE_LIMIT)throw Error("Response too large");
+          if(length>EaglePolicy.RESPONSE_LIMIT)throw sizeError("response-size");
           parts.push(value);
           if(req.binary&&Date.now()-last>120){send({kind:"progress",loaded:length});last=Date.now();}
         }
@@ -51,8 +100,8 @@ browser.runtime.onConnect.addListener(port=>{
       if(req.binary)send({kind:"progress",loaded:length});
       send({kind:"result",response:{status:res.status,responseHeaders,
         ...(req.binary?{response:bytes.buffer}:{responseText:new TextDecoder().decode(bytes)})}});
-    }catch{send({kind:timedOut?"timeout":"error"});}
-    finally{clearTimeout(timer);controller.abort();inFlight.delete(port);}
+    }catch(error){send({kind:timedOut?"timeout":"error",code:["image-size","image-busy","response-size","image-stream"].includes(error?.code)?error.code:null});}
+    finally{clearTimeout(timer);controller.abort();inFlight.delete(port);blobReads.delete(port);}
   });
 });
 const captures=new Set(),pendingReceipts=new Map(),latestByTab=new Map();

@@ -102,6 +102,19 @@ once('min-height:22px;\n  padding:3px 8px;','min-height:19px;\n  padding:3px 8px
 once('  font-size:12px;\n  line-height:1.4;\n  white-space:normal;', '  font-size:11px;\n  line-height:1.3;\n  white-space:normal;');
 once('    bubble.style.top = Math.round(edge + 2 + br.height <= innerHeight - 2 ? edge + 2 : Math.max(2, r.top - (Math.max(r.height, ring) - r.height) / 2 - br.height - 2)) + "px";','    const gap=nativeTipGap;\n    bubble.style.top = Math.round(edge + gap + br.height <= innerHeight - 2 ? edge + gap : Math.max(2, r.top - (Math.max(r.height, ring) - r.height) / 2 - br.height - gap)) + "px";');
 once('    bubble.style.top = Math.round(edge + gap + br.height <= innerHeight - 2 ? edge + gap : Math.max(2, r.top - (Math.max(r.height, ring) - r.height) / 2 - br.height - gap)) + "px";','    const down=edge+gap,up=r.top-(Math.max(r.height,ring)-r.height)/2-br.height-gap;\n    const positions=[down,up].filter(top=>top>=2&&top+br.height<=innerHeight-2&&!nativeNoticeCollision(left,top,br.width,br.height));\n    if(!positions.length){bubble.classList.remove("show");return false;}\n    bubble.style.top=Math.round(positions[0])+"px";');
+// Only collage original-image reads opt into the bounded streaming Blob
+// channel; normal Eagle API responses keep their existing 32 MiB limit.
+const collageBlobStart=code.indexOf("  function loadImageBlob("),collageBlobEnd=code.indexOf("  async function decodeImageBlob(",collageBlobStart);
+if(collageBlobStart<0||collageBlobEnd<=collageBlobStart)throw Error("Collage Blob anchor missing");
+let nativeBlobSource=code.slice(collageBlobStart,collageBlobEnd);
+function blobOnce(from,to){
+  if(!nativeBlobSource.includes(from)||nativeBlobSource.indexOf(from)!==nativeBlobSource.lastIndexOf(from))throw Error("Missing native Blob anchor "+from);
+  nativeBlobSource=nativeBlobSource.replace(from,()=>to);
+}
+blobOnce('responseType: "arraybuffer"','responseType: "blob"');
+blobOnce('if (!data || !data.byteLength) throw new Error("图片响应为空");\n                report(data.byteLength);\n                if (!settled) finish(null, new Blob([data]));','if(!(data instanceof Blob)||!data.size)throw new Error("图片响应为空");\n                report(data.size);\n                if(!settled)finish(null,data);');
+blobOnce('onerror: () => finish(new Error("图片下载失败"))','onerror: event => finish(new Error(event?.code==="image-size"?"单张原图超过 128 MiB，请单独保存原图":event?.code==="image-busy"?"原图下载正在进行，请稍后重试":event?.code==="image-stream"?"原图数据传输未完成，请重试":"图片下载失败"))');
+code=code.slice(0,collageBlobStart)+nativeBlobSource+code.slice(collageBlobEnd);
 // Native receipt wait shares only already completed, epoch-bound recent-page
 // reads. It does not add a poll or treat HTTP acceptance as a receipt.
 once("  async function confirmAll(results, statusInfo, excludedKeys) {", read(path.join(src,"native-receipt-wake.js"))+"\n  async function confirmAll(results, statusInfo, excludedKeys) {");

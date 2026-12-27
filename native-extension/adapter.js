@@ -33,19 +33,38 @@ const EagleAdapter = (() => {
     pendingSize=0;
   }
   function request(details){
-    let port,settled=false;
+    let port,settled=false,nextSequence=0,length=0;
+    const wantsBlob=details.responseType==="blob",parts=[];
     const finish=(kind,value)=>{
       if(settled)return;
-      settled=true;
+      settled=true;parts.length=0;
       try{port?.disconnect();}catch{}
       try{details[kind]?.(value);}catch{}
     };
     try{
       port=browser.runtime.connect({name:"eagle-api-v1"});
       port.onMessage.addListener(m=>{
-        if(m.kind==="progress"){if(!settled)details.onprogress?.({loaded:m.loaded});}
-        else if(m.kind==="result")finish("onload",m.response);
-        else finish(m.kind==="timeout"?"ontimeout":m.kind==="abort"?"onabort":"onerror");
+        if(settled)return;
+        if(m.kind==="chunk"){
+          const data=m.data;
+          if(!wantsBlob||m.sequence!==nextSequence||m.offset!==length||!(data instanceof ArrayBuffer)||!data.byteLength||data.byteLength>EaglePolicy.BLOB_CHUNK_BYTES||length+data.byteLength>EaglePolicy.BLOB_RESPONSE_LIMIT){
+            finish("onerror",{code:"image-stream"});return;
+          }
+          try{
+            // Keep immutable Blob parts rather than a full ArrayBuffer copy.
+            parts.push(new Blob([data]));length+=data.byteLength;
+            details.onprogress?.({loaded:length});
+            if(!settled)port.postMessage({kind:"ack",sequence:nextSequence++,received:length});
+          }catch{finish("onerror",{code:"image-stream"});}
+        }else if(m.kind==="progress"){
+          if(!wantsBlob)details.onprogress?.({loaded:m.loaded});
+        }else if(m.kind==="result"){
+          if(wantsBlob){
+            if(m.response?.length!==length||m.response?.response!==undefined){finish("onerror",{code:"image-stream"});return;}
+            try{finish("onload",{status:m.response.status,responseHeaders:m.response.responseHeaders,response:new Blob(parts)});}
+            catch{finish("onerror",{code:"image-stream"});}
+          }else finish("onload",m.response);
+        }else finish(m.kind==="timeout"?"ontimeout":m.kind==="abort"?"onabort":"onerror",{code:m.code||null});
       });
       port.onDisconnect.addListener(()=>finish("onerror"));
       port.postMessage({method:details.method,url:details.url,responseType:details.responseType,timeout:details.timeout,data:details.data});

@@ -184,8 +184,31 @@ class Handler(http.server.BaseHTTPRequestHandler):
  def respond(self,content,typ):
   self.send_response(200);self.send_header("Content-Type",typ);self.send_header("Content-Length",str(len(content)));self.end_headers();self.wfile.write(content)
  def obj(self,data):self.respond(json.dumps({"status":"success","data":data}).encode(),"application/json")
+ def large_png(self,i):
+  if os.environ.get("EAGLE_TEST_LARGE_REDIRECT"):
+   self.send_response(302);self.send_header("Location","/forbidden-fixture");self.send_header("Content-Length","0");self.end_headers();return
+  # Real PNG pixels with a large, ignorable ancillary chunk. Stream fixture
+  # bytes in 1 MiB blocks; never allocate a giant server-side copy.
+  from PIL import Image
+  import zlib
+  size=int(os.environ.get("EAGLE_TEST_LARGE_BYTES","37748736"))
+  if i==2 and not os.environ.get("EAGLE_TEST_LARGE_BOTH"):size=0
+  im=Image.new("RGB",(128,64),(30,130,200) if i==1 else (220,100,25));buf=io.BytesIO();im.save(buf,format="PNG");png=buf.getvalue()
+  if size==0:return self.respond(png,"image/png")
+  kind=b"rSLN";head=png[:-12]+struct.pack(">I",size)+kind;tail=png[-12:]
+  self.send_response(200);self.send_header("Content-Type","image/png");self.send_header("Content-Length",str(len(png)+size+12));self.end_headers()
+  block=b"\x00"*(1024*1024);crc=zlib.crc32(kind);remaining=size;sent_bytes=0
+  try:
+   self.wfile.write(head)
+   while remaining:
+    data=block[:min(remaining,len(block))];self.wfile.write(data);crc=zlib.crc32(data,crc);remaining-=len(data);sent_bytes+=len(data)
+   self.wfile.write(struct.pack(">I",crc&0xffffffff)+tail)
+   timings.append(("large-complete",str(i),sent_bytes))
+  except OSError:
+   timings.append(("large-cancel",str(i),sent_bytes))
  def do_GET(self):
   p=urllib.parse.urlparse(self.path);hits.append(("GET",p.path+"?"+p.query if p.path=="/fixtureTrace" else p.path))
+  if p.path=="/fixture-large-png":return self.large_png(int(urllib.parse.parse_qs(p.query)["i"][0]))
   if p.path=="/fixture-png":
    from PIL import Image,ImageDraw
    i=int(urllib.parse.parse_qs(p.query)["i"][0]);w,h=[(200,800),(800,200),(480,480),(400,300),(240,540),(840,240),(500,500)][i-1]
@@ -296,8 +319,21 @@ collector=(addon/"collector.js").read_text(encoding="utf8").replace('const EAGLE
 assert "http://localhost:41595" not in collector
 # Only the fixture install receives these real extension storage settings.
 bg=addon/"background.js"
-if not (os.environ.get("EAGLE_TEST_DEFAULTS_ONLY") or os.environ.get("EAGLE_TEST_TIMING_ONLY") or os.environ.get("EAGLE_TEST_GIF_ONLY") or os.environ.get("EAGLE_TEST_RECEIPT_WAKE_ONLY")):bg.write_text(bg.read_text(encoding="utf8")+'\n browser.runtime.onInstalled.addListener(()=>browser.storage.local.set({authorFolderEnabled:true,authorGroupEnabled:true,authorQuarterEnabled:true,authorRootId:"root",askCategory:false,rememberFolder:true,notificationMode:"both",showSavePostIcon:false}));\n',encoding="utf8")
+if not (os.environ.get("EAGLE_TEST_DEFAULTS_ONLY") or os.environ.get("EAGLE_TEST_TIMING_ONLY") or os.environ.get("EAGLE_TEST_GIF_ONLY") or os.environ.get("EAGLE_TEST_RECEIPT_WAKE_ONLY") or os.environ.get("EAGLE_TEST_LARGE_BLOB_ONLY")):bg.write_text(bg.read_text(encoding="utf8")+'\n browser.runtime.onInstalled.addListener(()=>browser.storage.local.set({authorFolderEnabled:true,authorGroupEnabled:true,authorQuarterEnabled:true,authorRootId:"root",askCategory:false,rememberFolder:true,notificationMode:"both",showSavePostIcon:false}));\n',encoding="utf8")
 bg.write_text(bg.read_text(encoding="utf8")+'\n browser.webRequest.onBeforeRequest.addListener(d=>{const m=d.url.match(/FixturePreview00([1-7])\\.jpg$/);if(m)return {redirectUrl:"'+origin+'/fixture-png?i="+m[1]};return {};},{urls:["https://pbs.twimg.com/media/FixturePreview00*.jpg"],types:["image"]},["blocking"]);\n',encoding="utf8")
+if os.environ.get("EAGLE_TEST_LARGE_BLOB_ONLY"):
+ # Only temporary test addon: policy still validates the original CDN URL;
+ # redirect the privileged original read to the synthetic loopback fixture
+ # after validation. No actual CDN, Eagle or extra production permission.
+ source=bg.read_text(encoding="utf8")
+ old='const res=await fetch(req.url,{'
+ new='const fixture=req.binary&&req.url.match(/FixturePreview00([12])\\.jpg(?:\\?|$)/);const res=await fetch(fixture?"'+origin+'/fixture-large-png?i="+fixture[1]:req.url,{'
+ assert source.count(old)==1
+ source=source.replace(old,new)
+ if 'res.url!==req.url' in source:
+  # The temporary route is still required to end at exactly its expected URL.
+  source=source.replace('res.url!==req.url','res.url!==(fixture?"'+origin+'/fixture-large-png?i="+fixture[1]:req.url)')
+ bg.write_text(source,encoding="utf8")
 p=subprocess.Popen([str(GECKO),"-headless","-no-remote","-new-instance","-profile",str(profile),"-marionette","-remote-allow-system-access","about:blank"],stdout=log,stderr=log,creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0),env={**os.environ,"MOZ_REMOTE_ALLOW_SYSTEM_ACCESS":"1"})
 try:
  m=Marionette(marionette_port)
@@ -621,6 +657,32 @@ try:
   print("PASS actual five-media inline rendered cover crop top/right, +2 half over last, slight overlaps, original URLs/no extra fetch",result,flush=True)
  if os.environ.get("EAGLE_TEST_INLINE_ONLY"):
   test_inline_preview();raise SystemExit(0)
+ if os.environ.get("EAGLE_TEST_LARGE_BLOB_ONLY"):
+  m.call("WebDriver:Navigate",{"url":origin+"/?post=503"})
+  poll(lambda:m.js("return [...document.querySelectorAll('#fixture-album img')].filter(i=>i.complete&&i.naturalWidth>0).length===2"),12)
+  poll(lambda:m.js("return !!document.querySelector(arguments[0])",[direct]),8)
+  point=m.js("let r=document.querySelector('#fixture-album img').getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]")
+  m.call("WebDriver:PerformActions",{"actions":[{"type":"pointer","id":"mouse","parameters":{"pointerType":"mouse"},"actions":[{"type":"pointerMove","duration":0,"origin":"viewport","x":int(point[0]),"y":int(point[1])}]}]})
+  poll(lambda:m.js("return !!document.querySelector('.eagle-collage-fab.show')"),8);pointer(".eagle-collage-fab")
+  poll(lambda:m.js("return !!document.querySelector('.eagle-collage-stage canvas')"),8)
+  before=len(sent);pointer(".eagle-panel-mask button.eagle-btn.primary")
+  expected=os.environ.get("EAGLE_TEST_LARGE_EXPECT","confirmed")
+  poll(lambda:m.js("return document.querySelector('.eagle-save-preview.show')?.dataset.previewState===arguments[0]",[expected]),40)
+  if expected=="confirmed":
+   from PIL import Image
+   assert len(sent)==before+1 and sent[-1]["url"].startswith("data:image/png;base64,")
+   picture=Image.open(io.BytesIO(base64.b64decode(sent[-1]["url"].split(",",1)[1]))).convert("RGB")
+   assert picture.size==(256,64),picture.size
+   assert picture.getpixel((5,5))==(30,130,200) and picture.getpixel((250,5))==(220,100,25)
+   assert any(x[0]=="large-complete" and x[2]>32*1024*1024 for x in timings),timings
+  else:
+   assert len(sent)==before,"incomplete collage was saved"
+   reason=m.js("return document.querySelector('.eagle-sp-announcement')?.textContent||''")
+   if os.environ.get("EAGLE_TEST_LARGE_REASON"):assert os.environ["EAGLE_TEST_LARGE_REASON"] in reason,reason
+   if os.environ.get("EAGLE_TEST_LARGE_REDIRECT"):assert not any(h[1]=="/forbidden-fixture" for h in hits)
+   print("LIMIT",reason,flush=True)
+  print("PASS large original collage fixture",expected,timings,flush=True)
+  raise SystemExit(0)
  if os.environ.get("EAGLE_TEST_RECEIPT_WAKE_ONLY"):
   for id in ("601","602","603"):
    m.call("WebDriver:Navigate",{"url":origin+"/?post="+id})

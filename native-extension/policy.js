@@ -6,6 +6,7 @@ const EaglePolicy = (() => {
   const FIXTURE_ORIGIN = ""; // explicitly replaced only in an isolated test build
   const REQUEST_LIMIT = 96 * 1024 * 1024;
   const RESPONSE_LIMIT = 32 * 1024 * 1024;
+  const BLOB_RESPONSE_LIMIT=128*1024*1024,BLOB_CHUNK_BYTES=1024*1024;
   const parse = value => { try { return new URL(value); } catch { return null; } };
   const permittedPage = value => {
     const u = parse(value);
@@ -38,13 +39,13 @@ const EaglePolicy = (() => {
     const u = parse(spec.url), method = spec.method;
     if (!u || u.username || u.password || u.hash) throw Error("Invalid URL");
     const timeout = Math.max(100, Math.min(60000, Number(spec.timeout)||30000));
-    if (u.origin === "https://pbs.twimg.com" && method === "GET" && media(u.href) && spec.responseType === "arraybuffer" && spec.data == null) {
-      return {url:u.href,method,timeout,binary:true,body:undefined};
+    if (u.origin === "https://pbs.twimg.com" && method === "GET" && media(u.href) && ["arraybuffer","blob"].includes(spec.responseType) && spec.data == null) {
+      return {url:u.href,method,timeout,binary:true,blob:spec.responseType==="blob",body:undefined};
     }
     if (u.origin !== API_ORIGIN) throw Error("Blocked destination");
     const keys = [...u.searchParams.keys()];
     if (method === "GET") {
-      if (spec.data != null || spec.responseType === "arraybuffer") throw Error("Invalid read");
+      if (spec.data != null || ["arraybuffer","blob"].includes(spec.responseType)) throw Error("Invalid read");
       const fixed = ["/api/v2/library/info","/api/library/info","/api/folder/list","/api/tag/list"].includes(u.pathname) && !keys.length;
       const single = u.pathname === "/api/item/info" && keys.length === 1 && keys[0] === "id" && nonempty(u.searchParams.get("id"),128);
       const list = u.pathname === "/api/item/list" && keys.length === 3 && new Set(keys).size === 3 &&
@@ -54,7 +55,7 @@ const EaglePolicy = (() => {
       if (!fixed && !single && !list) throw Error("Blocked read endpoint");
       return {url:u.href,method,timeout,binary:false,body:undefined};
     }
-    if (keys.length || !small(spec.data,REQUEST_LIMIT) || spec.responseType === "arraybuffer") throw Error("Invalid write");
+    if (keys.length || !small(spec.data,REQUEST_LIMIT) || ["arraybuffer","blob"].includes(spec.responseType)) throw Error("Invalid write");
     let body;
     try { body = JSON.parse(spec.data); } catch { throw Error("Invalid JSON"); }
     if (u.pathname === "/api/folder/create") {
@@ -116,6 +117,6 @@ const EaglePolicy = (() => {
       throw Error("原帖截图尺寸不符（预期约 "+Math.round(expectedW)+"×"+Math.round(expectedH)+"，实际 "+w+"×"+h+"），未保存。请恢复浏览器缩放到 100% 后重试。");
     return true;
   }
-  return Object.freeze({PAGE_HOSTS,API_ORIGIN,FIXTURE_ORIGIN,permittedPage,directCapturePage,request,media,source,geometry,captureOptions,pngDimensions,checkImage,lockKey,RESPONSE_LIMIT});
+  return Object.freeze({PAGE_HOSTS,API_ORIGIN,FIXTURE_ORIGIN,permittedPage,directCapturePage,request,media,source,geometry,captureOptions,pngDimensions,checkImage,lockKey,RESPONSE_LIMIT,BLOB_RESPONSE_LIMIT,BLOB_CHUNK_BYTES});
 })();
 if(typeof module!=="undefined")module.exports=EaglePolicy;
