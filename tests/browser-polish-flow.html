@@ -50,14 +50,14 @@ addEventListener('load',async()=>{
     check(sent.every(p=>p.notification===true)&&!preview(),'official-only emitted custom notice or failed to request native');
     sent.forEach(receipt);await window.__eagleMedia.refreshLibrary();await until(()=>!button(organic).classList.contains('eagle-pending')&&!button(organic).classList.contains('eagle-busy'),'official-only tracking did not resolve');
     window.__eagleMedia.openSettings();setting('notificationMode','custom');closeSettings();
-    button(organic).click();await until(()=>sent.length===4,'custom-only submit missing');
+    hashtag.scrollIntoView({block:'center'});button(hashtag).click();await until(()=>sent.length===4,'custom-only submit missing');
     check(sent.slice(2).every(p=>p.notification===false),'custom-only did not suppress native request');
-    await until(()=>button(organic).classList.contains('eagle-pending'),'custom pending state missing');
+    await until(()=>button(hashtag).classList.contains('eagle-pending'),'custom pending state missing');
     check(preview()&&!preview().textContent.includes('已保存到 Eagle'),'unconfirmed save falsely shown complete');
     window.scrollTo(0,2500);await sleep(300);check(preview(),'preview dismissed without grace period');
     await until(()=>!preview(),'off-screen preview remained stuck');
-    check(button(organic).classList.contains('eagle-pending'),'off-screen dismissal stopped tracking');
-    sent.slice(2).forEach(receipt);await window.__eagleMedia.refreshLibrary();check(!button(organic).classList.contains('eagle-pending'),'late receipt failed after notice dismissal');
+    check(button(hashtag).classList.contains('eagle-pending'),'off-screen dismissal stopped tracking');
+    sent.slice(2).forEach(receipt);await window.__eagleMedia.refreshLibrary();check(!button(hashtag).classList.contains('eagle-pending'),'late receipt failed after notice dismissal');
     window.scrollTo(0,0);window.__eagleMedia.openSettings();setting('notificationMode','both');setting('actionLanguage','en');closeSettings();
     organic.dispatchEvent(new PointerEvent('pointerenter'));await until(()=>document.querySelector('.eagle-collage-fab.show'),'collage trigger absent');
     const fab=document.querySelector('.eagle-collage-fab');check(fab.querySelector('span').textContent==='Collage','floating language not applied');

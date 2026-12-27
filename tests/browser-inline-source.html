@@ -1,0 +1,52 @@
+<!doctype html><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'self' file:; style-src 'unsafe-inline'; img-src data:; connect-src 'none'">
+<title>Eagle inline source attribution and terminal duplicate flow</title>
+<output id="result">RUNNING</output><main id="posts"></main>
+<script>
+const result=document.querySelector('#result'),cfg={authorTag:true},sent=[];
+const sourceId='2136746874220745164', refId='2136831903227314243', assetId='2136746862388625408';
+const pbs='https://'+'pbs.twimg.com/media/';const realAsset='Hac_80uawAAB3xX';
+const realSource=`https://x.com/YuhXDD/status/${sourceId}`,multiSource='https://x.com/multi/status/555';
+const rows=[{id:'old-original',name:'renamed original',url:realSource,ext:'jpg'}, {id:'old-multi',name:'unidentified album photo',url:multiSource,ext:'jpg'}];
+window.addEventListener('error',e=>result.textContent='FAIL: '+e.message);
+window.GM_getValue=(k,otherwise)=>Object.hasOwn(cfg,k)?cfg[k]:otherwise;window.GM_setValue=(k,v)=>cfg[k]=v;
+function post(id,handle,source,asset,extra=false){
+  const art=document.createElement('article');art.id='p'+id;
+  art.innerHTML=`<div data-testid="User-Name"><a href="/${handle}">${handle}</a></div><a href="/${handle}/status/${id}"><time datetime="2026-01-01">now</time></a><div data-testid="tweetText">Referencing context ${handle}</div><div class="media"><a href="${source}/photo/1"><img width="80" height="60" src="${pbs+asset}.jpg?name=small"></a><div>From <a href="/${source.split('/')[3]}">@${source.split('/')[3]}</a></div></div>${extra?`<img width="80" height="60" src="${pbs+'OwnPhotoMixedAAA'}.jpg">`:''}<div role="group"><button data-engagement-action="reply">Reply</button></div>`;
+  document.querySelector('#posts').appendChild(art);return art;
+}
+const mixed=post(refId,'linguanus',realSource,realAsset,true),duplicate=post('400','other',realSource,realAsset);
+const newAsset='MultiOriginalAssetA',multi=post('401','refmulti',multiSource,newAsset),multiAgain=post('402','othermulti',multiSource,newAsset);
+const media=(id,asset,src)=>({id_str:id,type:'photo',media_url_https:pbs+asset+'.jpg',expanded_url:src+'/photo/1'});
+const record=(id,handle,name,text,entries)=>({rest_id:id,core:{user_results:{result:{legacy:{screen_name:handle,name}}}},legacy:{id_str:id,full_text:text,extended_entities:{media:entries}}});
+const one=media(assetId,realAsset,realSource);const from={...one,source_status_id_str:sourceId};
+const imageA=media('90001',newAsset,multiSource),imageB={...media('90002','MultiOriginalAssetB',multiSource),expanded_url:multiSource+'/photo/2'};
+const data={original:record(sourceId,'YuhXDD','Yuh','Original synthetic note',[one]),ref:record(refId,'linguanus','Linguan','Reference synthetic note',[from,media('90003','OwnPhotoMixedAAA','https://x.com/linguanus/status/'+refId)]),ref2:record('400','other','Other','Other reference',[from]),originalMulti:record('555','multi','Multi Artist','Album text',[imageA,imageB]),multi:record('401','refmulti','Reference','Album reference',[{...imageA,source_status_id_str:'555'}]),multiAgain:record('402','othermulti','Another','Another album reference',[{...imageA,source_status_id_str:'555'}])};
+window.fetch=async()=>new Response(JSON.stringify({data}),{headers:{'content-type':'application/json'}});
+window.GM_xmlhttpRequest=({method,url,data,onload,onerror})=>{
+  const p=new URL(url).pathname;if(method==='GET'&&p==='/api/item/list')return onload({status:200,responseText:JSON.stringify({status:'success',data:rows})});
+  if(method==='POST'&&p==='/api/item/addFromURL'){const item=JSON.parse(data);sent.push(item);rows.unshift({id:'new-'+sent.length,name:item.name,url:item.website,ext:'jpg',tags:item.tags});return onload({status:200,responseText:'{"status":"success"}'});}onerror();
+};
+</script>
+<script src="../save-twitter-media-to-eagle.user.js"></script>
+<script>
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));async function until(f,label){for(let i=0;i<600;i++){if(f())return;await sleep(10);}throw Error(label);}
+function check(v,label){if(!v)throw Error(label);}
+const btn=art=>art.querySelector('.eagle-bar-btn:not(.eagle-gear)');
+async function settle(art){await until(()=>!btn(art).classList.contains('eagle-busy')&&!btn(art).classList.contains('eagle-pending'),'pending did not settle');}
+addEventListener('load',async()=>{try{
+  window.__eagleMedia.setConfirmTimeout(15,5);window.__eagleMedia.rescan();await until(()=>btn(mixed)&&btn(duplicate)&&btn(multi),'buttons absent');
+  const before=window.__eagleMedia.targets(mixed);check(before.length===2&&before.some(t=>t.sourceStatus?.id===sourceId),'inline original was mistaken for a separate quote or parent-owned image');
+  await fetch('https://x.com/i/api/graphql/fixture/TweetDetail');await until(()=>btn(duplicate).classList.contains('eagle-saved'),'same original asset with verified singleton source not recognized');
+  check(!btn(multi).classList.contains('eagle-saved'),'unidentified multi-image source falsely merged');
+  btn(mixed).click();await until(()=>sent.length===1,'mixed own media not submitted');await settle(mixed);
+  check(sent[0].url.includes('OwnPhotoMixedAAA')&&sent[0].website==='https://x.com/linguanus/status/'+refId,'existing inline asset submitted or own photo was lost');
+  btn(duplicate).click();await sleep(100);check(sent.length===1&&!btn(duplicate).classList.contains('eagle-pending'),'verified duplicate was submitted or entered stale pending');
+  btn(multi).click();await until(()=>sent.length===2,'unidentified multi-source asset skipped incorrectly');await settle(multi);
+  check(sent[1].url.includes(newAsset)&&sent[1].website===multiSource&&sent[1].name.includes('multi')&&sent[1].tags.includes('@multi')&&sent[1].annotation.includes('Multi Artist (@multi)')&&sent[1].annotation.includes('引用此素材的帖子')&&sent[1].annotation.includes('https://x.com/refmulti/status/401'),'source metadata not attributed to actual owner');
+  check(Array.isArray(cfg.assetReceipts)&&cfg.assetReceipts.some(([k,r])=>k.includes(newAsset)&&r.sourceStatusId==='555'),'exact observed source asset receipt not persisted');
+  await until(()=>btn(multiAgain).classList.contains('eagle-saved'),'same exact asset in another reference not resolved');btn(multiAgain).click();await sleep(100);
+  check(sent.length===2&&!btn(multiAgain).classList.contains('eagle-pending'),'repeat exact original got stuck pending');
+  result.textContent='PASS: real inline IDs / canonical source, old verified original skipped, unrelated album photo not treated as duplicate, new exact receipt reused across references, mixed own media intact.';
+}catch(e){result.textContent='FAIL: '+e.message;}});
+</script>

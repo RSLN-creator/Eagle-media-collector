@@ -166,3 +166,22 @@ test('collage submission failing after a new preview cannot close the new previe
   unblock.resolve();assert.equal((await a).ok,false);
   assert.deepEqual(h.paint.slice(n),[]);
 });
+
+test('inline same-original ordinal is exact evidence; different album position is not',async()=>{
+  const h=fixture(), target={...photo(1),sourceStatus:{id:'777',handle:'source',url:'https://x.com/source/status/777',mediaKind:'photo',mediaIndex:1}};
+  const p=post('999',[target]);
+  h.api.index(item('other','another album photo','jpg','https://x.com/source/status/777/photo/2'));
+  assert.deepEqual(Array.from(h.api.unsaved(p,p.media),t=>t.url),[target.url]);
+  const prior=item('exact','old renamed original','jpg','https://x.com/source/status/777/photo/1');h.api.index(prior);h.rows=[prior];
+  assert.equal(h.api.unsaved(p,p.media).length,0);await h.api.click(button(),p);
+  assert.equal(h.sent.length,0);assert.equal(h.api.pending(),0);
+});
+
+test('explicit re-save accepted without new receipt terminates as already existing when exact asset is known',async()=>{
+  const h=fixture(), target={...photo(1),sourceStatus:{id:'777',handle:'source',url:'https://x.com/source/status/777',mediaKind:'photo',mediaIndex:1}};
+  const p=post('999',[target]);h.prevent=false;
+  const prior=item('exact','old renamed original','jpg','https://x.com/source/status/777/photo/1');h.api.index(prior);h.rows=[prior];
+  await h.api.click(button(),p);
+  assert.equal(h.sent.length,1);assert.equal(h.api.pending(),0);
+  assert.ok(h.paint.some(([,msg])=>msg.includes('已存在于 Eagle')));
+});
