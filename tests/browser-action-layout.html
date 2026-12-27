@@ -1,0 +1,59 @@
+<!doctype html><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'self' file:; style-src 'unsafe-inline'; img-src data:; connect-src 'none'">
+<title>X action layout / grouped settings (synthetic references)</title><output id="result">RUNNING</output>
+<style>
+body{margin:4px;font:14px/1.2 system-ui}.row,.tail{display:flex;align-items:center}.row{justify-content:space-between;max-width:100%}.tail{gap:5px}
+.native{box-sizing:border-box;display:flex;justify-content:center;align-items:center;width:32px;height:32px;padding:0;border:0;background:transparent;color:#536471}.native svg{width:19px;height:19px}
+article{max-width:100%;padding-block:4px}.media{display:flex;position:relative;width:190px;height:60px}.media button{position:absolute;bottom:0;right:0;display:grid;place-items:center;height:28px;width:28px;padding:0;border:0;border-radius:9px;background:rgb(47,50,55);color:white;font-size:13px}.media button svg{width:14px;height:14px}
+</style>
+<main></main>
+<script>
+const cfg={hidePromoted:false},result=document.querySelector('#result');
+window.GM_getValue=(k,d)=>Object.hasOwn(cfg,k)?cfg[k]:d;window.GM_setValue=(k,v)=>cfg[k]=v;
+window.GM_xmlhttpRequest=({onload})=>onload({status:200,responseText:'{"status":"success","data":[]}'});
+const glyph='<svg viewBox="0 0 24 24"><path d="M4 4h16v16H4z"/></svg>';
+const control=k=>'<button class="native" data-engagement-action="'+k+'" aria-label="'+k+'">'+glyph+'</button>';
+function post(id,tail){
+ const a=document.createElement('article');a.innerHTML='<a href="/test/status/'+id+'"><time>now</time></a><div data-testid="tweetText">Toolbar fixture</div>';
+ const media=document.createElement('div');media.className='media';media.innerHTML=['A','B'].map((x,i)=>'<a href="/test/status/'+id+'/photo/'+(i+1)+'"><img width="40" height="40" src="https://pbs.twimg.com/media/ActionTest'+id+x+'.jpg"></a>').join('')+'<button aria-label="Edit image">'+glyph+'</button>';a.appendChild(media);
+ const row=document.createElement('div');row.setAttribute('role','group');row.className='row';row.innerHTML=['reply','retweet','like'].map(control).join('')+(tail?'<div class="tail">':'')+['bookmark','share'].map(control).join('')+(tail?'</div>':'');for(const [key,n] of [['retweet','12'],['like','292']]){const b=row.querySelector('[data-engagement-action="'+key+'"]');b.style.width='auto';b.style.minWidth='32px';b.style.gap='3px';b.append(n);}a.appendChild(row);document.querySelector('main').appendChild(a);return a;
+}
+const timeline=post(101,false), detail=post(102,true);
+</script>
+<script src="../save-twitter-media-to-eagle.user.js"></script>
+<script>
+const check=(x,m)=>{if(!x)throw Error(m)},sleep=n=>new Promise(r=>setTimeout(r,n)),center=x=>{const r=x.getBoundingClientRect();return r.left+r.width/2};
+const until=async(f,m)=>{for(let i=0;i<200;i++){if(f())return;await sleep(12)}throw Error(m)};
+addEventListener('load',async()=>{try{
+ window.__eagleMedia.rescan();await until(()=>detail.querySelector('.eagle-gear')&&timeline.querySelector('.eagle-gear'),'missing injected controls');
+ let maxError=0;
+ for(const width of [320,480,680]){
+  for(const a of [timeline,detail]){const row=a.querySelector('.row');row.style.width=width+'px';}
+  await sleep(120);
+  for(const a of [timeline,detail]){
+   const row=a.querySelector('.row'),rr=row.getBoundingClientRect();
+   const icons=[...row.querySelectorAll('[data-engagement-action="bookmark"],[data-engagement-action="share"],.eagle-bar-btn')];
+   const gaps=icons.slice(1).map((el,i)=>center(el)-center(icons[i]));
+   const spread=Math.max(...gaps)-Math.min(...gaps);maxError=Math.max(maxError,spread);
+   check(spread<=2.1,'uneven icon centers: '+width+' '+gaps.join(','));
+   check(icons.every((el,i)=>{const r=el.getBoundingClientRect();return r.width>=24&&r.height>=24&&r.right<=rr.right+1&&r.top>=rr.top-1&&r.bottom<=rr.bottom+1&&(i===0||r.left>=icons[i-1].getBoundingClientRect().right-1)}),'overlap/wrap/overflow');
+   check(row.querySelectorAll('.native').length===5,'native controls changed');
+  }
+ }
+ const gear=timeline.querySelector('.eagle-gear');gear.focus({preventScroll:true});await until(()=>document.querySelector('.eagle-tip-bubble.show'),'focus tooltip absent (focused '+(document.activeElement===gear)+', connected '+gear.isConnected+', label '+gear.dataset.eagleTip+', markup '+document.querySelector('.eagle-tip-bubble')?.outerHTML+')');
+ await sleep(160);const tip=document.querySelector('.eagle-tip-bubble'), tr=tip.getBoundingClientRect(),gr=gear.getBoundingClientRect();
+ check(Math.abs(tr.top-gr.bottom-2)<=2&&getComputedStyle(tip).fontWeight==='400','bookmark tooltip baseline: '+JSON.stringify({gap:tr.top-gr.bottom,f:getComputedStyle(tip).fontWeight,ring:getComputedStyle(gear).getPropertyValue('--eagle-ring-size'),r:gr.toJSON(),t:tr.toJSON()}));
+ const priorShare=timeline.querySelector('[data-engagement-action="share"]');let nativeClicks=0;priorShare.addEventListener('click',()=>nativeClicks++);priorShare.click();check(nativeClicks===1,'native action intercepted');
+ gear.click();const sections=[...document.querySelectorAll('.eagle-settings-group')];check(sections.length===4&&sections.filter(x=>x.open).length===1,'missing compact categories');
+ const first=sections[0].querySelector('summary'),last=document.querySelector('.eagle-panel-foot .primary');
+ first.focus();first.dispatchEvent(new KeyboardEvent('keydown',{key:'Tab',shiftKey:true,bubbles:true,cancelable:true}));check(document.activeElement===last,'summary escaped focus trap');
+ const display=sections.find(x=>x.dataset.section==='display');display.querySelector('summary').click();check(display.open&&!sections[0].open,'group did not switch');
+ check(document.querySelector('[data-eagle-setting="hidePromoted"]').checked===false,'explicit ad-off overwritten');
+ const theme=document.querySelector('[data-eagle-setting="darkMode"]');theme.click();check(document.querySelector('.eagle-settings').classList.contains('eagle-theme-dark'),'dark mode lost');
+ last.click();timeline.dispatchEvent(new PointerEvent('pointerenter'));await until(()=>document.querySelector('.eagle-collage-fab.show'),'missing collage');
+ await sleep(180);const fab=document.querySelector('.eagle-collage-fab'),edit=timeline.querySelector('[aria-label="Edit image"]');await until(()=>getComputedStyle(fab).borderRadius===getComputedStyle(edit).borderRadius&&getComputedStyle(fab).backgroundColor===getComputedStyle(edit).backgroundColor,'Edit frame not inherited');check(Math.abs(fab.getBoundingClientRect().width-edit.getBoundingClientRect().width)<1&&Math.abs(fab.getBoundingClientRect().top-edit.getBoundingClientRect().top)<1,'native frame geometry drift');
+ check(getComputedStyle(fab.querySelector('svg')).display!=='none'&&getComputedStyle(fab.querySelector('span')).display==='none','idle collage not icon only');
+ fab.focus();if(fab.matches(':focus-visible'))check(getComputedStyle(fab.querySelector('svg')).display==='none'&&getComputedStyle(fab.querySelector('span')).display!=='none','focus label did not replace icon');
+ result.textContent='PASS: 320/480/680px timeline and detail; worst tail pitch spread '+maxError.toFixed(1)+' CSS px; native click, tooltip, disclosure keyboard trap, stored ad-off, dark mode, Edit frame.';
+}catch(e){result.textContent='FAIL: '+e.message;}});
+</script>

@@ -1,0 +1,66 @@
+<!doctype html>
+<meta charset="utf-8">
+<!-- Offline fixture. Neither the real Eagle API nor X is contacted. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'self' file:; style-src 'unsafe-inline'; img-src data:; connect-src 'none'">
+<title>Eagle save flow smoke test</title>
+<output id="result">RUNNING</output>
+<article id="a"><a href="https://x.com/fixture/status/101"><time datetime="2026-01-02">now</time></a>
+<div data-testid="tweetText">Fixture Alpha</div>
+<a href="/fixture/status/101/photo/1"><img src="https://pbs.twimg.com/media/A01234567891.jpg"></a><a href="/fixture/status/101/photo/2"><img src="https://pbs.twimg.com/media/A01234567892.jpg"></a>
+<div role="group"><button data-engagement-action="reply">Reply</button></div></article>
+<article id="b"><a href="https://x.com/fixture/status/102"><time datetime="2026-01-02">now</time></a>
+<div data-testid="tweetText">Fixture Bravo</div>
+<a href="/fixture/status/102/photo/1"><img src="https://pbs.twimg.com/media/B01234567893.jpg"></a>
+<div role="group"><button data-engagement-action="reply">Reply</button></div></article>
+<script>
+const rows=[], sent=[];
+const result=document.querySelector('#result');
+window.addEventListener('error', ev=>{ result.textContent='FAIL '+ev.message; });
+window.GM_getValue=(key, otherwise)=>otherwise;
+const accept=p=>rows.unshift({id:'fresh-'+rows.length,name:p.name,ext:'jpg',url:p.website});
+window.GM_xmlhttpRequest=({method,url,data,onload,onerror})=>{
+  const path=new URL(url).pathname;
+  if(method==='GET' && path==='/api/item/list')
+    return onload({status:200,responseText:JSON.stringify({status:'success',data:rows})});
+  if(method==='POST' && path==='/api/item/addFromURL') {
+    const p=JSON.parse(data);sent.push(p);
+    const ordinal=sent.filter(x=>x.url===p.url).length;
+    if(p.url.includes('A01234567892') && ordinal===1) return onload({status:503,responseText:'fixture reject'});
+    if(!p.url.includes('A01234567891')) accept(p);
+    return onload({status:200,responseText:'{"status":"success"}'});
+  }
+  onerror();
+};
+</script>
+<script src="../save-twitter-media-to-eagle.user.js"></script>
+<script>
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+async function until(f,label) {for(let i=0;i<120;i++){if(f())return;await sleep(10);}throw Error(label);}
+function check(v,label){if(!v)throw Error(label);}
+addEventListener('load',async()=>{
+  try {
+    window.__eagleMedia.setConfirmTimeout(15,5);
+    window.__eagleMedia.rescan();
+    const btn=id=>document.querySelector('#'+id+' .eagle-bar-btn:not(.eagle-gear)');
+    await until(()=>btn('a')&&btn('b'),'buttons not injected');
+    btn('a').click();
+    await until(()=>sent.length===1,'first A image missing');
+    btn('b').click();
+    await until(()=>btn('b').classList.contains('eagle-saved'),'B not confirmed');
+    const caption=()=>document.querySelector('.eagle-sp-label').textContent;
+    const bCaption=caption();
+    await until(()=>btn('a').classList.contains('eagle-pending'),'A pending sibling was lost');
+    check(btn('a').classList.contains('eagle-fail'),'A failure not surfaced');
+    check(caption()===bCaption,'A overwrote the newer preview');
+    check(sent.length===3,'unexpected submissions');
+    check(sent.every(x=>x.notification && /\/status\/10[12]\/photo\/[12]$/.test(x.website)),'missing native notification or source link');
+    btn('a').click();check(sent.length===3,'pending click resubmitted');
+    accept(sent[0]);await window.__eagleMedia.refreshLibrary();
+    check(!btn('a').classList.contains('eagle-pending'),'A remained pending after receipt');
+    check(!btn('a').classList.contains('eagle-saved'),'failed sibling falsely marked as saved');
+    btn('a').click();await until(()=>btn('a').classList.contains('eagle-saved'),'retry did not confirm');
+    check(sent.length===4 && sent[3].url.includes('A01234567892'),'retry did not isolate missing target');
+    result.textContent='PASS: two injected buttons; four submits; mixed failure and delayed receipt; independent previews; one-item retry.';
+  } catch(e) {result.textContent='FAIL: '+e.message;}
+});
+</script>

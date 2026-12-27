@@ -1,0 +1,70 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'self' file:; style-src 'unsafe-inline'; img-src data:; connect-src 'none'">
+<title>Eagle 3.x settings and notices regression</title>
+<output id="result">RUNNING</output>
+<main id="feed"></main><div style="height:4000px"></div>
+<script>
+const result=document.querySelector('#result'),cfg={preventResave:false},rows=[],sent=[];
+window.addEventListener('error',ev=>result.textContent='FAIL: '+ev.message);
+window.GM_getValue=(k,otherwise)=>Object.hasOwn(cfg,k)?cfg[k]:otherwise;
+window.GM_setValue=(k,v)=>cfg[k]=v;
+function post(id,text,promoted=false){
+  const cell=document.createElement('div');cell.dataset.testid='cellInnerDiv';
+  cell.innerHTML=`<article id="p${id}"><div data-testid="User-Name"><a href="/owner">Owner</a></div><a href="https://x.com/owner/status/${id}"><time datetime="2026-01-02">now</time></a><div data-testid="tweetText"></div><div class="media" style="width:320px;height:120px"><a href="/owner/status/${id}/photo/1"><img width="120" height="90" src="https://pbs.twimg.com/media/FixturePhoto${id}A.jpg"></a><a href="/owner/status/${id}/photo/2"><img width="120" height="90" src="https://pbs.twimg.com/media/FixturePhoto${id}B.jpg"></a></div><div role="group"><button data-engagement-action="reply">Reply</button></div></article>`;
+  const art=cell.querySelector('article');art.querySelector('[data-testid=tweetText]').textContent=text;
+  if(promoted){const badge=document.createElement('span');badge.dataset.testid='promotedIndicator';badge.textContent='Ad';art.prepend(badge);}
+  document.querySelector('#feed').appendChild(cell);return art;
+}
+const organic=post(10,'Ad'), paid=post(11,'ordinary looking promoted content',true), hashtag=post(12,'#ad sponsored'), authorAd=post(14,'Ordinary media from a display name that happens to be Ad');
+const header=document.createElement('div');header.innerHTML='<span><a href="/normal_account"><span>Ad</span></a></span><button data-testid="caret">More</button>';authorAd.prepend(header);
+window.GM_xmlhttpRequest=({method,url,data,onload,onerror})=>{
+  const p=new URL(url).pathname;if(method==='GET'&&p==='/api/item/list')return onload({status:200,responseText:JSON.stringify({status:'success',data:rows})});
+  if(method==='POST'&&p==='/api/item/addFromURL'){sent.push(JSON.parse(data));return onload({status:200,responseText:'{"status":"success"}'});}onerror();
+};
+</script>
+<script src="../save-twitter-media-to-eagle.user.js"></script>
+<script>
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+async function until(f,label){for(let i=0;i<600;i++){if(f())return;await sleep(10);}throw Error(label);}
+function check(v,label){if(!v)throw Error(label);}
+const hidden=art=>getComputedStyle(art.parentElement).display==='none';
+const preview=()=>document.querySelector('.eagle-save-preview.show');
+const button=art=>art.querySelector('.eagle-bar-btn:not(.eagle-gear)');
+function setting(key,value){const el=document.querySelector(`[data-eagle-setting="${key}"]`);el.value=value;el.dispatchEvent(new Event('change'));}
+function toggleAd(){const e=document.querySelector('input[aria-label="隐藏广告帖子"]');e.click();}
+function closeSettings(){document.querySelector('#eagle-panel-mask .eagle-btn.primary').click();}
+function receipt(p){rows.unshift({id:'fixture-'+rows.length,name:p.name,ext:'jpg',url:p.website});}
+addEventListener('load',async()=>{
+  try{
+    window.__eagleMedia.setConfirmTimeout(10,5);window.__eagleMedia.rescan();
+    await until(()=>button(organic),'save button absent');
+    check(hidden(paid),'explicit promoted placement not hidden by default');
+    window.__eagleMedia.openSettings();
+    check(document.querySelector('[data-eagle-setting="notificationMode"]').value==='both','old both-notice default not migrated');
+    check(hidden(paid)&&!hidden(organic)&&!hidden(hashtag)&&!hidden(authorAd),'promoted detection hid ordinary content, a linked display name, or missed explicit ad');
+    const dynamic=post(13,'later ad',true);await until(()=>hidden(dynamic),'dynamic promoted cell not hidden');
+    dynamic.querySelector('[data-testid=promotedIndicator]').remove();await until(()=>!hidden(dynamic),'reused cell stayed hidden after badge removal');
+    toggleAd();check(!hidden(paid),'ad setting not reversible');closeSettings();window.__eagleMedia.openSettings();check(document.querySelector('[data-eagle-setting="hidePromoted"]').checked===false&&cfg.hidePromoted===false,'stored false not preserved');
+    setting('notificationMode','official');closeSettings();
+    button(organic).click();await until(()=>sent.length===2,'official-only submit missing');
+    check(sent.every(p=>p.notification===true)&&!preview(),'official-only emitted custom notice or failed to request native');
+    sent.forEach(receipt);await window.__eagleMedia.refreshLibrary();await until(()=>!button(organic).classList.contains('eagle-pending')&&!button(organic).classList.contains('eagle-busy'),'official-only tracking did not resolve');
+    window.__eagleMedia.openSettings();setting('notificationMode','custom');closeSettings();
+    hashtag.scrollIntoView({block:'center'});button(hashtag).click();await until(()=>sent.length===4,'custom-only submit missing');
+    check(sent.slice(2).every(p=>p.notification===false),'custom-only did not suppress native request');
+    await until(()=>button(hashtag).classList.contains('eagle-pending'),'custom pending state missing');
+    check(preview()&&/^待入库/.test(preview().querySelector('.eagle-sp-status').textContent)&&!preview().textContent.includes('等待 Eagle'),'unconfirmed save was verbose or falsely shown complete');
+    window.scrollTo(0,2500);await sleep(300);check(preview(),'preview dismissed without grace period');
+    await until(()=>!preview(),'off-screen preview remained stuck');
+    check(button(hashtag).classList.contains('eagle-pending'),'off-screen dismissal stopped tracking');
+    sent.slice(2).forEach(receipt);await window.__eagleMedia.refreshLibrary();check(!button(hashtag).classList.contains('eagle-pending'),'late receipt failed after notice dismissal');
+    window.scrollTo(0,0);window.__eagleMedia.openSettings();setting('notificationMode','both');setting('actionLanguage','en');closeSettings();
+    organic.dispatchEvent(new PointerEvent('pointerenter'));await until(()=>document.querySelector('.eagle-collage-fab.show'),'collage trigger absent');
+    const fab=document.querySelector('.eagle-collage-fab');check(fab.querySelector('span').textContent==='Collage','floating language not applied');
+    check(getComputedStyle(fab.querySelector('span')).display==='none'&&getComputedStyle(fab.querySelector('svg')).display!=='none','normal collage trigger not icon-only');
+    fab.focus();await sleep(50);if(fab.matches(':focus-visible'))check(getComputedStyle(fab.querySelector('span')).display!=='none'&&getComputedStyle(fab.querySelector('svg')).display==='none','focus trigger did not replace icon');
+    result.textContent='PASS: default-on reversible dynamic ads only; three-way persisted notices; pending receipt after scroll grace; localized icon-only action.';
+  }catch(e){result.textContent='FAIL: '+e.message;}
+});
+</script>
