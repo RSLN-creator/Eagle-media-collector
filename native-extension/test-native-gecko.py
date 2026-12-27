@@ -279,8 +279,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
    buf=io.BytesIO();im.save(buf,format="PNG");return self.respond(buf.getvalue(),"image/png")
   if p.path=="/fixture":return self.respond(timeline_html().encode(),"text/html; charset=utf-8")
   if p.path in ("/api/v2/library/info","/api/library/info"):return self.obj({"path":library_path})
-  if p.path=="/api/v2/item/get" and (os.environ.get("EAGLE_TEST_V2_BENCH") or os.environ.get("EAGLE_TEST_SNAPSHOT_STATUS_ONLY")):
+  if p.path=="/api/v2/item/get" and (os.environ.get("EAGLE_TEST_V2_BENCH") or os.environ.get("EAGLE_TEST_SNAPSHOT_STATUS_ONLY") or os.environ.get("EAGLE_TEST_SPA_ONLY")):
    q=urllib.parse.parse_qs(p.query);limit=int(q.get("limit",["20"])[0]);exact=q.get("url",[None])[0];id=q.get("id",[None])[0]
+   if os.environ.get("EAGLE_TEST_SPA_ONLY") and exact and any(exact.endswith('/'+x) for x in ('915','916')):time.sleep(.7)
    found=[dict(r,isDeleted=bool(r.get("isDeleted",False))) for r in rows if (r["url"]==exact if exact else r["id"]==id)]
    return self.obj({"data":found[:limit],"total":len(found),"offset":0,"limit":limit})
   if p.path=="/api/item/list":
@@ -346,7 +347,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
   if "/status/502/photo/" in body["website"] or "/status/503/photo/2" in body["website"] or body["website"].endswith("/status/652"):
    time.sleep(.6);return self.respond(json.dumps({"status":"error","message":"fixture rejected media"}).encode(),"application/json")
   record={"id":"fixture-"+str(len(sent)),"name":body["name"],"ext":"png" if body["url"].startswith("data:") else "mp4" if ".mp4" in body["url"] else "jpg","url":body["website"],"isDeleted":False,"annotation":body.get("annotation",""),"tags":body.get("tags",[]),"folders":[body["folderId"]] if body.get("folderId") else []}
-  if "/status/501/photo/" in body["website"] or "/status/506/photo/" in body["website"] or body["website"].endswith("/status/651"):held.append(record)
+  if os.environ.get("EAGLE_TEST_COLLAGE_TERMINAL_ONLY") and body["url"].startswith("data:") and site.endswith("/status/506"):
+   return self.respond(json.dumps({"status":"error","message":"fixture rejected collage"}).encode(),"application/json")
+  if os.environ.get("EAGLE_TEST_COLLAGE_TERMINAL_ONLY") and body["url"].startswith("data:") and site.endswith("/status/503"):held.append(record)
+  elif "/status/501/photo/" in body["website"] or "/status/506/photo/" in body["website"] or body["website"].endswith("/status/651"):held.append(record)
   elif is_timing:
    def remote_and_index():
     timings.append(("mock_original_ready",site,time.monotonic()))
@@ -363,7 +367,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
   # Controlled first snapshot POST: keep the background reservation active
   # while real duplicate camera/menu gestures occur, then leave indexing
   # separately held to exercise both the busy and accepted-pending phases.
-  if site.endswith("/status/651"):snapshot_submit_gate.wait(15)
+  if site.endswith("/status/651") and not os.environ.get("EAGLE_TEST_COLLAGE_TERMINAL_ONLY"):snapshot_submit_gate.wait(15)
   self.obj({})
 server=http.server.ThreadingHTTPServer(("127.0.0.1",0),Handler);port=server.server_address[1]
 threading.Thread(target=server.serve_forever,daemon=True).start()
@@ -404,7 +408,7 @@ if variant=="legacy":
 manifest=json.loads((addon/"manifest.json").read_text(encoding="utf8"))
 required_personal="<all_urls>" in manifest.get("host_permissions",[])
 manifest["host_permissions"]=["http://127.0.0.1/*","https://pbs.twimg.com/*"]+(["<all_urls>"] if required_personal else [])
-if os.environ.get("EAGLE_TEST_PROFILE_ONLY") or os.environ.get("EAGLE_TEST_OCCLUSION_PRECISION_ONLY") or os.environ.get("EAGLE_TEST_SNAPSHOT_STATUS_ONLY"):manifest["host_permissions"].append("<all_urls>");manifest.pop("optional_host_permissions",None)
+if os.environ.get("EAGLE_TEST_PROFILE_ONLY") or os.environ.get("EAGLE_TEST_OCCLUSION_PRECISION_ONLY") or os.environ.get("EAGLE_TEST_SNAPSHOT_STATUS_ONLY") or os.environ.get("EAGLE_TEST_SPA_ONLY") or os.environ.get("EAGLE_TEST_MICRO_ONLY") or os.environ.get("EAGLE_TEST_COLLAGE_TERMINAL_ONLY"):manifest["host_permissions"].append("<all_urls>");manifest.pop("optional_host_permissions",None)
 # Only the disposable test manifest: redirect four synthetic img requests to
 # local PNGs, retaining the actual DOM's requested CDN URL. Production does
 # not have webRequest or blocking permissions; proxy denies all other hosts.
@@ -416,12 +420,14 @@ policy=(addon/"policy.js").read_text(encoding="utf8").replace('const FIXTURE_ORI
 (addon/"policy.js").write_text(policy,encoding="utf8")
 collector=(addon/"collector.js").read_text(encoding="utf8").replace('const EAGLE_API = "http://localhost:41595";',f'const EAGLE_API = "{origin}";')
 if os.environ.get("EAGLE_TEST_PROFILE_ONLY"):collector=instrument_collector(collector)
+if os.environ.get("EAGLE_TEST_CAMERA_PERMISSION_ONLY"):
+ collector=collector.replace('catch{if(ended)return;enabled=null;', 'catch(error){document.body.dataset.permissionRefreshError=String(error?.message);if(ended)return;enabled=null;',1).replace('if(!event.isTrusted||busy||enabled===null)return;','document.body.dataset.permissionClick=JSON.stringify({trusted:event.isTrusted,busy,enabled,active:navigator.userActivation?.isActive});if(!event.isTrusted||busy||enabled===null)return;',1).replace('message=result?"":"未改变浏览器授权。";','document.body.dataset.permissionResult=String(result);message=result?"":"未改变浏览器授权。";',1).replace('}catch{message="浏览器未完成授权；','}catch(error){document.body.dataset.permissionError=String(error?.message);message="浏览器未完成授权；',1)
 (addon/"collector.js").write_text(collector,encoding="utf8")
 assert "http://localhost:41595" not in collector
 # Only the fixture install receives these real extension storage settings.
 bg=addon/"background.js"
-if os.environ.get("EAGLE_TEST_CAMERA_PERMISSION_ONLY"):
- popup=addon/"native-permission.js";source=popup.read_text(encoding="utf8");anchor='if(ok)grant.disabled=false;';assert anchor in source;source=source.replace(anchor,'if(ok){grant.disabled=false;setTimeout(()=>{let r=grant.getBoundingClientRect();fetch("'+origin+'/fixtureTrace?permissionButton="+encodeURIComponent(JSON.stringify({x:r.x,y:r.y,w:r.width,h:r.height}))).catch(()=>{});},100);}',1);source=source.replace('if(!ev.isTrusted||grant.disabled)return;','fetch("'+origin+'/fixtureTrace?permissionClick="+ev.isTrusted+","+grant.disabled).catch(()=>{});if(!ev.isTrusted||grant.disabled)return;',1).replace('const allowed=await browser.permissions.request(permission),verified=','const allowed=await browser.permissions.request(permission);fetch("'+origin+'/fixtureTrace?permissionAllowed="+allowed).catch(()=>{});const verified=',1).replace('}catch{status.textContent="浏览器未授予权限。','}catch(error){fetch("'+origin+'/fixtureTrace?permissionError="+encodeURIComponent(String(error?.message))).catch(()=>{});status.textContent="浏览器未授予权限。',1);popup.write_text(source,encoding="utf8")
+if os.environ.get("EAGLE_TEST_SPA_ONLY"):
+ code=bg.read_text(encoding="utf8");anchor='  if(message.kind==="native-inline-request"&&';idx=code.index(anchor);code=code[:idx]+'  if(message.kind==="native-inline-request")browser.tabs.get(sender.tab.id).then(t=>fetch("'+origin+'/fixtureTrace?spa="+encodeURIComponent(JSON.stringify({sender:sender.url,tab:sender.tab.url,live:t.url,page:message.page,doc:sender.documentId}))).catch(()=>{}));\n'+code[idx:];bg.write_text(code,encoding="utf8")
 if os.environ.get("EAGLE_TEST_EMBEDDED_ONLY"):
  source=bg.read_text(encoding="utf8");a='try{await browser.action.openPopup({windowId:record.source.sender.tab.windowId});}catch{/* User can open the actual action popup manually. Never commit automatically. */}'
  b='try{await browser.action.openPopup({windowId:record.source.sender.tab.windowId});fetch("'+origin+'/fixtureTrace?popup=opened").catch(()=>{});}catch(error){fetch("'+origin+'/fixtureTrace?popup="+encodeURIComponent(String(error.message))).catch(()=>{});}'
@@ -444,7 +450,7 @@ if os.environ.get("EAGLE_TEST_STRESS_ONLY"):
  assert code.count(old)==1
  a.write_text(code.replace(old,new),encoding="utf8")
  bg.write_text(bg.read_text(encoding="utf8")+'\n browser.webRequest.onBeforeRequest.addListener(()=>({redirectUrl:"'+origin+'/fixture-stress-png"}),{urls:["https://pbs.twimg.com/media/FixtureStress*.jpg","https://pbs.twimg.com/tweet_video_thumb/FixtureGif70*.jpg"],types:["image"]},["blocking"]);\n',encoding="utf8")
-if os.environ.get("EAGLE_TEST_LARGE_BLOB_ONLY") or os.environ.get("EAGLE_TEST_MEDIA_PERMISSION") or os.environ.get("EAGLE_TEST_DECODE_STRESS_ONLY"):
+if os.environ.get("EAGLE_TEST_LARGE_BLOB_ONLY") or os.environ.get("EAGLE_TEST_MEDIA_PERMISSION") or os.environ.get("EAGLE_TEST_DECODE_STRESS_ONLY") or os.environ.get("EAGLE_TEST_COLLAGE_TERMINAL_ONLY"):
  # Only temporary test addon: policy still validates the original CDN URL;
  # redirect the privileged original read to the synthetic loopback fixture
  # after validation. No actual CDN, Eagle or extra production permission.
@@ -505,29 +511,67 @@ try:
   nav("324");old=len(sent);pointer(direct);poll(lambda:m.js("return !!document.querySelector('.eagle-save-preview.show .eagle-sp-thumb')"),5);library_path="switched-during-resolution.library";rows.clear();poll(lambda:m.js("return document.querySelector('.eagle-save-preview.show')?.dataset.previewState==='failed'"),15);assert len(sent)==old
   nav("325");old=len(sent);pointer(direct);poll(lambda:m.js("return !!document.querySelector('.eagle-save-preview.show .eagle-sp-thumb')"),5);m.js("document.querySelector('#card a:has(time)').href='https://x.com/recycled/status/326'");time.sleep(3);assert len(sent)==old and not m.js("return !!document.querySelector('#card .eagle-bar-btn.eagle-busy')")
   print("PASS Zen actual delayed click cancels on library switch and recycled post, zero writes",flush=True);raise SystemExit(0)
+ if os.environ.get("EAGLE_TEST_COLLAGE_TERMINAL_ONLY"):
+  for post,success in [('503',True),('506',False)]:
+   m.call('WebDriver:Navigate',{'url':origin+'/?post='+post});poll(lambda:m.js("return document.querySelector('#fixture-album img')?.naturalWidth>0"),12)
+   point=m.js("let r=document.querySelector('#fixture-album img').getBoundingClientRect();return [(r.left+r.right)/2,(r.top+r.bottom)/2]");m.call('WebDriver:PerformActions',{'actions':[{'type':'pointer','id':'mouse','parameters':{'pointerType':'mouse'},'actions':[{'type':'pointerMove','duration':0,'origin':'viewport','x':int(point[0]),'y':int(point[1])}]}]});poll(lambda:m.js("return !!document.querySelector('.eagle-collage-fab.show')"),8);pointer('.eagle-collage-fab');poll(lambda:m.js("return !!document.querySelector('.eagle-collage-stage canvas')"),8)
+   old=len(sent);pointer('.eagle-panel-mask button.eagle-btn.primary');poll(lambda:m.js("return !document.querySelector('.eagle-panel-mask')"),8)
+   try:poll(lambda:len(sent)==old+1,15)
+   except RuntimeError:print('collage terminal diagnostic',post,m.js("return {state:document.querySelector('.eagle-save-preview')?.dataset.previewState,why:document.querySelector('.eagle-sp-announcement')?.textContent,thumb:document.querySelector('.eagle-sp-thumb img')?.src.slice(0,64)}"),hits[-15:],flush=True);raise
+   poll(lambda:m.js("return document.querySelector('.eagle-sp-thumb img')?.src.startsWith('data:image/png;base64,')&&document.querySelectorAll('.eagle-sp-thumb').length===1"),8)
+   if success:
+    assert len(held)==1 and m.js("return document.querySelector('.eagle-save-preview.show')?.dataset.previewState==='pending'");m.js("document.body.style.minHeight='3000px';window.scrollTo(0,2300)");poll(lambda:m.js("return !document.querySelector('.eagle-save-preview.show')"),5);rows[0:0]=held;held.clear();poll(lambda:m.js("return document.querySelector('.eagle-save-preview.show')?.dataset.previewState==='confirmed'"),12)
+   else:poll(lambda:m.js("return document.querySelector('.eagle-save-preview.show')?.dataset.previewState==='failed'"),12)
+   v=m.js("let p=document.querySelector('.eagle-save-preview.show'),i=p.querySelector('.eagle-sp-thumb img');return {state:p.dataset.previewState,thumb:i.src.length,width:i.naturalWidth,height:i.naturalHeight,slots:p.querySelectorAll('.eagle-sp-thumb').length}");assert v['slots']==1 and v['width']<=220 and v['height']<=220 and v['thumb']<1024*1024;print('PASS Zen collage real small PNG preview + actual terminal after scroll' if success else 'PASS Zen collage failure red terminal',v,flush=True)
+  for post,success in [('651',True),('652',False)]:
+   m.call('WebDriver:Navigate',{'url':origin+'/?post='+post});poll(lambda:m.js("return !!document.querySelector('#card .eagle-native-snapshot')"),8);old=len(sent);pointer('#card .eagle-native-snapshot');poll(lambda:len(sent)==old+1,15)
+   if success:
+    poll(lambda:m.js("return document.querySelector('.eagle-native-toast')?.dataset.nativeVisual==='pixels'"),8);m.js("document.body.style.minHeight='3000px';window.scrollTo(0,2300)");poll(lambda:m.js("return !document.querySelector('.eagle-native-toast.show')"),5);rows[0:0]=held;held.clear();poll(lambda:m.js("return document.querySelector('.eagle-native-toast.show')?.dataset.nativeState==='receipt'"),12)
+   else:poll(lambda:m.js("return document.querySelector('.eagle-native-toast.show')?.dataset.nativeState==='error'"),12)
+   print('PASS Zen actual snapshot terminal',post,m.js("return document.querySelector('.eagle-native-toast.show')?.dataset.nativeState"),flush=True)
+  raise SystemExit(0)
  if os.environ.get("EAGLE_TEST_CAMERA_PERMISSION_ONLY"):
-  cam="#card .eagle-native-snapshot"
+  cam="#card .eagle-native-snapshot";gear="#card .eagle-gear";switch='[data-eagle-capture-permission]';option='#capture-permission-switch'
   m.context("chrome");m.js("document.getElementById('feature-callout')?.hidePopup()");m.context("content")
-  def chrome_permission():
-   return m.js("let bs=[gBrowser.selectedBrowser,...document.querySelectorAll('browser')],n=bs.map(b=>PopupNotifications.getNotification('addon-webext-permissions',b)).find(Boolean);return n?{id:n.id,message:n.message}:null")
-  def chrome_popup():
-   return m.js("""let e=[...document.querySelectorAll('browser')].find(e=>(e.currentURI?.spec||e.getAttribute('src')||'').split('#')[0].endsWith('/native-permission.html'));return e?{rect:e.getBoundingClientRect().toJSON()}:null""")
-  def act(allow):
-   m.context("chrome");initial=poll(lambda:chrome_permission() or chrome_popup(),12)
-   if 'rect' in initial:
-    button=poll(lambda:next((json.loads(urllib.parse.parse_qs(urllib.parse.urlparse(h[1]).query)['permissionButton'][0]) for h in reversed(hits) if 'fixtureTrace?permissionButton=' in h[1]),None),8)
-    rect=initial['rect'];x=rect['x']+button['x']+button['w']/2;y=rect['y']+button['y']+button['h']/2
-    print("ZEN permission popup geometry",initial,button,[x,y],flush=True);m.click(x,y);time.sleep(.8);print("ZEN permission traces",[h for h in hits if "fixtureTrace?permission" in h[1]],flush=True)
-    prompt=poll(chrome_permission,8);print('ZEN camera browser-owned popup -> native permission',prompt,flush=True)
-   else:print('ZEN direct camera -> native permission',initial,flush=True)
-   m.js("let bs=[gBrowser.selectedBrowser,...document.querySelectorAll('browser')],n=bs.map(b=>PopupNotifications.getNotification('addon-webext-permissions',b)).find(Boolean);if(arguments[0])n.mainAction.callback();else n.secondaryActions[0].callback();PopupNotifications.remove(n)",[allow]);m.context("content");time.sleep(.6)
-  old=len(sent);pointer(cam);act(False);assert len(sent)==old
-  m.context("chrome");m.js("for(const p of document.querySelectorAll('panel'))if(p.id==='customizationui-widget-panel'&&p.state==='open')p.hidePopup()");m.context("content")
-  pointer(cam);poll(lambda:m.js("return !!document.querySelector('.eagle-native-allow-capture')"),8);pointer('.eagle-native-allow-capture');act(True)
-  m.context("chrome");m.js("for(const p of document.querySelectorAll('panel'))if(p.id==='customizationui-widget-panel'&&p.state==='open')p.hidePopup()");m.context("content")
-  fresh=m.call("WebDriver:NewWindow",{"type":"tab"})["handle"];m.call("WebDriver:SwitchToWindow",{"handle":fresh});m.call("WebDriver:Navigate",{"url":origin+"/?post=645"});poll(lambda:m.js("return !!document.querySelector('#card .eagle-native-snapshot')"),10);pointer(cam);poll(lambda:m.js("return document.querySelector('.eagle-native-toast')?.dataset.nativeState==='receipt'"),20);assert len(sent)==old+1
-  m.context("chrome");options=m.js("return WebExtensionPolicy.getByID(arguments[0]).getURL('options.html')",[manifest['browser_specific_settings']['gecko']['id']]);m.context("content");opt=m.call("WebDriver:NewWindow",{"type":"tab"})["handle"];m.call("WebDriver:SwitchToWindow",{"handle":opt});m.call("WebDriver:Navigate",{"url":options});poll(lambda:m.js("return !document.querySelector('#capture-revoke').disabled"),8);pointer('#capture-revoke');poll(lambda:m.js("return !document.querySelector('#capture-enable').disabled"),8)
-  print("PASS Zen camera native deny -> explicit grant -> fresh tab capture -> revoke via options",flush=True);raise SystemExit(0)
+  def open_settings():
+   m.call('WebDriver:SwitchToFrame',{'id':None});pointer(gear);poll(lambda:m.js("return !!document.querySelector('.eagle-private-host')"),8);m.call('WebDriver:SwitchToFrame',{'id':0});poll(lambda:m.js("return !!document.querySelector('[data-eagle-capture-permission]')&&!document.querySelector('[data-eagle-capture-permission]').disabled"),8)
+   if not m.js("return document.querySelector('[data-section=capture]').open"):pointer('[data-section=capture] summary')
+  def native_prompt(allow):
+   m.context('chrome');prompt=poll(lambda:m.js("let bs=[gBrowser.selectedBrowser,...document.querySelectorAll('browser')],n=bs.map(b=>PopupNotifications.getNotification('addon-webext-permissions',b)).find(Boolean);return n?{message:n.message,id:n.id}:null"),10);print('ZEN actual native permission prompt',prompt,flush=True)
+   m.js("let bs=[gBrowser.selectedBrowser,...document.querySelectorAll('browser')],n=bs.map(b=>PopupNotifications.getNotification('addon-webext-permissions',b)).find(Boolean);if(arguments[0])n.mainAction.callback();else n.secondaryActions[0].callback();PopupNotifications.remove(n)",[allow]);m.context('content');time.sleep(.5)
+  def state(selector,expected):poll(lambda:m.js("let e=document.querySelector(arguments[0]);return !!e&&!e.disabled&&e.getAttribute('aria-checked')===String(arguments[1])",[selector,expected]),8)
+  old=len(sent);pointer(cam);time.sleep(.8);assert len(sent)==old and not m.js("return !!document.querySelector('.eagle-native-allow-capture,.eagle-native-toast')")
+  source=m.call('WebDriver:GetWindowHandle',{});source=source.get('value',source) if isinstance(source,dict) else source
+  open_settings();state(switch,False);limited=m.js("return typeof browser.permissions==='undefined'");print('ZEN embedded API restricted',limited,flush=True)
+  if limited:
+   pointer(switch);m.call('WebDriver:SwitchToFrame',{'id':None});time.sleep(.5);handles=m.call('WebDriver:GetWindowHandles',{});handles=handles.get('value',handles) if isinstance(handles,dict) else handles
+   opts=None
+   for handle in handles:
+    m.call('WebDriver:SwitchToWindow',{'handle':handle});
+    if m.js("return location.href.includes('/options.html')"):opts=handle;break
+   assert opts is not None,'native extension options did not open';state(option,False);pointer(option);native_prompt(False);state(option,False);pointer(option);native_prompt(True);state(option,True)
+   m.call('WebDriver:SwitchToWindow',{'handle':source});poll(lambda:m.js("return !document.querySelector('.eagle-private-host')"),8);pointer(cam);poll(lambda:m.js("return document.querySelector('.eagle-native-toast')?.dataset.nativeState==='receipt'"),20);assert len(sent)==old+1
+   open_settings();state(switch,True);m.call('WebDriver:SwitchToFrame',{'id':None});m.call('WebDriver:SwitchToWindow',{'handle':opts});pointer(option);state(option,False)
+  else:
+   pointer(switch);native_prompt(False);state(switch,False);pointer(switch);native_prompt(True);state(switch,True);pointer('.eagle-panel-foot .eagle-btn.primary');m.call('WebDriver:SwitchToFrame',{'id':None});poll(lambda:m.js("return !document.querySelector('.eagle-private-host')"),10);pointer(cam);poll(lambda:m.js("return document.querySelector('.eagle-native-toast')?.dataset.nativeState==='receipt'"),20);assert len(sent)==old+1
+   open_settings();state(switch,True);pointer(switch);state(switch,False)
+  print('PASS Zen native deny/allow, true camera receipt, revoke and real switch state; no intermediary permission popup',flush=True);raise SystemExit(0)
+ if os.environ.get("EAGLE_TEST_SPA_ONLY"):
+  cam="#card .eagle-native-snapshot";old=len(sent)
+  def route(path,id):
+   m.js("history.pushState({},'',arguments[0]);document.querySelector('#card a:has(time)').href='https://x.com/fixture/status/'+arguments[1]",[path,id]);time.sleep(.3)
+  def shoot(expected):
+   before=len(sent);pointer(cam);poll(lambda:len(sent)>before or m.js("return document.querySelector('.eagle-native-toast')?.dataset.nativeState==='error'"),12)
+   if expected:assert len(sent)==before+1,(m.js("return document.querySelector('.eagle-native-diagnostic')?.textContent"),hits[-5:]);poll(lambda:m.js("return document.querySelector('.eagle-native-toast')?.dataset.nativeState==='receipt'"),15)
+   else:assert len(sent)==before;print('old SPA actual failure',m.js("return document.querySelector('.eagle-native-diagnostic')?.textContent"),flush=True)
+   time.sleep(1.4)
+  route('/fixture/profile','911');shoot(os.environ.get("EAGLE_TEST_SPA_OLD")!="1")
+  if os.environ.get("EAGLE_TEST_SPA_OLD")!="1":
+   route('/fixture/status/912','912');shoot(True);route('/home','913');shoot(True);m.js("history.back();document.querySelector('#card a:has(time)').href='https://x.com/fixture/status/914'");time.sleep(.4);shoot(True)
+   route('/fixture/status/915','915');before=len(sent);pointer(cam);time.sleep(.13);m.js("history.pushState({},'', '/actual-mid-capture-navigation')");time.sleep(1.2);assert len(sent)==before
+   route('/fixture/status/916','916');before=len(sent);pointer(cam);time.sleep(.13);other=m.call('WebDriver:NewWindow',{'type':'tab'})['handle'];m.call('WebDriver:SwitchToWindow',{'handle':other});time.sleep(1.2);assert len(sent)==before
+   print('PASS Zen mid-capture route/active-tab changes reject with zero writes',flush=True)
+  print('ZEN SPA sender trace',[h for h in hits if 'fixtureTrace?spa=' in h[1]],flush=True);raise SystemExit(0)
  if os.environ.get("EAGLE_TEST_SNAPSHOT_STATUS_ONLY"):
   cam="#card .eagle-native-snapshot"
   rows.extend([{"id":"ordinary","name":"ordinary PNG","ext":"png","url":"https://x.com/fixture/status/101","isDeleted":False},{"id":"old-redraw","name":"@fixture 101 2026-01-03T00-00-00.000Z 可见内容快照","ext":"png","url":"https://x.com/fixture/status/101","isDeleted":False},{"id":"old-native","name":"@fixture 102 2026-01-03T00-00-00.000Z 原帖快照","ext":"png","url":"https://x.com/fixture/status/102","isDeleted":False}])
@@ -543,6 +587,17 @@ try:
   # Exact library switch with same visible post: no cross-library green or duplicate.
   library_path="other-fixture.library";rows.clear();poll(lambda:not saved(),14);pointer(cam);poll(receipt,20);assert len(sent)==old+2
   print("PASS Zen actual camera old native / ordinary PNG / redraw / verified receipt / revisit / deletion / library switch",flush=True);raise SystemExit(0)
+ if os.environ.get("EAGLE_TEST_MICRO_ONLY"):
+  from PIL import Image
+  def micro(kind,expected):
+   rows.clear();m.call('WebDriver:Navigate',{'url':origin+'/?post=101'});poll(lambda:m.js("return !!document.querySelector('#card .eagle-native-snapshot')"),8)
+   g=m.js("""let kind=arguments[0],a=document.querySelector('#card');a.style.marginTop='100.9375px';let r=a.getBoundingClientRect(),x=Math.ceil(r.left+scrollX)-scrollX,y=Math.ceil(r.top+scrollY)-scrollY,e=document.createElement('div');e.style.cssText='position:absolute;z-index:9999;overflow:hidden;pointer-events:auto;background:rgb(255,0,255);font:0.4px sans-serif;line-height:0.4px;left:'+(kind==='inside'?x+50:x-.5)+'px;top:'+(kind==='inside'?y+30:y-.5)+'px;width:'+(kind==='large'?3:0.8)+'px;height:1px';e.textContent='x';if(kind==='fixed')e.style.position='fixed';document.body.append(e);return [r.toJSON(),e.getBoundingClientRect().toJSON(),devicePixelRatio];""",[kind]);old=len(sent);pointer('#card .eagle-native-snapshot');poll(lambda:m.js("return ['receipt','error'].includes(document.querySelector('.eagle-native-toast')?.dataset.nativeState)"),15)
+   if expected:
+    assert len(sent)==old+1,g;im=Image.open(io.BytesIO(base64.b64decode(sent[-1]['url'].split(',',1)[1]))).convert('RGB');assert (255,0,255) not in {c for _,c in im.getcolors(im.width*im.height)};print('Zen micro exact PNG',im.size,g,flush=True)
+   else:assert len(sent)==old;print('Zen micro refusal',kind,m.js("return document.querySelector('.eagle-native-diagnostic')?.textContent"),g,flush=True)
+  micro('micro',os.environ.get('EAGLE_TEST_MICRO_OLD')!='1')
+  if os.environ.get('EAGLE_TEST_MICRO_OLD')!='1':micro('inside',False);micro('large',False);micro('fixed',False)
+  raise SystemExit(0)
  if os.environ.get("EAGLE_TEST_OCCLUSION_PRECISION_ONLY"):
   from PIL import Image
   def run(kind,expected):

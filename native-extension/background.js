@@ -44,7 +44,7 @@ async function initMenus(){
   await browser.menus.removeAll();
   browser.menus.create({id:menuIds.snapshot,title:"保存原帖截图到 Eagle",contexts:["all"],documentUrlPatterns:menuPatterns});
 }
-browser.runtime.onInstalled.addListener(()=>initMenus().catch(()=>{}));
+browser.runtime.onInstalled.addListener(()=>{initMenus().catch(()=>{});browser.tabs.query({}).then(tabs=>Promise.all(tabs.map(async tab=>{try{const popup=await browser.action.getPopup({tabId:tab.id});if(popup.startsWith(browser.runtime.getURL("native-permission.html")+"#"))await browser.action.setPopup({tabId:tab.id,popup:""});}catch{}}))).catch(()=>{});});
 // The sender must be our isolated, top-level content script on an explicitly
 // granted host. A page postMessage cannot reach this port.
 browser.runtime.onConnect.addListener(port=>{
@@ -159,8 +159,25 @@ function persistEdgeReceipts(){
 async function activeUnchanged(tab){
   const [current]=await browser.tabs.query({active:true,windowId:tab.windowId});
   const win=await browser.windows.get(tab.windowId);
-  const edge=typeof EaglePlatform!=="undefined"&&EaglePlatform.chromium;
-  return win.focused&&current?.id===tab.id&&(edge?current.url===tab.url&&EaglePolicy.permittedPage(current.url):(!current.url||current.url===tab.url));
+  return win.focused&&current?.id===tab.id&&current.url===tab.url&&EaglePolicy.permittedPage(current.url);
+}
+const nativeCaptureBindings=new Map();
+function sameCaptureOrigin(a,b){try{return EaglePolicy.permittedPage(a)&&EaglePolicy.permittedPage(b)&&new URL(a).origin===new URL(b).origin;}catch{return false;}}
+async function nativeLiveCaptureTab(tab,selection){
+  // MessageSender.url may describe the document's original URL after a
+  // same-document pushState. Never use it as a fresh click's route baseline.
+  const live=await browser.tabs.get(tab.id);
+  const page=selection.page||live.url;
+  if(!Number.isInteger(live.id)||live.id!==tab.id||live.windowId!==tab.windowId||live.incognito||!sameCaptureOrigin(tab.url,page)||live.url!==page||selection.intent&&typeof selection.documentId!=="string")return null;
+  return {...live,url:page};
+}
+async function nativeCaptureDocument(tab,selection){
+  if(typeof selection.documentId==="string"&&selection.documentId)return selection.documentId;
+  // Native browser menu/command events do not carry a document ID. Bind the
+  // current top-level document through a one-use extension-only challenge.
+  const challenge=crypto.randomUUID(),record={tabId:tab.id,page:tab.url,documentId:null};nativeCaptureBindings.set(challenge,record);
+  try{const response=await browser.tabs.sendMessage(tab.id,{kind:"native-bind-capture",challenge,expectedPage:tab.url},{frameId:0});return response===true&&record.documentId?record.documentId:null;}
+  catch{return null;}finally{nativeCaptureBindings.delete(challenge);}
 }
 async function badge(tabId,text,title){
   try{await browser.action.setBadgeText({tabId,text});await browser.action.setTitle({tabId,title});}catch{}
@@ -191,70 +208,6 @@ async function notify(tab,text,token=null,reasonOverride=null,stage="generic",ov
   try{await browser.tabs.sendMessage(tab.id,{kind:"native-error",token,reason,overlap:safeOverlap},{frameId:0});}catch{}
   await badge(tab.id,"!",text);
 }
-const nativePermissionPrompts=new Map(),nativePermissionDirectAttempt=new Map();
-const nativeCaptureGrant={origins:["<all_urls>"]};
-const nativePermissionURL=()=>browser.runtime.getURL("native-permission.html");
-async function clearNativePermissionPrompt(record){
-  if(!record||nativePermissionPrompts.get(record.tab.id)!==record)return;
-  nativePermissionPrompts.delete(record.tab.id);clearTimeout(record.timer);
-  const expected=nativePermissionURL()+"#"+record.token;
-  try{if(await browser.action.getPopup({tabId:record.tab.id})===expected)await browser.action.setPopup({tabId:record.tab.id,popup:""});}catch{}
-}
-async function openNativePermissionPrompt(tab){
-  if(!EaglePolicy.directCapturePage(tab.url)||!await activeUnchanged(tab))return false;
-  if(await browser.permissions.contains(nativeCaptureGrant))return true;
-  const previous=nativePermissionPrompts.get(tab.id);
-  if(previous&&previous.tab.url===tab.url&&Date.now()-previous.at<120000){
-    const configured=await browser.action.getPopup({tabId:tab.id}).catch(()=>"");
-    if(configured===nativePermissionURL()+"#"+previous.token){
-      // The user may have clicked outside the existing browser-owned popup.
-      // A fresh genuine camera/help gesture may reopen that exact challenge;
-      // this does not itself request or grant browser permission.
-      if(!await activeUnchanged(tab)||nativePermissionPrompts.get(tab.id)!==previous)return false;
-      try{await browser.action.openPopup({windowId:tab.windowId});}catch{}
-      return true;
-    }
-    if(configured)return false; // unrelated sensitive confirmation owns popup
-  }
-  if(previous)await clearNativePermissionPrompt(previous);
-  const configured=await browser.action.getPopup({tabId:tab.id}).catch(()=>"");
-  if(configured&&!configured.startsWith(nativePermissionURL()+"#"))return false; // never replace an unrelated private confirmation
-  const record={tab,token:crypto.randomUUID(),at:Date.now(),timer:null};nativePermissionPrompts.set(tab.id,record);
-  record.timer=setTimeout(()=>clearNativePermissionPrompt(record),120000);
-  try{
-    await browser.action.setPopup({tabId:tab.id,popup:"native-permission.html#"+record.token});
-    if(!await activeUnchanged(tab)||nativePermissionPrompts.get(tab.id)!==record){await clearNativePermissionPrompt(record);return false;}
-    try{await browser.action.openPopup({windowId:tab.windowId});}catch{/* browser may require a user click on the toolbar */}
-    return true;
-  }catch{await clearNativePermissionPrompt(record);return false;}
-}
-async function nativePermissionMessage(message,sender){
-  if(sender.id!==browser.runtime.id||sender.tab||typeof message.token!=="string"||sender.url!==nativePermissionURL()+"#"+message.token)return false;
-  const record=[...nativePermissionPrompts.values()].find(r=>r.token===message.token);
-  if(!record||!await activeUnchanged(record.tab))return false;
-  if(message.kind==="native-permission-check")return true;
-  if(message.kind==="native-permission-result"){
-    const granted=message.allowed===true&&await browser.permissions.contains(nativeCaptureGrant);nativePermissionDirectAttempt.set(record.tab.id,granted?"granted":"denied");
-    await clearNativePermissionPrompt(record);
-    await badge(record.tab.id,granted?"":"!",granted?"长期单击截图已授权；请再次点击原帖相机":"未授权；可右键原帖截图（当前页）");
-    return granted;
-  }
-  return false;
-}
-browser.tabs.onRemoved.addListener(id=>{nativePermissionDirectAttempt.delete(id);const r=nativePermissionPrompts.get(id);if(r)clearNativePermissionPrompt(r);});
-browser.permissions.onRemoved.addListener(()=>nativePermissionDirectAttempt.clear());
-async function nativeTryDirectPermission(tab){
-  // Called only after a trusted inline gesture actually failed for missing
-  // capture authorization. Browser-enforced user-gesture rules are not bypassed.
-  if(!EaglePolicy.directCapturePage(tab.url)||!await activeUnchanged(tab))return "invalid";
-  if(await browser.permissions.contains(nativeCaptureGrant))return "granted";
-  if(nativePermissionDirectAttempt.get(tab.id)==="denied")return "denied";
-  if(nativePermissionDirectAttempt.get(tab.id)!=="unsupported")try{
-    const requested=await browser.permissions.request(nativeCaptureGrant),granted=requested&&await browser.permissions.contains(nativeCaptureGrant);
-    nativePermissionDirectAttempt.set(tab.id,granted?"granted":"denied");return granted?"granted":"denied";
-  }catch{nativePermissionDirectAttempt.set(tab.id,"unsupported");}
-  const opened=await openNativePermissionPrompt(tab);return opened?"popup":"unsupported";
-}
 async function captureSnapshot(tab,selection){
   if(!Number.isInteger(tab?.id)||!Number.isInteger(tab.windowId))return {error:"浏览器标签页不可用"};
   if(!EaglePolicy.permittedPage(tab.url))return {error:"当前页面不支持 X 原帖截图"};
@@ -264,7 +217,7 @@ async function captureSnapshot(tab,selection){
   if(captures.has(tab.id)){await badge(tab.id,"…","已有截图在处理中，请稍后");return {error:"已有截图在处理中"};}
   let interrupted=false,token="",stage="selection";
   const activate=info=>{if(info.windowId===tab.windowId&&info.tabId!==tab.id)interrupted=true;};
-  const update=(id,change)=>{if(id===tab.id&&(change.url||change.status==="loading"))interrupted=true;};
+  const update=(id,change)=>{if(id===tab.id&&(change.url&&change.url!==(selection.page||tab.url)||change.status==="loading"))interrupted=true;};
   const focus=id=>{if(id!==tab.windowId)interrupted=true;};
   const zoomChanged=info=>{if(info.tabId===tab.id)interrupted=true;};
   captures.add(tab.id);
@@ -273,6 +226,12 @@ async function captureSnapshot(tab,selection){
   browser.windows.onFocusChanged.addListener(focus);
   browser.tabs.onZoomChange.addListener(zoomChanged);
   try{
+    const live=await nativeLiveCaptureTab(tab,selection);
+    if(!live||interrupted)throw Object.assign(Error("点击后页面或标签页已变化，未截图"),{nativeReason:"page-changed"});
+    tab=live;
+    const documentId=await nativeCaptureDocument(tab,selection);
+    if(!documentId||interrupted||!await activeUnchanged(tab))throw Object.assign(Error("点击后文档或标签页已变化，未截图"),{nativeReason:"page-changed"});
+    selection={...selection,documentId,page:tab.url};
     // With optional all-sites authorization, in-page capture is restricted
     // to the actual X origin. Existing browser gestures retain their exact
     // allowlist. Holding the reservation across this await prevents an
@@ -283,11 +242,11 @@ async function captureSnapshot(tab,selection){
     }
     const current=()=>!interrupted&&activeUnchanged(tab);
     if(!await current())throw Error("标签页已变化，未截图，请重试");
-    const send=(kind,extra={})=>browser.tabs.sendMessage(tab.id,{kind,...extra},typeof EaglePlatform!=="undefined"&&EaglePlatform.chromium&&selection.documentId?{documentId:selection.documentId}:{frameId:0});
+    const send=(kind,extra={})=>browser.tabs.sendMessage(tab.id,{kind,...extra},{documentId:selection.documentId});
     // The browser native menu/command/toolbar grants activeTab. A trusted
     // in-page button can reuse that grant or the user's explicit optional
-    // capture authorization. Only an actual permission failure from a trusted
-    // inline action can open the optional user-controlled authorization flow.
+    // capture authorization. Browser permission requests now occur only in
+    // the user-clicked permission switch in private extension settings.
     let measured=await send("native-measure",{selection,expectedPage:tab.url});
     if(measured?.state==="existing"||measured?.state==="pending") {await badge(tab.id,measured.state==="existing"?"✓":"…",measured.state==="existing"?"原帖截图已经存在，未重复保存":"该原帖截图正在处理");return {ok:true,state:measured.state};}
     if(!measured?.token||!measured.capture)throw Object.assign(Error(measured?.error||"找不到原帖，请在帖子正文内右键选择保存原帖截图"),{nativeReason:measured?.code||null,nativeOverlap:measured?.overlap||null});
@@ -382,13 +341,7 @@ async function captureSnapshot(tab,selection){
   }catch(error){
     if(token){pendingReceipts.delete(token);if(typeof EaglePlatform!=="undefined"&&EaglePlatform.chromium)persistEdgeReceipts().catch(()=>{});}
     const text=String(error?.message||"原生截图失败，请重新尝试").slice(0,240);
-    let reason=error?.nativeReason||null;
-    if(reason==="permission"&&selection.intent&&!interrupted){
-      const outcome=await nativeTryDirectPermission(tab).catch(()=>"unsupported");
-      if(outcome==="granted"){await notify(tab,"长期单击截图已授权，请再次点击相机",token||null,"permission-granted",stage);return {error:"Permission granted; click again"};}
-      if(outcome==="popup")reason="permission-popup";
-    }
-    await notify(tab,text,token||null,reason,stage,error?.nativeOverlap||null);return {error:text};
+    await notify(tab,text,token||null,error?.nativeReason||null,stage,error?.nativeOverlap||null);return {error:text};
   }finally{
     captures.delete(tab.id);
     browser.tabs.onActivated.removeListener(activate);
@@ -401,10 +354,16 @@ function contentSender(sender){
   return sender?.id===browser.runtime.id&&sender.frameId===0&&Number.isInteger(sender.tab?.id)&&!sender.tab.incognito&&EaglePolicy.permittedPage(sender.url);
 }
 browser.runtime.onMessage.addListener((message,sender)=>{
-  if(["native-permission-check","native-permission-result"].includes(message.kind))return nativePermissionMessage(message,sender);
+  if(message.kind==="native-capture-permission-state"||message.kind==="native-capture-permission-options"){
+    if(!nativeAuthorizedFrame(sender))return false;
+    return (async()=>{try{const record=nativeFrameOwners.get(nativeFrameKey(sender)),tab=await browser.tabs.get(sender.tab.id);if(!record||record.closed||tab.url!==record.page||!await activeUnchanged(tab)||!nativeAuthorizedFrame(sender))return false;
+      if(message.kind==="native-capture-permission-state")return {enabled:await browser.permissions.contains({origins:["<all_urls>"]})};
+      await browser.runtime.openOptionsPage();return true;
+    }catch{return false;}})();
+  }
   if(nativePrivateSender(sender))return nativePrivateMessage(message,sender);
   if(!contentSender(sender))return undefined;
-  if(message.kind==="native-permission-help")return openNativePermissionPrompt({...sender.tab,url:sender.url}).catch(()=>false);
+  if(message.kind==="native-bind-capture-ack"){const r=nativeCaptureBindings.get(message.challenge);if(!r||r.documentId||sender.tab.id!==r.tabId||message.page!==r.page||!sameCaptureOrigin(sender.url,r.page)||typeof sender.documentId!=="string"||!sender.documentId)return false;r.documentId=sender.documentId;return true;}
   if(message.kind==="native-snapshot-journal")return snapshotJournal.change(message,sender).catch(()=>({ok:false}));
   if(message.kind==="native-private-settings")return nativeLaunchPrivateSettings(sender);
   if(message.kind==="native-private-category")return nativeLaunchPrivate(message.payload,sender);
@@ -412,7 +371,8 @@ browser.runtime.onMessage.addListener((message,sender)=>{
     return badge(sender.tab.id,"!",message.text).then(()=>true);
   }
   if(message.kind==="native-inline-request"&&typeof message.intent==="string"&&/^[a-f0-9-]{36}$/i.test(message.intent)){
-    return captureSnapshot({...sender.tab,url:sender.url},{intent:message.intent,documentId:sender.documentId});
+    if(!sameCaptureOrigin(sender.url,message.page)||typeof sender.documentId!=="string"||!sender.documentId)return undefined;
+    return captureSnapshot({...sender.tab,url:sender.url},{intent:message.intent,documentId:sender.documentId,page:message.page});
   }
   if(message.kind==="native-terminal"&&["receipt","unconfirmed"].includes(message.state)&&typeof message.token==="string"){
     return (async()=>{
@@ -434,7 +394,7 @@ browser.menus.onClicked.addListener((info,tab)=>{
   if(info.frameId!==undefined&&info.frameId!==0)return;
   const expected=info.pageUrl||tab?.url;
   if(info.menuItemId!==menuIds.snapshot||!EaglePolicy.permittedPage(expected))return;
-  if(!Number.isInteger(tab?.id)||!Number.isInteger(tab.windowId)||tab.url&&tab.url!==expected)return;
+  if(!Number.isInteger(tab?.id)||!Number.isInteger(tab.windowId)||tab.url&&!sameCaptureOrigin(tab.url,expected))return;
   captureSnapshot({...tab,url:expected},{targetElementId:info.targetElementId});
 });
 function captureCommand(tab){

@@ -18,34 +18,5 @@ document.querySelector("#import").addEventListener("click",async e=>{
   }catch(error){result.textContent="未修改："+error.message;}
 });
 
-// Optional browser authorization is separate from migration/export and never
-// requested from a page script or merely because the settings page opens.
-const capturePermission={origins:["<all_urls>"]};
-const captureEnable=document.querySelector("#capture-enable"),captureRevoke=document.querySelector("#capture-revoke");
-const captureStatus=document.querySelector("#capture-permission-status"),captureResult=document.querySelector("#capture-permission-result");
-async function refreshCapturePermission(){
-  try{
-    const allowed=await browser.permissions.contains(capturePermission);
-    captureStatus.textContent=allowed?"已确认长期单击截图权限（浏览器全站截图权限）。扩展只在允许的 X 原站截图。":"长期单击截图权限未授权。仍可在原帖右键选择保存原帖截图，取得当前标签页临时权限。";
-    captureEnable.disabled=allowed;captureRevoke.disabled=!allowed;return allowed;
-  }catch{captureStatus.textContent="无法确认长期授权；可在原帖右键截图。";captureEnable.disabled=false;captureRevoke.disabled=true;return null;}
-}
-captureEnable.addEventListener("click",async event=>{
-  if(!event.isTrusted)return;
-  try{
-    const requested=await browser.permissions.request(capturePermission);
-    const verified=await refreshCapturePermission();
-    captureResult.textContent=requested&&verified===true?"已启用并确认长期权限；以后可在 X 原帖直接单击相机。":"未授权或未确认长期权限；仍可在原帖右键截图。";
-  }catch{captureResult.textContent="浏览器未授予长期权限；仍可在原帖右键截图。";await refreshCapturePermission();}
-});
-captureRevoke.addEventListener("click",async event=>{
-  if(!event.isTrusted)return;
-  try{
-    await browser.permissions.remove(capturePermission);
-    const verified=await refreshCapturePermission();
-    captureResult.textContent=verified===false?"已撤销长期权限；已有当前标签页临时授权可能仍保留。":"未确认撤销，请在扩展权限管理中查看。";
-  }catch{captureResult.textContent="撤销未完成，请在扩展权限页检查。";await refreshCapturePermission();}
-});
-browser.permissions.onAdded.addListener(refreshCapturePermission);
-browser.permissions.onRemoved.addListener(refreshCapturePermission);
-refreshCapturePermission();
+// The same one-click switch as private collection settings; no intermediate popup.
+bindNativeCaptureToggle(document.querySelector("#capture-permission-switch"),document.querySelector("#capture-permission-status"),browser.permissions);

@@ -6,7 +6,7 @@ from profile_fixture import timeline_html,check_snapshot,instrument_collector
 ROOT=pathlib.Path(__file__).resolve().parent.parent
 EDGE=pathlib.Path(sys.argv[1])
 tmp=pathlib.Path(tempfile.mkdtemp(prefix="eagle-edge-fixture-",dir=ROOT.parent))
-sent=[];rows=[];hits=[];library_path="edge-fixture-only.library";folderTree=[{"id":"root","name":"Fixture root","children":[]}];folderCreates=[];folderLock=threading.Lock()
+sent=[];rows=[];held=[];hits=[];library_path="edge-fixture-only.library";folderTree=[{"id":"root","name":"Fixture root","children":[]}];folderCreates=[];folderLock=threading.Lock()
 if os.environ.get("EAGLE_EDGE_PRIVATE_ONLY") or os.environ.get("EAGLE_EDGE_EMBEDDED_ONLY"):folderTree[0]["name"]="LOCAL_FOLDER_ONLY_E42"
 VIDEO=re.search(r'^VIDEO_FIXTURE="([^"]+)"', (ROOT/"native-extension/test-native-gecko.py").read_text(encoding="utf8"),re.M).group(1)
 def media_url(post,i):return "https://pbs.twimg.com/media/EdgeFixture"+post+str(i)+".png"
@@ -22,7 +22,7 @@ def metadata(post):
  if post=="103":
   media=[{"type":"animated_gif","id_str":"103"+str(i),"expanded_url":"https://x.com/fixture/status/103/video/"+str(i),"media_url_https":poster_url(post,i),"video_info":{"variants":[{"content_type":"video/mp4","url":gif_url(post,i)}]}} for i in range(1,6)]
  else:
-  n=2 if post=="102" else 4 if post=="109" else 6 if post=="110" else 1
+  n=2 if post in ("102","130") else 4 if post=="109" else 6 if post=="110" else 1
   media=[{"type":"photo","id_str":post+str(i),"expanded_url":"https://x.com/fixture/status/"+post+"/photo/"+str(i),"media_url_https":media_url(post,i)} for i in range(1,n+1)]
  return {"rest_id":post,"legacy":{"id_str":post,"full_text":"Synthetic fixture","extended_entities":{"media":media}}}
 def png(color,size=(128,64)):
@@ -47,7 +47,7 @@ def page_html(post):
   gallery='<div id="gallery" style="display:flex;flex-wrap:wrap">'+''.join(players)+'</div>'
   extra='window.lazyActivated=0;for(const v of document.querySelectorAll("video")){v.src=URL.createObjectURL(new Blob([Uint8Array.from(atob("'+VIDEO+'"),c=>c.charCodeAt(0))],{type:"video/webm"}));v.load();}'
  else:
-  n=2 if post=="102" else 4 if post=="109" else 6 if post=="110" else 1
+  n=2 if post in ("102","130") else 4 if post=="109" else 6 if post=="110" else 1
   gallery='<div id="gallery" style="display:flex;flex-wrap:wrap;gap:3px">'+''.join('<a href="https://x.com/fixture/status/'+post+'/photo/'+str(i)+'"><img data-testid="tweetPhoto" width="110" height="52" style="object-fit:contain" src="'+media_url(post,i)+'"></a>' for i in range(1,n+1))+'</div>'
   extra=''
  height=1000 if post=="104" else 360 if post in ("103","121") else 290
@@ -79,6 +79,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
    limit=int(q.get("limit",["100"])[0]);offset=int(q.get("offset",["0"])[0]);return self.obj(rows[offset*limit:(offset+1)*limit])
   if p.path=="/api/v2/item/get":
    target=q.get("url",[None])[0];id=q.get("id",[None])[0];limit=int(q.get("limit",["20"])[0])
+   if os.environ.get("EAGLE_EDGE_SPA_ONLY") and target and any(target.endswith('/'+x) for x in ('915','916')):time.sleep(.7)
    found=[r for r in rows if r["url"]==target or r["id"]==id];return self.obj({"data":found[:limit],"total":len(found),"offset":0,"limit":limit})
   if p.path=="/api/item/info":
    id=q.get("id",[""])[0];record=next((r for r in rows if r["id"]==id),None)
@@ -102,7 +103,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
   if os.environ.get("EAGLE_EDGE_LARGE_ONLY"):print("MOCK POST",len(data.get("url","")),data.get("website"),str(data.get("name",""))[-12:],flush=True)
   typ="png" if data["url"].startswith("data:") else "mp4" if ".mp4" in data["url"] else "png"
   record={"id":"edge-"+str(len(sent)),"name":data["name"],"url":data["website"],"ext":typ,"isDeleted":False,"annotation":data.get("annotation",""),"tags":data.get("tags",[]),"folders":[data["folderId"]] if data.get("folderId") else []}
-  threading.Timer(.15,lambda:rows.insert(0,record)).start()
+  if os.environ.get("EAGLE_EDGE_COLLAGE_TERMINAL_ONLY") and data["url"].startswith("data:") and data["website"].endswith("/status/130"):
+   return self.respond(json.dumps({"status":"error","message":"fixture rejected collage"}).encode(),"application/json")
+  if os.environ.get("EAGLE_EDGE_COLLAGE_TERMINAL_ONLY") and data["url"].startswith("data:") and data["website"].endswith("/status/102"):held.append(record)
+  else:threading.Timer(.15,lambda:rows.insert(0,record)).start()
   self.obj({})
 server=http.server.ThreadingHTTPServer(("127.0.0.1",0),Handler);threading.Thread(target=server.serve_forever,daemon=True).start();origin=f"http://127.0.0.1:{server.server_address[1]}"
 source=pathlib.Path(os.environ.get("EAGLE_EDGE_DIR",ROOT/"native-extension/dist-edge"))
@@ -136,6 +140,8 @@ if os.environ.get("EAGLE_EDGE_EMBEDDED_ONLY"):
  code='globalThis.fixturePrivateTrace=[];\n'+code
  for a,b in [('record.closed=true;nativeFrameRequests.delete','fixturePrivateTrace.push(["finish",accepted,unavailable,record.mode]);record.closed=true;nativeFrameRequests.delete'),('check.resolve(msg.ok===true&&','fixturePrivateTrace.push(["checked",msg.ok,msg.frameId,msg.documentId,f?.frameId,f?.documentId]);check.resolve(msg.ok===true&&'),('const changes=nativeFrameChanges(record.mode,msg.changes);','const changes=nativeFrameChanges(record.mode,msg.changes);fixturePrivateTrace.push(["complete",msg.changes,changes]);'),('if(Object.keys(changes).length)await EagleBrowser.storage.local.set(changes);','fixturePrivateTrace.push(["storage",changes]);if(Object.keys(changes).length)await EagleBrowser.storage.local.set(changes);')]:
   assert a in code,a;code=code.replace(a,b,1)
+if os.environ.get("EAGLE_EDGE_SPA_ONLY"):
+ anchor='  if(message.kind==="native-inline-request"&&';idx=code.index(anchor);code=code[:idx]+'  if(message.kind==="native-inline-request")EagleBrowser.tabs.get(sender.tab.id).then(t=>(globalThis.fixtureSPA ||= []).push({sender:sender.url,tab:sender.tab.url,live:t.url,page:message.page,doc:sender.documentId}));\n'+code[idx:]
 bg.write_text(code,encoding="utf8")
 capture_file=addon/"edge-capture.js";capture_code=capture_file.read_text(encoding="utf8").replace("const size=EaglePolicy.pngDimensions(full);","const size=EaglePolicy.pngDimensions(full);globalThis.fixtureCaptureGeometry={size,capture};")
 capture_file.write_text(capture_code,encoding="utf8")
@@ -178,20 +184,43 @@ with sync_playwright() as playwright:
    nav("124");old=len(sent);click(direct);page.locator('.eagle-save-preview.show .eagle-sp-thumb').first.wait_for(timeout=5000);library_path="switched-during-resolution.library";rows.clear();state('failed',15);assert len(sent)==old
    nav("125");old=len(sent);click(direct);page.locator('.eagle-save-preview.show .eagle-sp-thumb').first.wait_for(timeout=5000);page.evaluate("document.querySelector('#card a:has(time)').href='https://x.com/recycled/status/126'");page.wait_for_timeout(3000);assert len(sent)==old and not page.locator(direct+'.eagle-busy').count()
    print('PASS Edge actual delayed click cancels on library switch and recycled post, zero writes',flush=True);raise SystemExit(0)
+  if os.environ.get("EAGLE_EDGE_COLLAGE_TERMINAL_ONLY"):
+   for post,success in [('102',True),('130',False)]:
+    nav(post);page.locator('#gallery img').first.hover();page.locator('.eagle-collage-fab.show').wait_for(timeout=8000);click('.eagle-collage-fab');page.locator('.eagle-collage-stage canvas').wait_for();old=len(sent);click('.eagle-panel-mask button.eagle-btn.primary');page.locator('.eagle-panel-mask').wait_for(state='detached')
+    page.wait_for_function("document.querySelector('.eagle-sp-thumb img')?.src.startsWith('data:image/png;base64,')&&document.querySelectorAll('.eagle-sp-thumb').length===1",timeout=12000)
+    if success:
+     page.wait_for_function("document.querySelector('.eagle-save-preview.show')?.dataset.previewState==='pending'");
+     end=time.monotonic()+10
+     while len(held)!=1 and time.monotonic()<end:page.wait_for_timeout(100)
+     assert len(held)==1 and len(sent)==old+1,(len(held),len(sent),old);page.evaluate("document.body.style.minHeight='3000px';window.scrollTo(0,2300)");page.wait_for_function("!document.querySelector('.eagle-save-preview.show')",timeout=5000);rows[0:0]=held;held.clear();page.wait_for_function("document.querySelector('.eagle-save-preview.show')?.dataset.previewState==='confirmed'",timeout=12000)
+    else:page.wait_for_function("document.querySelector('.eagle-save-preview.show')?.dataset.previewState==='failed'",timeout=12000);assert len(sent)==old+1
+    v=page.evaluate("()=>{let p=document.querySelector('.eagle-save-preview.show'),i=p.querySelector('.eagle-sp-thumb img');return {state:p.dataset.previewState,thumb:i.src.length,width:i.naturalWidth,height:i.naturalHeight,slots:p.querySelectorAll('.eagle-sp-thumb').length}} ");assert v['slots']==1 and v['width']<=220 and v['height']<=220 and v['thumb']<1024*1024;print('PASS Edge collage actual small PNG preview + real terminal after scroll' if success else 'PASS Edge collage failure red terminal',v,flush=True)
+   raise SystemExit(0)
   if os.environ.get("EAGLE_EDGE_CAMERA_PERMISSION_ONLY"):
-   nav("101");old=len(sent);click("#card .eagle-native-snapshot");page.locator('.eagle-native-permission-tip').wait_for(timeout=10000);assert len(sent)==old
-   print("EDGE camera missing permission",page.locator('.eagle-native-diagnostic').inner_text(),flush=True)
-   assert not worker.evaluate("chrome.permissions.contains({origins:['<all_urls>']})")
-   # If native direct permission request is unsupported after the capture
-   # attempt, actual browser-owned popup should be configured. Headless Edge
-   # may deny native browser permission UI; don't claim an approval.
-   configured=worker.evaluate("async()=>{let [t]=await chrome.tabs.query({active:true,currentWindow:true});return chrome.action.getPopup({tabId:t.id})}")
-   print('EDGE configured permission popup',configured,flush=True)
-   if not configured:
-    click('.eagle-native-allow-capture');page.wait_for_timeout(500);configured=worker.evaluate("async()=>{let [t]=await chrome.tabs.query({active:true,currentWindow:true});return chrome.action.getPopup({tabId:t.id})}")
-   assert configured.split('#')[0].endswith('/native-permission.html'),configured
-   session=ctx.new_cdp_session(page);targets=session.send('Target.getTargets')['targetInfos'];print('EDGE permission actual browser popup targets',[t['url'] for t in targets if 'native-permission.html' in t['url']],flush=True)
-   assert len(sent)==old;print('PASS Edge camera missing permission -> browser-owned popup, no ungranted capture',flush=True);raise SystemExit(0)
+   nav("101");old=len(sent);click("#card .eagle-native-snapshot");page.wait_for_timeout(700);assert len(sent)==old and not page.locator('.eagle-native-toast,.eagle-native-allow-capture').count()
+   click("#card .eagle-gear");page.locator('.eagle-private-host').wait_for(state='attached');page.wait_for_timeout(250);frame=next(f for f in page.frames if f.url.endswith('/frame.html'));toggle=frame.locator('[data-eagle-capture-permission]');toggle.wait_for(state='attached');frame.wait_for_function("!document.querySelector('[data-eagle-capture-permission]').disabled");assert toggle.get_attribute('aria-checked')=='false'
+   if not frame.locator('[data-section=capture]').evaluate('e=>e.open'):frame.locator('[data-section=capture] summary').click()
+   limited=frame.evaluate("typeof chrome.permissions==='undefined'");print('EDGE embedded permission API restricted',limited,flush=True);toggle.click();page.wait_for_timeout(1400)
+   if limited:
+    opts=next(p for p in ctx.pages if p.url.endswith('/options.html'));toggle=opts.locator('#capture-permission-switch');opts.wait_for_function("!document.querySelector('#capture-permission-switch').disabled");assert toggle.get_attribute('aria-checked')=='false';toggle.click();opts.wait_for_timeout(1000)
+   allowed=worker.evaluate("chrome.permissions.contains({origins:['<all_urls>']})");print('EDGE actual native options switch result',allowed,toggle.get_attribute('aria-checked'),flush=True)
+   assert (toggle.get_attribute('aria-checked')=='true')==allowed and len(sent)==old
+   print('PASS Edge no custom popup or false blue; actual native switch permission state; headless native approval may be unavailable',flush=True);raise SystemExit(0)
+  if os.environ.get("EAGLE_EDGE_SPA_ONLY"):
+   nav("101");cam="#card .eagle-native-snapshot"
+   def route(path,id):page.evaluate("([path,id])=>{history.pushState({},'',path);document.querySelector('#card a:has(time)').href='https://x.com/fixture/status/'+id}",[path,id]);page.wait_for_timeout(300)
+   def shoot(expected):
+    old=len(sent);click(cam);page.wait_for_function("document.querySelector('.eagle-native-toast')?.dataset.nativeState==='receipt'||document.querySelector('.eagle-native-toast')?.dataset.nativeState==='error'",timeout=18000)
+    if expected:assert len(sent)==old+1,(page.locator('.eagle-native-diagnostic').count(),page.locator('.eagle-native-diagnostic').all_text_contents())
+    else:assert len(sent)==old;print('EDGE old SPA failure',page.locator('.eagle-native-diagnostic').all_text_contents(),flush=True)
+    page.wait_for_timeout(1400)
+   route('/fixture/profile','911');shoot(os.environ.get("EAGLE_EDGE_SPA_OLD")!="1")
+   if os.environ.get("EAGLE_EDGE_SPA_OLD")!="1":
+    route('/fixture/status/912','912');shoot(True);route('/home','913');shoot(True);page.evaluate("history.back();document.querySelector('#card a:has(time)').href='https://x.com/fixture/status/914'");page.wait_for_timeout(400);shoot(True)
+    route('/fixture/status/915','915');old=len(sent);click(cam);page.wait_for_timeout(130);page.evaluate("history.pushState({},'', '/actual-mid-capture-navigation')");page.wait_for_timeout(1200);assert len(sent)==old
+    route('/fixture/status/916','916');old=len(sent);click(cam);page.wait_for_timeout(130);other=ctx.new_page();other.bring_to_front();page.wait_for_timeout(1200);assert len(sent)==old
+    print('PASS Edge mid-capture route/active-tab changes reject with zero writes',flush=True)
+   print('EDGE actual SPA sender trace',worker.evaluate('globalThis.fixtureSPA||[]'),flush=True);raise SystemExit(0)
   if os.environ.get("EAGLE_EDGE_SNAPSHOT_STATUS_ONLY"):
    cam="#card .eagle-native-snapshot";rows.extend([{"id":"ordinary","name":"ordinary PNG","ext":"png","url":"https://x.com/fixture/status/101","isDeleted":False},{"id":"old-redraw","name":"@fixture 101 2026-01-03T00-00-00.000Z 可见内容快照","ext":"png","url":"https://x.com/fixture/status/101","isDeleted":False},{"id":"old-native","name":"@fixture 102 2026-01-03T00-00-00.000Z 原帖快照","ext":"png","url":"https://x.com/fixture/status/102","isDeleted":False}])
    def saved():page.locator(cam+".eagle-saved").wait_for(timeout=15000)
@@ -204,6 +233,15 @@ with sync_playwright() as playwright:
    rows.remove(row);page.locator(cam+".eagle-saved").wait_for(state='detached',timeout=15000);click(cam);receipt();assert len(sent)==old+1;saved()
    library_path="other-fixture.library";rows.clear();page.locator(cam+".eagle-saved").wait_for(state='detached',timeout=15000);click(cam);receipt();assert len(sent)==old+2
    print("PASS Edge actual camera old native / ordinary PNG / redraw / verified receipt / revisit / deletion / library switch",flush=True);raise SystemExit(0)
+  if os.environ.get("EAGLE_EDGE_MICRO_ONLY"):
+   def micro(kind,expected):
+    rows.clear();nav('101');g=page.evaluate("""kind=>{let a=document.querySelector('#card');a.style.marginTop='100.9375px';let r=a.getBoundingClientRect(),k=devicePixelRatio,x=Math.ceil((Math.ceil(r.left+scrollX)-scrollX)*k)/k,y=Math.ceil((Math.ceil(r.top+scrollY)-scrollY)*k)/k,e=document.createElement('div');e.style.cssText='position:absolute;z-index:9999;overflow:hidden;pointer-events:auto;background:rgb(255,0,255);font:0.4px sans-serif;line-height:0.4px;left:'+(kind==='inside'?x+50:x-.5)+'px;top:'+(kind==='inside'?y+30:y-.5)+'px;width:'+(kind==='large'?3:0.8)+'px;height:1px';e.textContent='x';if(kind==='fixed')e.style.position='fixed';document.body.append(e);return [r.toJSON(),e.getBoundingClientRect().toJSON(),k]}""",kind);old=len(sent);click('#card .eagle-native-snapshot');page.wait_for_function("['receipt','error'].includes(document.querySelector('.eagle-native-toast')?.dataset.nativeState)",timeout=15000)
+    if expected:
+     assert len(sent)==old+1,g;im=Image.open(io.BytesIO(base64.b64decode(sent[-1]['url'].split(',',1)[1]))).convert('RGB');assert (255,0,255) not in {c for _,c in im.getcolors(im.width*im.height)};print('Edge micro exact PNG',im.size,g,flush=True)
+    else:assert len(sent)==old;print('Edge micro refusal',kind,page.locator('.eagle-native-diagnostic').all_text_contents(),g,flush=True)
+   micro('micro',os.environ.get('EAGLE_EDGE_MICRO_OLD')!='1')
+   if os.environ.get('EAGLE_EDGE_MICRO_OLD')!='1':micro('inside',False);micro('large',False);micro('fixed',False)
+   raise SystemExit(0)
   if os.environ.get("EAGLE_EDGE_OCCLUSION_PRECISION_ONLY"):
    def run(kind,expected):
     rows.clear();nav('101');page.evaluate("""kind=>{const a=document.querySelector('#card');a.style.marginTop=kind==='touch'?'100.9375px':'100.390625px';const r=a.getBoundingClientRect(),e=document.createElement('div');e.id='tiny-obstruction';e.style.cssText='position:fixed;z-index:9999;pointer-events:none;background:rgb(255,0,255);left:'+(r.left+50)+'px;top:50px;width:200px;height:'+(kind==='touch'?r.top-50:kind==='outside'?50.640625:105)+'px';if(kind==='empty')e.style.clipPath='inset(0 100% 0 0)';if(kind==='composer'){a.style.marginTop='0';e.style.cssText='height:100.9375px;width:352px;margin:0 20px;background:rgb(255,0,255)';a.before(e)}else if(kind==='toplayer'){e.style.clipPath='inset(0 100% 0 0)';let child=document.createElement('div');child.setAttribute('popover','manual');child.style.cssText='position:fixed;inset:auto;left:'+(r.left+60)+'px;top:'+(r.top+40)+'px;width:40px;height:30px;background:#f0f;pointer-events:none';e.append(child);document.body.append(e);child.showPopover()}else document.body.append(e)}""",kind)

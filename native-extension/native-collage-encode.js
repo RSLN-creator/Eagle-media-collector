@@ -9,6 +9,9 @@
         else reject(new Error("PNG 编码失败"));
       },"image/png");
     });
+    // Small true derivative of the composed canvas, never the full PNG data
+    // URL in a page preview, with no network or second full-size decode.
+    let previewThumb="";try{if(typeof customNotice==="function"&&customNotice()){const ratio=Math.min(1,220/Math.max(width,height)),thumb=document.createElement("canvas");thumb.width=Math.max(1,Math.round(width*ratio));thumb.height=Math.max(1,Math.round(height*ratio));thumb.getContext("2d").drawImage(canvas,0,0,thumb.width,thumb.height);previewThumb=thumb.toDataURL("image/png");thumb.width=0;thumb.height=0;}}catch{}
     canvas.width=0;canvas.height=0;
     const dataUrl=await new Promise((resolve,reject)=>{
       const reader=new FileReader();
@@ -17,5 +20,5 @@
       reader.onerror=reader.onabort=()=>reject(new Error("PNG 编码失败"));
       reader.readAsDataURL(blob);
     });
-    return {dataUrl,width,height};
+    return {dataUrl,width,height,previewThumb};
   }

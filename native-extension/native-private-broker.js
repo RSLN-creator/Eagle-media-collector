@@ -114,13 +114,16 @@
     });
   }
   function nativeFrameSourceAttach(port){
-    const sender=port.sender;let record=null;
+    const sender=port.sender;let record=null,disconnected=false,opening=false;
     if(!contentSender(sender)||!EaglePolicy.directCapturePage(sender.url)||typeof sender.documentId!=="string"||!sender.documentId){port.disconnect();return;}
-    port.onDisconnect.addListener(()=>nativeFrameFinish(record));
-    port.onMessage.addListener(msg=>{
-      if(!record){
+    port.onDisconnect.addListener(()=>{disconnected=true;nativeFrameFinish(record);});
+    port.onMessage.addListener(async msg=>{
+      if(!record){if(disconnected||opening){port.disconnect();return;}opening=true;
         if(msg?.kind!=="open"||!["settings","category"].includes(msg.mode)||msg.mode==="category"&&!nativeValidPrivateRequest(msg.category)||nativeFrameRequests.size>=8||[...nativeFrameRequests.values()].some(r=>r.source.sender.tab.id===sender.tab.id)){port.disconnect();return;}
-        const nonce=crypto.randomUUID();record={nonce,mode:msg.mode,category:msg.mode==="category"?msg.category:null,source:port,frame:null,closed:false,busy:false,check:null};nativeFrameRequests.set(nonce,record);
+        if(!sameCaptureOrigin(sender.url,msg.page)){port.disconnect();return;}
+        try{const live=await browser.tabs.get(sender.tab.id);if(live.url!==msg.page||live.windowId!==sender.tab.windowId||!await activeUnchanged(live)){port.disconnect();return;}}catch{port.disconnect();return;}
+        if(record||disconnected){port.disconnect();return;}
+        const nonce=crypto.randomUUID();record={nonce,mode:msg.mode,category:msg.mode==="category"?msg.category:null,source:port,page:msg.page,frame:null,closed:false,busy:false,check:null};nativeFrameRequests.set(nonce,record);
         record.timer=setTimeout(()=>nativeFrameFinish(record,null,false,!record.frame),180000);port.postMessage({kind:"mount",nonce});return;
       }
       if(record.closed||msg?.kind!=="checked"||record.check?.request!==msg.request)return;
@@ -161,7 +164,7 @@
       // parent could still overlay its own top-layer content. Only cosmetic
       // choices commit directly; sensitive changes/category writes must be
       // explicitly confirmed in the browser's own extension action popup.
-      if(!await nativeFrameCheck(record)||record.closed||!await activeUnchanged({...record.source.sender.tab,url:record.source.sender.url})||record.closed)return nativeFrameFinish(record);
+      if(!await nativeFrameCheck(record)||record.closed||!await activeUnchanged({...record.source.sender.tab,url:record.page})||record.closed)return nativeFrameFinish(record);
       if(record.mode==="settings"){
         const existing=await browser.storage.local.get(["authorFolderEnabled","authorRootId"]);
         if((changes.authorFolderEnabled??existing.authorFolderEnabled)&&!(changes.authorRootId??existing.authorRootId))return nativeFrameFinish(record);
@@ -173,7 +176,7 @@
   }
   const nativeConfirmURL=()=>browser.runtime.getURL("private-confirm.html");
   async function nativeCommitFrame(record,choice,changes){
-    if(!record||record.closed||!await nativeFrameCheck(record)||record.closed||!await activeUnchanged({...record.source.sender.tab,url:record.source.sender.url})||record.closed)return nativeFrameFinish(record);
+    if(!record||record.closed||!await nativeFrameCheck(record)||record.closed||!await activeUnchanged({...record.source.sender.tab,url:record.page})||record.closed)return nativeFrameFinish(record);
     try{if(Object.keys(changes).length)await browser.storage.local.set(changes);}catch{return nativeFrameFinish(record);}
     if(!record.closed)nativeFrameFinish(record,record.mode==="category"?choice:null,true);
   }
