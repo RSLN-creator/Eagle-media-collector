@@ -1,5 +1,6 @@
 /* Inserted inside shared collector's private closure, never page scope. */
   let nativeSelection=null,nativeContext=null,nativeHover=null,nativeInlineIntent=null,nativeToastEl=null,nativeToastTimer=null,nativeNoticeToken=null,nativePermissionHintShown=false,nativeDiagnosticEl=null,nativeDiagnosticTimer=null,nativeDiagnosticText="";
+  let nativeSnapshotArticle=null,nativeSnapshotPostId=null;
   const NATIVE_CAMERA='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 5.5h4l1.35-2h4.3l1.35 2h4A2.5 2.5 0 0 1 22 8v11a2.5 2.5 0 0 1-2.5 2.5h-15A2.5 2.5 0 0 1 2 19V8a2.5 2.5 0 0 1 2.5-2.5Zm0 2a.5.5 0 0 0-.5.5v11c0 .28.22.5.5.5h15a.5.5 0 0 0 .5-.5V8a.5.5 0 0 0-.5-.5h-5.07l-1.35-2h-2.16l-1.35 2H4.5ZM12 9a4.5 4.5 0 1 1 0 9 4.5 4.5 0 0 1 0-9Zm0 2a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5Z"/></svg>';
   function nativeStatus(article){
     if(!article?.isConnected)return null;
@@ -85,7 +86,17 @@
   }
   function nativeClearToast(){
     clearTimeout(nativeToastTimer);nativeClearDiagnostic();nativeDiagnosticText="";
-    nativeToastEl?.remove();nativeToastEl=null;nativeNoticeToken=null;nativePositionNotices();
+    nativeToastEl?.remove();nativeToastEl=null;nativeNoticeToken=null;nativeSnapshotArticle=null;nativeSnapshotPostId=null;nativePositionNotices();
+  }
+  function nativeMaybeDismissSnapshotAway(){
+    const node=nativeToastEl;
+    if(!node?.classList.contains("show")||!nativeSnapshotArticle||nativePreviewVisible(nativeSnapshotArticle,nativeSnapshotPostId))return;
+    // Drop visual ownership now, keep the verified PNG transaction and
+    // toolbar receipt alive. A newer snapshot may safely replace this node.
+    clearTimeout(nativeToastTimer);nativeClearDiagnostic();nativeNoticeToken=null;
+    nativeSnapshotArticle=null;nativeSnapshotPostId=null;
+    node.classList.add("eagle-sp-away");node.classList.remove("show");
+    nativeToastTimer=setTimeout(()=>{if(nativeToastEl===node)nativeClearToast();},300);
   }
   function nativeSnapshotNoticeBox(text,visual="generic",ratio=1){
     const node=el("div","eagle-save-preview eagle-native-toast show");
@@ -135,8 +146,9 @@
     }catch{/* Genuine capture still submits if only its small preview cannot decode. */}
     finally{try{bitmap?.close();}catch{}}
   }
-  function nativeStartSnapshotNotice(token,data){
+  function nativeStartSnapshotNotice(token,data,article){
     nativeClearToast();nativeNoticeToken=token;
+    nativeSnapshotArticle=article||null;nativeSnapshotPostId=article&&getStatusInfo(article)?.id;
     if(!document.body||!customNotice())return;
     const dimensions=EaglePolicy.pngDimensions(data);
     const text=actionText("正在保存原帖快照","Saving post screenshot");
@@ -210,7 +222,7 @@
       });
       node.append(open);
     }
-    hideButtonTip();nativePositionNotices();nativeExpireToast(node,duration);
+    hideButtonTip();nativePositionNotices();nativeExpireToast(node,nativePreviewDelay(failed?"failed":itemId?"confirmed":"pending",duration));
   }
   function nativeClearOwnOverlays(){
     // Only our own temporary tooltips, previews and floating media controls.
@@ -559,7 +571,7 @@
     try{
       // A preview rendering error must never block the already validated
       // PNG transaction or leak the per-post in-flight marker.
-      try{nativeStartSnapshotNotice(selection.token,message.data);}catch{}
+      try{nativeStartSnapshotNotice(selection.token,message.data,selection.article);}catch{}
       return await submitNativeSnapshot(selection,target,name,extra);
     }finally{snapshotJobs.delete(key);}
   }

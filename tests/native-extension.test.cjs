@@ -5,7 +5,7 @@ function get(url,extra={}){return P.request({method:"GET",url,...extra})}
 function post(path,payload){return P.request({method:"POST",url:"http://localhost:41595"+path,data:JSON.stringify(payload)})}
 test("native permission scope and request allowlist",()=>{
   const manifest=JSON.parse(fs.readFileSync(path.join(ext,"manifest.json"),"utf8"));
-  assert.equal(manifest.version,"4.0.10");
+  assert.equal(manifest.version,"4.0.11");
   assert.equal(manifest.manifest_version,3);
   assert.equal(manifest.browser_specific_settings.gecko.strict_min_version,"128.0");
   assert.ok(manifest.permissions.includes("activeTab"));
@@ -315,4 +315,24 @@ test("native verification preserves precise existing guard refusal for toolbar d
   assert.equal(ctx.verify(selection,capture),"原帖被裁切");assert.equal(ctx.match(selection,capture),false);
   ctx.nativeGeometry=()=>capture;assert.equal(ctx.verify(selection,capture),"");assert.equal(ctx.match(selection,capture),true);
   assert.match(ctx.verify({...selection,expires:0},capture),/变化/);
+});
+
+test("preview ownership, retry details and expiry are isolated from the actual receipt job",()=>{
+ const vm=require("node:vm"),src=fs.readFileSync(path.join(ext,"native-preview.js"),"utf8");
+ const body=src.slice(0,src.indexOf("  function nativeStopPreviewHydration("));
+ const library={epoch:1},ctx={library,getStatusInfo:a=>({id:a.id}),innerWidth:400,innerHeight:500,matchMedia:()=>({matches:false}),actionText:a=>a};
+ vm.createContext(ctx);vm.runInContext(body+"\nthis.begin=nativeBeginMediaAttempt;this.status=nativeMediaAttemptStatus;this.last=nativeLastMediaError;this.delay=nativePreviewDelay;this.visible=nativePreviewVisible;",ctx);
+ const article={id:"1",isConnected:true,getBoundingClientRect:()=>({width:300,height:200,left:5,right:305,top:1,bottom:201})};
+ const second={...article,id:"2"};
+ assert.equal(ctx.visible(article,"1"),true);assert.equal(ctx.visible(article,"2"),false);
+ assert.equal(ctx.visible({...article,getBoundingClientRect:()=>({width:300,height:200,left:5,right:305,top:-205,bottom:-5})},"1"),false);
+ const first=ctx.begin(article),other=ctx.begin(second),newer=ctx.begin(article);
+ ctx.status(first,"failed","old request");assert.equal(ctx.last(article),"");
+ ctx.status(other,"failed","second post");ctx.status(newer,"failed","new request");
+ assert.match(ctx.last(article),/new request/);assert.match(ctx.last(second),/second post/);
+ ctx.status(newer,"confirmed","saved");assert.equal(ctx.last(article),"");library.epoch++;
+ assert.equal(ctx.last(second),"");
+ assert.equal(ctx.delay("failed",6000),2500);assert.equal(ctx.delay("confirmed",1800),1200);
+ ctx.matchMedia=()=>({matches:true});assert.equal(ctx.delay("confirmed",1800),600);
+ assert.equal(ctx.delay("pending",undefined),undefined);
 });

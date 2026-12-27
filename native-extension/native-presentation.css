@@ -12,6 +12,7 @@
   transition:opacity .16s ease,transform .16s ease,visibility 0s linear .16s;
 }
 .eagle-save-preview.show{transform:translate(-50%,0);transition-delay:0s;}
+.eagle-save-preview.eagle-sp-away:not(.show){transition:opacity .28s ease,transform .28s ease,visibility 0s linear .28s;}
 @media (prefers-reduced-motion:reduce){.eagle-save-preview,.eagle-save-preview.show{transition:none;transform:translateX(-50%);}}
 .eagle-native-toast{min-width:40px;}
 .eagle-native-toast-open{
@@ -31,8 +32,8 @@
   text-align:center;white-space:normal;writing-mode:horizontal-tb;word-break:normal;overflow-wrap:anywhere;text-wrap:balance;
   pointer-events:auto;
 }
-.eagle-native-toast[data-preview-state="failed"] .eagle-sp-cue{pointer-events:auto;cursor:help;}
-.eagle-native-toast[data-preview-state="failed"] .eagle-sp-cue:focus-visible{outline:2px solid #1d9bf0;outline-offset:2px;border-radius:3px;}
+.eagle-save-preview.show[data-preview-state="failed"] .eagle-sp-cue{pointer-events:auto;cursor:help;}
+.eagle-save-preview.show[data-preview-state="failed"] .eagle-sp-cue:focus-visible{outline:2px solid #1d9bf0;outline-offset:2px;border-radius:3px;}
 .eagle-native-generic-icon{display:grid;place-items:center;width:100%;height:100%;color:#9fb0bf;}
 .eagle-native-generic-icon svg{width:20px;height:20px;fill:currentColor;}
 .eagle-native-snapshot-pixels{display:block;width:100%;height:100%;overflow:hidden;}
@@ -42,7 +43,10 @@
   box-sizing:border-box;padding:0;flex:0 0 auto;min-width:0;width:58px;height:58px;
   border-radius:0;overflow:visible;background:transparent;
 }
-.eagle-sp-thumb[data-placeholder="true"]{background:#1e2730;}
+/* Low-key skeleton: no fabricated thumbnail or visible "image" text. */
+.eagle-sp-thumb[data-placeholder="true"]{background:linear-gradient(105deg,#25313b,#33414b,#25313b);background-size:200% 100%;animation:eagle-preview-skeleton 1.8s ease-in-out infinite;}
+@keyframes eagle-preview-skeleton{0%,100%{background-position:0 0;}50%{background-position:100% 0;}}
+@media (prefers-reduced-motion:reduce){.eagle-sp-thumb[data-placeholder="true"]{animation:none;}.eagle-save-preview.eagle-sp-away:not(.show){transition:none;}}
 /* Later images perch just over the previous tile. The amount is computed
    from actual widths so narrow portrait slivers remain readable. Native
    screenshot's single tile stays rectangular with full captured pixels. */

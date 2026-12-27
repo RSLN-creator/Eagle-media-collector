@@ -23,12 +23,14 @@
     });
   }
   function placeSavePreview(anchor) {
-    // Unlike the legacy anchored preview, the requested fixed status does
-    // not follow scroll. Preserve request tokens and the owner-recycling
-    // guard; never create or re-fetch any media just to position a notice.
-    if(savePreviewEl?.classList.contains("show")&&savePreviewOwnerValid&&!savePreviewOwnerValid()){
-      hideSavePreview(0);return;
+    // Fixed positioning while the original post is visible; after leaving
+    // view, detach only the visual owner (the actual receipt job continues).
+    if(savePreviewEl?.classList.contains("show")&&
+       (savePreviewOwnerValid&&!savePreviewOwnerValid()||
+        nativePreviewArticle&&!nativePreviewVisible(nativePreviewArticle,nativePreviewPostId))){
+      savePreviewEl.classList.add("eagle-sp-away");hideSavePreview(0);
     }
+    nativeMaybeDismissSnapshotAway();
     if(savePreviewEl?.classList.contains("show"))nativeLayoutPreview(savePreviewEl);
     nativePositionNotices();
     if(eagleTipEl?.classList.contains("show")){

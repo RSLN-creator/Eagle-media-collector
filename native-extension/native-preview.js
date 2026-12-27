@@ -1,3 +1,78 @@
+  let nativePreviewArticle=null,nativePreviewPostId=null,nativePreviewHydration=null;
+  const nativeMediaAttempts=new Map();
+  function nativePreviewVisible(article,id){
+    if(!article?.isConnected)return false;
+    if(id&&getStatusInfo(article)?.id!==id)return false;
+    const r=article.getBoundingClientRect();
+    return r.width>0&&r.height>0&&r.bottom>0&&r.top<innerHeight&&r.right>0&&r.left<innerWidth;
+  }
+  function nativeBeginMediaAttempt(article){
+    const id=article&&getStatusInfo(article)?.id;
+    if(!id)return null;
+    const attempt={id,epoch:library.epoch,detail:""};
+    nativeMediaAttempts.delete(id);nativeMediaAttempts.set(id,attempt);
+    if(nativeMediaAttempts.size>64)nativeMediaAttempts.delete(nativeMediaAttempts.keys().next().value);
+    return attempt;
+  }
+  function nativeMediaAttemptStatus(attempt,state,text){
+    if(!attempt||attempt.epoch!==library.epoch||nativeMediaAttempts.get(attempt.id)!==attempt)return;
+    if(state==="failed")attempt.detail=String(text||"").replace(/\s+/g," ").slice(0,160);
+    else if(state==="confirmed"||state==="duplicate")attempt.detail="";
+  }
+  function nativeLastMediaError(article){
+    const attempt=article&&nativeMediaAttempts.get(getStatusInfo(article)?.id);
+    return attempt?.epoch===library.epoch&&attempt.detail?actionText("上次保存：","Last save: ")+attempt.detail:"";
+  }
+  function nativePreviewDelay(state,delay){
+    if(state==="failed")return 2500;
+    if(state==="confirmed")return matchMedia("(prefers-reduced-motion: reduce)").matches?600:1200;
+    return delay;
+  }
+  function nativeStopPreviewHydration(){
+    nativePreviewHydration?.();nativePreviewHydration=null;
+  }
+  function nativeResetPreviewAnchor(){
+    nativeStopPreviewHydration();nativePreviewArticle=null;nativePreviewPostId=null;
+  }
+  function nativeHydratePreview(article,box,slots,token,id){
+    if(!article||!slots.length)return;
+    let frame=0,timer=0,stopped=false;
+    const valid=()=>!stopped&&token===savePreviewSeq&&box.isConnected&&box.classList.contains("show")&&
+      box.dataset.previewState==="pending"&&article.isConnected&&(!id||getStatusInfo(article)?.id===id)&&
+      (!savePreviewOwnerValid||savePreviewOwnerValid());
+    function stop(){
+      if(stopped)return;stopped=true;observer.disconnect();cancelAnimationFrame(frame);clearTimeout(timer);
+      article.removeEventListener("load",schedule,true);article.removeEventListener("loadeddata",schedule,true);
+    }
+    function fill(){
+      frame=0;
+      if(!valid()){stop();return;}
+      let changed=false;
+      for(let i=slots.length-1;i>=0;i--){
+        const {thumb,target}=slots[i],model=previewModelForTarget(article,target);
+        if(!thumb.isConnected)continue;
+        if(nativeAppendInlinePreview(thumb,model,article)){
+          delete thumb.dataset.placeholder;nativeRememberPreviewRatio(thumb,box);slots.splice(i,1);changed=true;
+        }
+      }
+      if(changed){nativeLayoutPreview(box);nativePositionNotices();}
+      if(!slots.length)stop();
+    }
+    function schedule(ev){
+      if(ev&&!ev.target?.matches?.("img,video"))return;
+      if(!frame&&!stopped)frame=requestAnimationFrame(fill);
+    }
+    const observer=new MutationObserver(records=>{
+      // Observe only this post, and only potential media replacements. No
+      // page-wide scans, no thumbnail requests, no autoplay.
+      if(records.some(r=>r.type==="attributes"?r.target.matches?.("img,video"):
+        [...r.addedNodes].some(n=>n.nodeType===1&&(n.matches?.("img,video")||n.querySelector?.("img,video")))))schedule();
+    });
+    observer.observe(article,{subtree:true,childList:true,attributes:true,attributeFilter:["src","srcset","poster"]});
+    article.addEventListener("load",schedule,true);article.addEventListener("loadeddata",schedule,true);
+    timer=setTimeout(stop,20000);nativePreviewHydration=stop;
+    schedule();
+  }
   // Layout only the already cached, decoded media. Keep each container at
   // that visual's intrinsic ratio; never stretch a portrait into a square.
   function nativeLayoutPreview(box) {
@@ -72,25 +147,39 @@
     const announcement=box.querySelector(".eagle-sp-announcement"),cue=box.querySelector(".eagle-sp-cue");
     const message=label||actionText("正在保存","Saving");
     if(announcement&&announcement.textContent!==message)announcement.textContent=message;
-    if(cue)cue.title=message;
+    if(cue){
+      cue.title=message;
+      if(!box.classList.contains("eagle-native-toast")){
+        if(state==="failed"){cue.removeAttribute("aria-hidden");cue.setAttribute("role","img");cue.setAttribute("aria-label",message);cue.tabIndex=0;}
+        else{cue.setAttribute("aria-hidden","true");cue.removeAttribute("role");cue.removeAttribute("aria-label");cue.removeAttribute("tabindex");}
+      }
+    }
     box.dataset.previewState=["pending","confirmed","failed","duplicate","hint"].includes(state)?state:"pending";
   }
   function showSavePreview(anchor, article, targets, label, ownerValid) {
-    clearTimeout(savePreviewTimer);
+    clearTimeout(savePreviewTimer);nativeResetPreviewAnchor();
     savePreviewSeq++;
     if(!customNotice())return;
     const box=ensureSavePreview();
-    box.replaceChildren();box.style.removeProperty("width");
+    box.replaceChildren();box.style.removeProperty("width");box.classList.remove("eagle-sp-away");
     box.dataset.previewState="pending";
     savePreviewOwner=anchor&&anchor.nodeType===1?anchor:null;
     savePreviewOwnerValid=ownerValid||null;
+    nativePreviewArticle=article||anchor?.closest?.("article")||null;
+    nativePreviewPostId=nativePreviewArticle&&getStatusInfo(nativePreviewArticle)?.id;
     // Only three previews can be shown. Resolve cached DOM nodes for those
     // three, not every member of a large album; the complete submission and
     // count still use the untouched target array.
-    const count=targets.length,models=previewModels(article,targets.slice(0,3)),thumbs=el("div","eagle-sp-thumbs");
+    const count=targets.length,models=previewModels(article,targets.slice(0,3)),thumbs=el("div","eagle-sp-thumbs"),slots=[];
     for(const model of models){
       const thumb=el("div","eagle-sp-thumb"+(count===1?" single":""));
-      if(!nativeAppendInlinePreview(thumb,model,article)){thumb.dataset.placeholder="true";thumb.textContent=model.type==="video"?"视频":"图片";}
+      if(!nativeAppendInlinePreview(thumb,model,article)){
+        thumb.dataset.placeholder="true";
+        const rect=model.el?.getBoundingClientRect?.();
+        if(rect?.width>0&&rect?.height>0)thumb.dataset.nativeRatio=String(rect.width/rect.height);
+        slots.push({thumb,target:model.target});
+      }
+      thumb.setAttribute("aria-hidden","true");
       nativeRememberPreviewRatio(thumb,box);
       thumbs.append(thumb);
     }
@@ -101,10 +190,12 @@
     if(authors.length)box.append(el("div","eagle-sp-label eagle-sp-origin",escapeHtml(actionText("原始素材：","Original media: ")+authors.map(h=>"@"+h).join(" · "))));
     nativePreviewFooter(box,label);
     hideButtonTip();box.classList.add("show");placeSavePreview(savePreviewOwner);
+    if(box.classList.contains("show"))nativeHydratePreview(article,box,slots,savePreviewSeq,nativePreviewPostId);
   }
   function updateSavePreview(label,state="pending") {
     if(!savePreviewEl?.isConnected)return;
     nativePreviewStatus(savePreviewEl,label,state);
+    if(state!=="pending")nativeStopPreviewHydration();
     // State changes alter only the fixed footer's visual contents, not its
     // size, badge, or thumbnail elements. The hidden status announces details.
     placeSavePreview(savePreviewOwner);
