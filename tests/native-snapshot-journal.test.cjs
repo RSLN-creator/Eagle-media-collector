@@ -28,3 +28,10 @@ test("real hard-delete V1 500 is absence only after complete same-library V2 exa
  response=query([{id:"id",name:"known native",url:"https://x.com/fixture/status/101",ext:"png",isDeleted:false}]);called=[];assert.equal((await run()).state,"saved");
  response=query([]);swap=true;called=[];assert.equal((await run()).state,"unknown");
 });
+
+test("new trusted permission-help gesture reopens exact closed popup without replacing an unrelated confirmation",async()=>{
+ const src=fs.readFileSync(path.join(__dirname,"../native-extension/background.js"),"utf8"),start=src.indexOf("async function openNativePermissionPrompt("),end=src.indexOf("async function nativePermissionMessage(");
+ const tab={id:1,windowId:2,url:"https://x.com/a/status/1"},record={tab,token:"abc",at:Date.now()},prompts=new Map([[1,record]]);let configured="ext://native-permission.html#abc",opens=0,sets=0;
+ const ctx={nativePermissionPrompts:prompts,EaglePolicy:{directCapturePage:()=>true},activeUnchanged:async()=>true,nativeCaptureGrant:{},nativePermissionURL:()=>"ext://native-permission.html",clearNativePermissionPrompt:async()=>{},browser:{permissions:{contains:async()=>false},action:{getPopup:async()=>configured,openPopup:async()=>{opens++;},setPopup:async()=>{sets++;}}}};vm.createContext(ctx);vm.runInContext(src.slice(start,end)+"\nthis.open=openNativePermissionPrompt;",ctx);
+ assert.equal(await ctx.open(tab),true);assert.equal(opens,1);assert.equal(sets,0);configured="ext://private-confirm.html#other";assert.equal(await ctx.open(tab),false);assert.equal(opens,1);assert.equal(sets,0);
+});

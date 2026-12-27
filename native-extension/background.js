@@ -204,7 +204,18 @@ async function openNativePermissionPrompt(tab){
   if(!EaglePolicy.directCapturePage(tab.url)||!await activeUnchanged(tab))return false;
   if(await browser.permissions.contains(nativeCaptureGrant))return true;
   const previous=nativePermissionPrompts.get(tab.id);
-  if(previous&&previous.tab.url===tab.url&&Date.now()-previous.at<120000)return true;
+  if(previous&&previous.tab.url===tab.url&&Date.now()-previous.at<120000){
+    const configured=await browser.action.getPopup({tabId:tab.id}).catch(()=>"");
+    if(configured===nativePermissionURL()+"#"+previous.token){
+      // The user may have clicked outside the existing browser-owned popup.
+      // A fresh genuine camera/help gesture may reopen that exact challenge;
+      // this does not itself request or grant browser permission.
+      if(!await activeUnchanged(tab)||nativePermissionPrompts.get(tab.id)!==previous)return false;
+      try{await browser.action.openPopup({windowId:tab.windowId});}catch{}
+      return true;
+    }
+    if(configured)return false; // unrelated sensitive confirmation owns popup
+  }
   if(previous)await clearNativePermissionPrompt(previous);
   const configured=await browser.action.getPopup({tabId:tab.id}).catch(()=>"");
   if(configured&&!configured.startsWith(nativePermissionURL()+"#"))return false; // never replace an unrelated private confirmation
