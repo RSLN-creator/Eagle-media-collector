@@ -52,7 +52,8 @@ once('  padding:4px 9px;\n  border-radius:999px;', '  padding:3px 8px;\n  border
 once('min-height:22px;\n  padding:3px 8px;','min-height:19px;\n  padding:3px 8px;');
 once('  font-size:12px;\n  line-height:1.4;\n  white-space:normal;', '  font-size:11px;\n  line-height:1.3;\n  white-space:normal;');
 once('    bubble.style.top = Math.round(edge + 2 + br.height <= innerHeight - 2 ? edge + 2 : Math.max(2, r.top - (Math.max(r.height, ring) - r.height) / 2 - br.height - 2)) + "px";','    const gap=nativeTipGap;\n    bubble.style.top = Math.round(edge + gap + br.height <= innerHeight - 2 ? edge + gap : Math.max(2, r.top - (Math.max(r.height, ring) - r.height) / 2 - br.height - gap)) + "px";');
-once('          const url = videoUrlOf(v);','          const exact=nativeExactVideo(v,knownVideos);\n          const url=exact?.url||videoUrlOf(v);');
+once('    const knownVideos = (postMediaById.get(ownId) || []).filter((entry) => entry.type === "video");','    const rawVideoMetadata=postMediaById.get(ownId)||[];\n    const knownVideos=rawVideoMetadata.filter(entry=>entry.type==="video");\n    const exactSingleVideo=nativeSingleVideoProof(rawVideoMetadata,videoHints);');
+once('          const url = videoUrlOf(v);','          const exact=nativeExactVideo(v,knownVideos,exactSingleVideo);\n          const url=exact?.url||videoUrlOf(v);');
 once('            targets.push({ type: "video", url: url });','            targets.push({ type: "video", url, ...(exact||{}) });');
 once('      if (!quote && hasVideoHint && !targets.some((t) => t.type === "video") && !pending) pending = Math.max(1, knownVideos.length);', read(path.join(src,"native-video-lazy.js")));
 once('  function collectMedia(article) {', read(path.join(src,"native-video-exact.js"))+"\n  function collectMedia(article) {");

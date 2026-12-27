@@ -59,13 +59,19 @@ VIDEO_FIXTURE="GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAJEE
 def poster(id):return "https://pbs.twimg.com/ext_tw_video_thumb/300000000000000"+id+"/pu/img/fixture.jpg"
 def video_url(id,quality="1280x720"):return "https://video.twimg.com/ext_tw_video/300000000000000"+id+"/pu/vid/avc1/"+quality+"/fixture.mp4?tag=12"
 def video_graphql(id):
- return {"rest_id":id,"legacy":{"id_str":id,"full_text":"Synthetic video fixture","extended_entities":{"media":[{"type":"video","id_str":"300000000000000"+id,"expanded_url":"https://x.com/fixture/status/"+id+"/video/1","media_url_https":poster(id),"video_info":{"variants":[{"content_type":"application/x-mpegURL","url":"https://video.twimg.com/ext_tw_video/300000000000000"+id+"/pu/pl/fixture.m3u8"},{"content_type":"video/mp4","bitrate":256000,"url":video_url(id,"320x180")},{"content_type":"video/mp4","bitrate":2176000,"url":video_url(id)}]}}]}}}
+ result={"rest_id":id,"legacy":{"id_str":id,"full_text":"Synthetic video fixture","extended_entities":{"media":[{"type":"video","id_str":"300000000000000"+id,"expanded_url":"https://x.com/fixture/status/"+id+"/video/1","media_url_https":poster(id),"video_info":{"variants":[{"content_type":"application/x-mpegURL","url":"https://video.twimg.com/ext_tw_video/300000000000000"+id+"/pu/pl/fixture.m3u8"},{"content_type":"video/mp4","bitrate":256000,"url":video_url(id,"320x180")},{"content_type":"video/mp4","bitrate":2176000,"url":video_url(id)}]}}]}}}
+ if id in ("304","307"):
+  result["legacy"]["entities"]=result["legacy"].pop("extended_entities")
+ return result
 def video_page(page,id):
  page=page.replace("img-src data:","img-src data:;media-src blob: data:").replace('id="card"','id="card" style="height:360px"')
  start=page.index('<a href="https://x.com/fixture/status/'+id+'/photo/1">');end=page.index('</a>',start)+4
- if id=="301":
+ if id in ("301","304","305","306","307","308"):
   player='<div data-testid="videoPlayer"><video id="fixture-player" controls preload="auto" width="160" height="80" poster="'+poster(id)+'"></video></div>'
-  script='const v=document.getElementById("fixture-player");v.src=URL.createObjectURL(new Blob([Uint8Array.from(atob("'+VIDEO_FIXTURE+'"),c=>c.charCodeAt(0))],{type:"video/webm"}));v.load();'
+  if id in ("304","305","306"):player=player.replace(' poster="'+poster(id)+'"','')
+  elif id=="308":player=player.replace(poster(id),poster("999"))
+  if id=="306":player=player.replace('</video></div>','</video><video controls preload="auto" width="160" height="80"></video></div>')
+  script='for(const v of document.querySelectorAll("video")){v.src=URL.createObjectURL(new Blob([Uint8Array.from(atob("'+VIDEO_FIXTURE+'"),c=>c.charCodeAt(0))],{type:"video/webm"}));v.load();}'
  elif id=="302":
   player='<div data-testid="videoPlayer" style="height:60px"><img style="width:100px;height:40px" src="'+poster(id)+'"><button id="fake-play" aria-label="Play video">Play</button></div><button id="load-meta">Receive metadata</button>'
   script='document.getElementById("load-meta").onclick=()=>{const xhr=new XMLHttpRequest();xhr.open("GET","/graphql?post=302");xhr.send();};'
@@ -113,10 +119,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
    id=urllib.parse.parse_qs(p.query).get("id",[""])[0]
    return self.obj(next((r for r in rows if r["id"]==id),None))
   id=urllib.parse.parse_qs(p.query).get("post",["101"])[0]
-  if p.path=="/graphql" and id in ("301","302","303"):return self.obj(video_graphql(id))
+  if p.path=="/graphql" and id in ("301","302","303","304","305","306","307","308"):return self.obj(video_graphql(id))
   if p.path=="/graphql":return self.obj({"rest_id":id,"legacy":{"id_str":id,"full_text":"Fixture GraphQL observed","extended_entities":{"media":[{"type":"photo","id_str":"123"+id,"expanded_url":"https://x.com/fixture/status/"+id+"/photo/1","media_url_https":"https://pbs.twimg.com/media/FixtureNative"+id+".jpg"}]}}})
   page=HTML.replace("status/101","status/"+id).replace("FixtureNative001","FixtureNative"+id).replace('fetch("/graphql")','fetch("/graphql?post='+id+'")')
-  if id in ("301","302","303"):page=video_page(page,id)
+  if id in ("301","302","303","304","305","306","307","308"):page=video_page(page,id)
   layout=urllib.parse.parse_qs(p.query).get("layout",[""])[0]
   if layout in ("timeline","detail"):page=ui_page(page,id,layout)
   return self.respond(page.encode(),"text/html; charset=utf-8")
@@ -304,6 +310,12 @@ try:
  m.js("document.querySelector('#transparent-native-tip').remove();document.querySelector('#behind').textContent='Foreign text';document.querySelector('#card').style.opacity='.5'")
  native_menu();poll(lambda:m.js("return document.querySelector('.eagle-native-toast')?.dataset.nativeState==='error'"),6);assert len(sent)==baseline+5
  print("PASS behind-card foreign text with translucent selected card refused",flush=True)
+ # CSS grid order can paint an earlier DOM sibling above the card despite
+ # pointer-events:none and its plain solid background. DOM order is not proof.
+ hit=m.js("""let a=document.querySelector('#card'),b=document.querySelector('#behind'),host=document.createElement('div');host.style.cssText='display:grid;grid-template:250px / 352px;margin:12px 20px';document.body.insertBefore(host,b);host.append(b,a);a.style.cssText='grid-area:1/1;margin:0;position:static;z-index:auto;opacity:1';b.textContent='';b.style.cssText='grid-area:1/1;order:1;pointer-events:auto;background:#f0f;width:352px;height:250px';let r=a.getBoundingClientRect(),top=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);b.style.pointerEvents='none';return top?.id""")
+ assert hit=="behind",hit
+ native_menu();poll(lambda:m.js("return document.querySelector('.eagle-native-toast')?.dataset.nativeState==='error'"),6);assert len(sent)==baseline+5
+ print("PASS earlier grid-order pointer-events:none foreground sibling refused",flush=True)
  # Actual MAIN/ISOLATED subscription, early Fetch + loaded blob VideoElement.
  # The URL accepted by the loopback mock must be the original highest-quality
  # MP4 from the exact GraphQL post, not the browser blob or poster.
@@ -343,6 +355,22 @@ try:
  time.sleep(1.2);old=len(sent);pointer(direct);time.sleep(.6)
  assert len(sent)==old and m.js("return document.querySelector('[data-testid=mediaWarning]')?.getClientRects().length>0")
  print("PASS visible content warning still blocks video import even with metadata",flush=True)
+ # Partial metadata narrowed to one video is not authoritative identity for
+ # a posterless player. Conversely, a complete single-video post with one
+ # visible player is safe; multiple players or conflicting IDs are not.
+ for id,ready in [("304",False),("305",True),("306",False),("307",True),("308",False)]:
+  m.call("WebDriver:Navigate",{"url":origin+"/?post="+id})
+  poll(lambda:m.js("return document.querySelector('#fixture-player')?.readyState>=2"),12)
+  poll(lambda:m.js("return !!document.querySelector(arguments[0])",[direct]),8);time.sleep(1.2)
+  pending=m.js("return document.querySelector(arguments[0])?.classList.contains('eagle-waiting')",[direct])
+  assert pending is not ready,(id,ready,pending)
+  old=len(sent);pointer(direct)
+  if ready:
+   poll(lambda:len(sent)==old+1,14)
+   assert sent[-1]["url"]==video_url(id) and sent[-1]["website"]=="https://x.com/fixture/status/"+id+"/video/1",sent[-1]
+  else:
+   time.sleep(.6);assert len(sent)==old,id
+ print("PASS partial posterless singleton rejected; complete unique posterless and partial exact poster accepted; multiple players or conflicting poster rejected",flush=True)
  # Compare the synthetic geometry against the native dimensions measured in
  # actual X: timeline compact adjacent centers, detail separate count groups.
  def move(selector):

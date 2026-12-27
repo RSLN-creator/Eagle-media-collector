@@ -134,3 +134,29 @@ test("native snapshot direct dispatch confirms baseline and does not claim accep
   const switched=scenario({epoch:2});assert.equal((await switched.call()).ok,false);assert.equal(switched.stats().submits,0);
   const noBaseline=scenario({baseline:false});assert.equal((await noBaseline.call()).ok,false);assert.equal(noBaseline.stats().submits,0);
 });
+
+test("native video posterless evidence requires complete raw single media plus exactly one visible player",()=>{
+  const vm=require("node:vm"),src=fs.readFileSync(path.join(ext,"native-video-exact.js"),"utf8");
+  const id=u=>String(u||"").match(/ext_tw_video(?:_thumb)?\/(\d+)/)?.[1]||null;
+  const ctx={getComputedStyle:()=>({display:"block",visibility:"visible",opacity:"1",contentVisibility:"visible"}),
+    EaglePolicy:P,mediaIdOf:id,isPlainMp4:u=>/\.mp4(?:\?|$)/.test(u),VIDEO_POSTER_SEL:"img"};
+  vm.createContext(ctx);vm.runInContext(src+"\nthis.proof=nativeSingleVideoProof;this.exact=nativeExactVideo;",ctx);
+  function player({parent=null,poster="",tag="video"}={}){
+    const node={parentElement:parent,currentSrc:"blob:https://x.com/fixture",getClientRects:()=>[{}],
+      getAttribute:key=>key==="poster"?poster:null,querySelectorAll:()=>[],matches:selector=>selector==="video"&&tag==="video"||selector.includes('videoPlayer')&&tag==="videoPlayer",
+      contains(other){for(let p=other;p;p=p.parentElement)if(p===node)return true;return false;}};
+    return node;
+  }
+  const entry={type:"video",url:"https://video.twimg.com/ext_tw_video/123/pu/vid/1280x720/a.mp4",poster:"https://pbs.twimg.com/ext_tw_video_thumb/123/pu/img/a.jpg"};
+  const partial=[entry],full=Object.assign([entry],{complete:true});
+  const container=player({tag:"videoPlayer"}),one=player({parent:container}),second=player({parent:container});
+  const exact=player({poster:entry.poster}),unknown=player({poster:"https://pbs.twimg.com/ext_tw_video_thumb/999/pu/img/a.jpg"});
+  assert.equal(ctx.proof(partial,[container,one]),false);
+  assert.equal(ctx.exact(one,partial,false),null);
+  assert.equal(ctx.proof(full,[container,one]),true);
+  assert.equal(ctx.exact(one,full,true).url,entry.url);
+  assert.equal(ctx.proof(full,[container,one,second]),false);
+  assert.equal(ctx.proof(full,[unknown]),false);
+  assert.equal(ctx.exact(unknown,full,false),null);
+  assert.equal(ctx.exact(exact,partial,false).url,entry.url);
+});

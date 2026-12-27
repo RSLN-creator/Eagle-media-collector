@@ -1,7 +1,7 @@
       if(!quote&&hasVideoHint&&!targets.some(t=>t.type==="video")&&!pending){
         const found=new Map();
         for(const node of videoHints){
-          const candidate=nativeExactVideo(node,knownVideos);
+          const candidate=nativeExactVideo(node,knownVideos,exactSingleVideo);
           if(candidate)found.set(candidate.url,candidate);
         }
         if(found.size){

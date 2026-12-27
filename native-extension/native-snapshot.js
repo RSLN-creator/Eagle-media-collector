@@ -170,14 +170,9 @@
         return own>=0&&other>own;
       }));
       if(behind&&(backgroundOnly||cardOpaque)&&(fullBottom<=bottom+.1||stable))continue;
-      // A strictly earlier, non-positioned plain background under an opaque
-      // card can be pointer-events:none; no external text/media is exempt.
-      const earlierBackground=backgroundOnly&&cardOpaque&&stable&&
-        !!(node.compareDocumentPosition(article)&Node.DOCUMENT_POSITION_FOLLOWING)&&
-        [node,article].every(n=>{for(let p=n;p&&p!==document.body;p=p.parentElement){const c=getComputedStyle(p);
-          if(c.position!=="static"||c.zIndex!=="auto"||!nativeTranslationOnly(c)||c.transform!=="none"||Number(c.opacity)<1||c.isolation==="isolate")return false;
-        }return true;});
-      if(earlierBackground)continue;
+      // A pointer-events:none sibling cannot be placed behind the card from
+      // DOM order alone: CSS grid/flex order and stacking contexts may paint
+      // it in front. Keep this uncertain path fail-closed.
       obstruction(node,css);
     }
   }
