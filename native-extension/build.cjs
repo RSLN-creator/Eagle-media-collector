@@ -24,15 +24,28 @@ once('  if (document.readyState === "loading") document.addEventListener("DOMCon
 // Remove the redraw pipeline from the extension entirely. Keep the shared
 // crop/receipt/transaction helper and original legacy userscript untouched.
 section("  function snapshotRenderedRect(", "  async function submitVisibleSnapshot(", "");
-section("  async function saveVisibleSnapshot(", "  /* =========================== 11. Settings", read(path.join(src,"native-snapshot.js"))+"\n");
+section("  async function submitVisibleSnapshot(", "  /* =========================== 11. Settings", read(path.join(src,"native-snapshot.js"))+"\n");
 once('    document.addEventListener("keydown",handleSnapshotShortcut,true);\n    document.addEventListener("pointerover",noteSnapshotSelection,true);\n    document.addEventListener("focusin",noteSnapshotSelection,true);','');
-once('actionText("保存本帖可见内容快照","Save visible post snapshot")','actionText("原帖截图（浏览器右键）","Post screenshot (browser menu)")');
-once('snapshotBtn.addEventListener("click",()=>{close();saveVisibleSnapshot(article).catch(e=>log("快照失败",e?.message));});','snapshotBtn.addEventListener("click",ev=>{if(!ev.isTrusted)return;close();explainNativeSnapshot();});');
+once('actionText("保存本帖可见内容快照","Save visible post snapshot")','actionText("原帖截图","Post screenshot")');
+once('snapshotBtn.addEventListener("click",()=>{close();saveVisibleSnapshot(article).catch(e=>log("快照失败",e?.message));});','snapshotBtn.addEventListener("click",ev=>{if(!ev.isTrusted)return;close();requestNativeInline(article);});');
 // Both old and new typed names remain distinguishable from actual original PNGs.
 once('/ \\d{4}-\\d\\d-\\d\\dT\\d\\d-\\d\\d-\\d\\d\\.\\d{3}Z 可见内容快照$/.test','/ \\d{4}-\\d\\d-\\d\\dT\\d\\d-\\d\\d-\\d\\d\\.\\d{3}Z (?:可见内容快照|原帖快照)$/.test');
 once('+" 可见内容快照";','+" 原帖快照";');
 once('/ \\d{4}-\\d\\d-\\d\\dT\\d\\d-\\d\\d-\\d\\d\\.\\d{3}Z 可见内容快照$/,""','/ \\d{4}-\\d\\d-\\d\\dT\\d\\d-\\d\\d-\\d\\d\\.\\d{3}Z (?:可见内容快照|原帖快照)$/,""');
-// Browser's menu replaces the userscript-manager menu.
+once('body.appendChild(snapshotBtn);','nativeQuickActions(body,article,snapshotBtn,close);');
+once('    return { started: false, error: "Eagle 返回：" + JSON.stringify(r).slice(0, 120) };','    return { started: false, error: nativeRouteFailure("Eagle 返回：" + JSON.stringify(r).slice(0, 120),extra) };');
+once('      return { started: false, error: e.message, rateLimited: !!e.rateLimited };','      return { started: false, error: nativeRouteFailure(e.message,extra), rateLimited: !!e.rateLimited };');
+once('    const excludedKeys = await snapshotReceiptKeys();\n    if (library.epoch !== expectedEpoch) {','    const excludedKeys = await snapshotReceiptKeys();\n    const automaticRoute=getCfg("authorFolderEnabled")&&!(extra&&Object.prototype.hasOwnProperty.call(extra,"folderId")&&!extra.autoAuthorFolder);\n    if(!excludedKeys&&automaticRoute){btn.classList.remove("eagle-busy");preview.status("无法读取 Eagle 入库基线，未创建归档目录",5000);return;}\n    if (library.epoch !== expectedEpoch) {');
+// Native camera is independent from original-media saves.
+code=code.replaceAll('.eagle-bar-btn:not(.eagle-gear)', '.eagle-bar-btn:not(.eagle-gear):not(.eagle-native-snapshot)');
+once('    const gear = el("button", "eagle-bar-btn eagle-gear", GEAR_SVG);','    wrap.appendChild(nativeSnapshotButton(article));\n    const gear = el("button", "eagle-bar-btn eagle-gear", GEAR_SVG);');
+once('    if (!media || (!media.hasMedia && !hasQuote)) return;','    if (!media || (!media.hasMedia && !hasQuote && !nativeStatus(art))) return;');
+once('    document.addEventListener("keydown", handleCollageShortcut, true);','    document.addEventListener("keydown", handleCollageShortcut, true);\n    nativeTrackSelection();');
+once('  const CSS = `','  const CSS = `\n.eagle-native-toast{position:fixed;z-index:2147483000;bottom:22px;right:22px;display:flex;align-items:center;gap:12px;padding:8px 12px;border-radius:12px;background:#202327;color:#fff;font:13px/1.35 system-ui,sans-serif;max-width:min(480px,calc(100vw - 44px));box-shadow:0 2px 9px #0003}.eagle-native-toast-line{overflow-wrap:anywhere}.eagle-native-toast-open{font:inherit;border:0;padding:4px 7px;background:#fff;color:#202327;border-radius:6px;cursor:pointer;white-space:nowrap}.eagle-native-toast-error{background:#402b2b}');
+once('    const work = (typeof navigator !== "undefined" && navigator.locks?.request)\n      ? navigator.locks.request("eagle-author-folder:" + key, task) : task();','    const work=EagleAdapter.lock("author",library.identity,rootId,handle,task);');
+once('    const work=typeof navigator!=="undefined" && navigator.locks?.request\n      ? navigator.locks.request("eagle-quarter-folder:"+key,task) : task();','    const work=EagleAdapter.lock("archive",library.identity,parentId,quarter,task);');
+once('    const work=typeof navigator!=="undefined" && navigator.locks?.request ? navigator.locks.request("eagle-grouped-author:"+rootId+":"+handle,task) : Promise.resolve().then(task);','    const work=EagleAdapter.lock("grouped",library.identity,rootId,handle,task);');
+// Browser menu remains a single direct entry.
 section("  // Register Tampermonkey menu entries", '  if (document.readyState === "loading")', "");
 once("    registerMenu();","");
 section("  // The offline browser fixtures", "})();", "");
@@ -44,17 +57,14 @@ for(const k of ["saveBtn","ok"]){
   once(k+'.addEventListener("click", async () => {', k+'.addEventListener("click", async (ev) => {\n      if(!ev.isTrusted)return;');
 }
 once('  function handleCollageShortcut(ev) {','  function handleCollageShortcut(ev) {\n    if(!ev.isTrusted)return;');
-// Guard failure semantics (background reports dispatch acceptance, never
-// implies Eagle completion; shared receipt flow still determines terminal).
-once('confirmAll([entry],data.status,excluded).then(()=>{if(entry.item)resolved([entry]);else if(entry.error)timeout();else track();}).catch(track);\n    }catch(error){finish("快照失败："+String(error?.message||"未知原因").slice(0,40),true);}',
-     'confirmAll([entry],data.status,excluded).then(()=>{if(entry.item)resolved([entry]);else if(entry.error)timeout();else track();}).catch(track);\n      return true;\n    }catch(error){finish("快照失败："+String(error?.message||"未知原因").slice(0,40),true);return false;}');
 once("\n})();\n",'}).catch(()=>console.warn("[Eagle] native collector startup blocked; reload after granting permissions"));');
 // The source metadata comment retains authorship; actual extension version
 // is the manifest, not the separate stable userscript release.
 fs.writeFileSync(path.join(dist,"collector.js"),code);
-for(const f of ["manifest.json","policy.js","adapter.js","observer.js","background.js","options.html","options.js","migration.js"])
+for(const f of ["manifest.json","policy.js","archive-lock.js","adapter.js","observer.js","background.js","options.html","options.js","migration.js"])
   fs.copyFileSync(path.join(src,f),path.join(dist,f));
 fs.copyFileSync(path.join(root,"LICENSE"),path.join(dist,"LICENSE"));
 fs.copyFileSync(path.join(src,"README.md"),path.join(dist,"README.md"));
+fs.copyFileSync(path.join(src,"PARITY.md"),path.join(dist,"PARITY.md"));
 fs.writeFileSync(path.join(dist,"ATTRIBUTION.txt"),"Derived from Save Twitter/X Media to Eagle (Frostleaf0929), MIT; see LICENSE.\nRSLN-creator fork. Independent preview; not an Eagle or X official extension.\nNo official Eagle extension code is included.\n");
 console.log("Independent Firefox/Zen preview generated in "+dist);

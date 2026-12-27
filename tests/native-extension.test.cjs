@@ -5,10 +5,11 @@ function get(url,extra={}){return P.request({method:"GET",url,...extra})}
 function post(path,payload){return P.request({method:"POST",url:"http://localhost:41595"+path,data:JSON.stringify(payload)})}
 test("native permission scope and request allowlist",()=>{
   const manifest=JSON.parse(fs.readFileSync(path.join(ext,"manifest.json"),"utf8"));
-  assert.equal(manifest.version,"4.0.0");
+  assert.equal(manifest.version,"4.0.1");
   assert.equal(manifest.manifest_version,3);
   assert.equal(manifest.browser_specific_settings.gecko.strict_min_version,"128.0");
   assert.ok(manifest.permissions.includes("activeTab"));
+  assert.equal(manifest.commands["save-native-post"].suggested_key.default,"Alt+Shift+S");
   assert.ok(!manifest.permissions.includes("tabs")&&!manifest.permissions.includes("cookies")&&!manifest.permissions.includes("webRequest"));
   assert.ok(!JSON.stringify(manifest).includes("<all_urls>"));
   assert.ok(P.permittedPage("https://x.com/fixture/status/101"));
@@ -38,6 +39,8 @@ test("write endpoints validate source, media domain, data and fields",()=>{
 test("native rectangle uses inward document coordinates and rejects partial/pinch captures",()=>{
   const sample={left:23.4,top:30.5,right:423.4,bottom:350.5,scrollX:0,scrollY:150.25,viewportWidth:1024,viewportHeight:768,scale:1.5};
   assert.deepEqual(P.geometry(sample),{rect:{x:24,y:181,width:399,height:319},scale:1.5});
+  assert.deepEqual(P.geometry({...sample,bottom:900,documentHeight:1500,allowBelow:true}),{rect:{x:24,y:181,width:399,height:869},scale:1.5});
+  assert.throws(()=>P.geometry({...sample,bottom:900,documentHeight:1000,allowBelow:true}));
   for(const change of [{left:-.01},{top:-1},{bottom:800},{right:1100},{visualScale:2},{visualX:4},{scale:.8},{scale:5}]){
     assert.throws(()=>P.geometry({...sample,...change}));
   }
@@ -60,29 +63,72 @@ test("explicit settings migration preserves existing OFF, unknown keys ignored, 
 test("generated extension shares collector logic, strips redraw and untrusted public seam, includes MIT",()=>{
   execFileSync(process.execPath,[path.join(ext,"build.cjs")]);
   const dist=path.join(ext,"dist"),code=fs.readFileSync(path.join(dist,"collector.js"),"utf8");
-  for(const unit of ["function composeCollage","function handleClick","function ensureGroupedAuthorFolder","function submitVisibleSnapshot","function measureNative","EagleAdapter.ready.then","if(!ev.isTrusted)return;"]){assert.ok(code.includes(unit),unit);}
-  for(const unit of ["function renderVisibleSnapshot","function saveVisibleSnapshot","function snapshotTarget","window.__eagleMedia =","GM_registerMenuCommand("])assert.ok(!code.includes(unit),unit);
+  for(const unit of ["function composeCollage","function handleClick","function ensureGroupedAuthorFolder","function submitNativeSnapshot","function nativeSnapshotButton","EagleAdapter.lock(","function measureNative","EagleAdapter.ready.then","if(!ev.isTrusted)return;"]){assert.ok(code.includes(unit),unit);}
+  for(const unit of ["navigator.locks.request(","function renderVisibleSnapshot","function saveVisibleSnapshot","function snapshotTarget","window.__eagleMedia =","GM_registerMenuCommand("])assert.ok(!code.includes(unit),unit);
   assert.ok(fs.readFileSync(path.join(dist,"LICENSE"),"utf8").includes("Frostleaf0929"));
   assert.ok(fs.readFileSync(path.join(dist,"ATTRIBUTION.txt"),"utf8").includes("No official Eagle extension code"));
-  for(const file of ["collector.js","policy.js","adapter.js","observer.js","background.js","options.js","migration.js"])execFileSync(process.execPath,["--check",path.join(dist,file)]);
+  for(const file of ["collector.js","policy.js","adapter.js","observer.js","background.js","archive-lock.js","options.js","migration.js"])execFileSync(process.execPath,["--check",path.join(dist,file)]);
 });
 
-test("native snapshot dispatch distinguishes category pending, accepted submission and failure",async()=>{
-  const vm=require("node:vm"),src=fs.readFileSync(path.join(ext,"native-snapshot.js"),"utf8");
-  const fn=src.slice(src.indexOf("  async function acceptNative("),src.indexOf("  // The settings button"));
-  function scenario({category=false,accepted=true,epoch=1}={}){
-    let submits=0,opened=false;
-    const selection={token:"t",article:{},status:{id:"101",url:"https://x.com/fixture/status/101"},profile:{handle:"fixture"},published:{value:"2026-01-02"},capturedAt:"2026-01-03T00:00:00Z",clickEpoch:1,options:{askCategory:category}};
-    const ctx={nativeSelection:selection,nativeMatch:()=>true,EaglePolicy:{checkImage(){}},snapshotJobs:new Set(),snapshotPending:new Set(),
-      snapshotFileName:()=>"name",sameCollagePost:()=>true,ensureCurrentLibrary:async()=>{},library:{epoch},
-      openCategoryPanel(targets,article,confirm){opened=true;assert.equal(targets[0].url,"");ctx.confirm=confirm;},
-      beginSavePreview:()=>({}),submitVisibleSnapshot:async()=>{submits++;return accepted;}};
-    vm.createContext(ctx);vm.runInContext(fn+"\nthis.accept=acceptNative;",ctx);
-    return {ctx,call:()=>ctx.accept({token:"t",capture:{},data:"private-png"}),stats:()=>({submits,opened})};
+
+test("archive coordinator serializes same folder across independent extension ports and refuses ambiguous retries",()=>{
+  const Locks=require("../native-extension/archive-lock");
+  function fake(){
+    let event,disconnect;const messages=[];
+    return {messages,onMessage:{addListener(fn){event=fn;}},onDisconnect:{addListener(fn){disconnect=fn;}},
+      postMessage:m=>messages.push(m),send:m=>event(m),drop:()=>disconnect()};
   }
-  const good=scenario();assert.equal((await good.call()).state,"submitted");assert.deepEqual(good.stats(),{submits:1,opened:false});
-  const bad=scenario({accepted:false});await assert.rejects(bad.call(),/did not accept/);assert.deepEqual(bad.stats(),{submits:1,opened:false});
-  const pending=scenario({category:true});assert.equal((await pending.call()).state,"category-pending");assert.deepEqual(pending.stats(),{submits:0,opened:true});
-  await pending.ctx.confirm({});assert.equal(pending.stats().submits,1);
-  const switched=scenario({epoch:2});await assert.rejects(switched.call(),/library changed/);assert.equal(switched.stats().submits,0);
+  const arbiter=new Locks(P.lockKey),a=fake(),b=fake(),c=fake(),d=fake();
+  const key=["archive","library-A","root","2026-Q1"];
+  for(const port of [a,b,c,d])arbiter.attach(port);
+  a.send({kind:"acquire",key});b.send({kind:"acquire",key});
+  assert.equal(a.messages.at(-1).kind,"granted");assert.equal(b.messages.length,0);
+  c.send({kind:"acquire",key:["archive","library-B","root","2026-Q1"]});
+  assert.equal(c.messages.at(-1).kind,"granted");
+  a.send({kind:"release",success:true});
+  assert.equal(a.messages.at(-1).kind,"released");assert.equal(b.messages.at(-1).kind,"granted");
+  b.drop();d.send({kind:"acquire",key});
+  assert.equal(d.messages.at(-1).kind,"error");
+  assert.match(d.messages.at(-1).error,/未确认/);
+  c.send({kind:"release",success:true});
+  assert.throws(()=>P.lockKey(["arbitrary","library","root","F"]));
+  assert.throws(()=>P.lockKey(["archive","L","", "F"]));
+});
+test("archive coordinator failed owner releases but blocks queued duplicate create",()=>{
+  const Locks=require("../native-extension/archive-lock");
+  const make=()=>{let fn;const messages=[];return {messages,onMessage:{addListener(f){fn=f}},onDisconnect:{addListener(){}},postMessage(m){messages.push(m)},send(m){fn(m)}};};
+  const locks=new Locks(P.lockKey),a=make(),b=make(),key=["author","L","folder","fixture"];
+  locks.attach(a);locks.attach(b);a.send({kind:"acquire",key});b.send({kind:"acquire",key});
+  a.send({kind:"release",success:false});assert.equal(a.messages.at(-1).kind,"released");assert.equal(b.messages.at(-1).kind,"error");
+});
+test("native snapshot direct routing ignores category dialog, preserves author priority and verifies last folder",async()=>{
+  const vm=require("node:vm"),src=fs.readFileSync(path.join(ext,"native-snapshot.js"),"utf8");
+  const fn=src.slice(src.indexOf("  function nativeFolderPath("),src.indexOf("  function nativeTerminal("));
+  const ctx={getFolders:async()=>[{id:"a",name:"Archive",children:[{id:"b",name:"Folder"}]}],prepareSaveExtra:async x=>({...x,folderId:"author-route",folderPrepared:true}),actionText:(a)=>a};
+  vm.createContext(ctx);vm.runInContext(fn+"\nthis.route=nativeDirectRoute;this.path=nativeFolderPath;",ctx);
+  assert.equal((await ctx.route({authorFolderEnabled:true,rememberFolder:true,lastFolderId:"b",askCategory:true})).folderId,"author-route");
+  assert.equal((await ctx.route({rememberFolder:true,lastFolderId:"b",askCategory:true})).folderId,"b");
+  assert.equal(ctx.path(await ctx.getFolders(),"b"),"Archive / Folder");
+  assert.equal((await ctx.route({rememberFolder:false,lastFolderId:"b"})).folderId,undefined);
+  await assert.rejects(ctx.route({rememberFolder:true,lastFolderId:"missing"}),/当前 Eagle 库/);
+});
+test("native snapshot direct dispatch confirms baseline and does not claim acceptance as receipt",async()=>{
+  const vm=require("node:vm"),src=fs.readFileSync(path.join(ext,"native-snapshot.js"),"utf8");
+  const fn=src.slice(src.indexOf("  async function submitNativeSnapshot("),src.indexOf("  function explainNativeSnapshot("));
+  function scenario({accepted=true,epoch=1,baseline=true,receipt=false}={}){
+    let submits=0,receipts=0,terminal=[];
+    const selection={token:"t",article:{},status:{id:"101",url:"https://x.com/fixture/status/101"},profile:{handle:"fixture"},published:{value:"2026-01-02"},capturedAt:"2026-01-03T00:00:00Z",clickEpoch:1,options:{askCategory:true}};
+    const ctx={nativeSelection:selection,nativeMatch:()=>true,EaglePolicy:{checkImage(){}},snapshotJobs:new Set(),snapshotPending:new Set(),
+      snapshotFileName:()=>"name",nativeDirectRoute:async()=>({folderId:"route"}),ensureCurrentLibrary:async()=>{},library:{epoch},actionText:(a)=>a,
+      snapshotReceiptKeys:async()=>baseline?new Set():null,nativeToast(){},nativeRouteFailure:(message)=>message,submitOne:async()=>{submits++;return {started:accepted,error:accepted?null:"fixture rejected"};},
+      nativeReceipt:async()=>{receipts++},nativeTerminal:(...v)=>terminal.push(v),
+      confirmAll:async entries=>{if(receipt)entries[0].item={id:"actual",ext:"png"};},trackPendingSaveEntries(){}};
+    vm.createContext(ctx);vm.runInContext(fn+"\nthis.accept=acceptNative;",ctx);
+    return {ctx,call:()=>ctx.accept({token:"t",capture:{},data:"private-png"}),stats:()=>({submits,receipts,terminal})};
+  }
+  const good=scenario({receipt:true});assert.equal((await good.call()).state,"submitted");await new Promise(r=>setImmediate(r));assert.equal(good.stats().receipts,1);
+  const pending=scenario();assert.equal((await pending.call()).state,"submitted");assert.equal(pending.stats().receipts,0);
+  const bad=scenario({accepted:false});assert.deepEqual({...await bad.call()},{ok:false,error:"fixture rejected"});assert.equal(bad.stats().receipts,0);
+  const switched=scenario({epoch:2});assert.equal((await switched.call()).ok,false);assert.equal(switched.stats().submits,0);
+  const noBaseline=scenario({baseline:false});assert.equal((await noBaseline.call()).ok,false);assert.equal(noBaseline.stats().submits,0);
 });

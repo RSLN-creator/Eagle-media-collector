@@ -1,21 +1,22 @@
 /* Privileged background. Never accessible to page scripts directly. */
 "use strict";
 const inFlight = new Set();
-const menuIds = {snapshot:"eagle-native-snapshot",settings:"eagle-settings"};
+const menuIds = {snapshot:"eagle-native-snapshot"};
+const archiveLocks=new EagleArchiveLocks(EaglePolicy.lockKey);
 const menuPatterns = [...EaglePolicy.PAGE_HOSTS].map(host=>"https://"+host+"/*");
 if(EaglePolicy.FIXTURE_ORIGIN)menuPatterns.push(EaglePolicy.FIXTURE_ORIGIN.replace(/:\d+$/,"")+"/*");
 async function initMenus(){
   await browser.menus.removeAll();
-  browser.menus.create({id:menuIds.snapshot,title:"保存原帖截图到 Eagle / Save native post snapshot",contexts:["all"],documentUrlPatterns:menuPatterns});
-  browser.menus.create({id:menuIds.settings,title:"Eagle 收藏设置 / Collector settings",contexts:["page"],documentUrlPatterns:menuPatterns});
+  browser.menus.create({id:menuIds.snapshot,title:"保存原帖截图到 Eagle",contexts:["all"],documentUrlPatterns:menuPatterns});
 }
 browser.runtime.onInstalled.addListener(()=>initMenus().catch(()=>{}));
 // The sender must be our isolated, top-level content script on an explicitly
 // granted host. A page postMessage cannot reach this port.
 browser.runtime.onConnect.addListener(port=>{
   const sender=port.sender;
-  if(port.name!=="eagle-api-v1"||sender?.id!==browser.runtime.id||sender.frameId!==0||!Number.isInteger(sender.tab?.id)||
-    !EaglePolicy.permittedPage(sender.url)){port.disconnect();return;}
+  if(!contentSender(sender)){port.disconnect();return;}
+  if(port.name==="eagle-archive-lock-v1"){archiveLocks.attach(port);return;}
+  if(port.name!=="eagle-api-v1"){port.disconnect();return;}
   let used=false,closed=false,controller=new AbortController();
   port.onDisconnect.addListener(()=>{closed=true;controller.abort();});
   const send=value=>{if(!closed)try{port.postMessage(value);}catch{}};
@@ -54,19 +55,24 @@ browser.runtime.onConnect.addListener(port=>{
     finally{clearTimeout(timer);controller.abort();inFlight.delete(port);}
   });
 });
-const captures=new Set();
+const captures=new Set(),pendingReceipts=new Map(),latestByTab=new Map();
 async function activeUnchanged(tab){
   const [current]=await browser.tabs.query({active:true,windowId:tab.windowId});
   const win=await browser.windows.get(tab.windowId);
   return win.focused&&current?.id===tab.id&&(!current.url||current.url===tab.url);
 }
+async function badge(tabId,text,title){
+  try{await browser.action.setBadgeText({tabId,text});await browser.action.setTitle({tabId,title});}catch{}
+}
 async function notify(tab,text){
   try{await browser.tabs.sendMessage(tab.id,{kind:"native-error",text},{frameId:0});}catch{}
-  try{await browser.action.setBadgeText({tabId:tab.id,text:"!"});await browser.action.setTitle({tabId:tab.id,title:text});}catch{}
+  await badge(tab.id,"!",text);
 }
 async function captureSnapshot(tab,selection){
-  if(!Number.isInteger(tab?.id)||!EaglePolicy.permittedPage(tab.url)||captures.has(tab.id))return;
-  let interrupted=false;
+  if(!Number.isInteger(tab?.id)||!Number.isInteger(tab.windowId))return {error:"浏览器标签页不可用"};
+  if(!EaglePolicy.permittedPage(tab.url))return {error:"当前页面不支持 X 原帖截图"};
+  if(captures.has(tab.id)){await notify(tab,"已有截图在处理中，请稍后");return {error:"已有截图在处理中"};}
+  let interrupted=false,token="";
   const activate=info=>{if(info.windowId===tab.windowId&&info.tabId!==tab.id)interrupted=true;};
   const update=(id,change)=>{if(id===tab.id&&(change.url||change.status==="loading"))interrupted=true;};
   const focus=id=>{if(id!==tab.windowId)interrupted=true;};
@@ -76,44 +82,80 @@ async function captureSnapshot(tab,selection){
   browser.windows.onFocusChanged.addListener(focus);
   try{
     const current=()=>!interrupted&&activeUnchanged(tab);
-    if(!await current())throw Error("Tab changed; no screenshot saved.");
+    if(!await current())throw Error("标签页已变化，未截图，请重试");
     const send=(kind,extra={})=>browser.tabs.sendMessage(tab.id,{kind,...extra},{frameId:0});
-    // No page/user-script message can initiate this. Only extension menu click.
+    // The browser native menu/command/toolbar grants activeTab. A trusted
+    // in-page button can only reuse an existing activeTab grant; Firefox
+    // rejects capture if one is absent. No permission escalation/fallback.
     const measured=await send("native-measure",{selection,expectedPage:tab.url});
-    if(!measured?.token||!measured.capture)throw Error(measured?.error||"Select a visible X post.");
-    if(!await current()||interrupted)throw Error("Tab changed; no screenshot saved.");
-    // Firefox's rect is CSS pixels from document origin, scale is DPR.
-    // Never capture a viewport fallback or redraw the card into a canvas.
-    const data=await browser.tabs.captureVisibleTab(tab.windowId,{format:"png",...measured.capture});
+    if(!measured?.token||!measured.capture)throw Error(measured?.error||"找不到原帖，请在帖子内容内右键或悬停按 Alt+Shift+S");
+    token=measured.token;
+    if(!await current()||interrupted)throw Error("标签页已变化，未截图，请重试");
+    let data;
+    try{data=await browser.tabs.captureVisibleTab(tab.windowId,{format:"png",...measured.capture});}
+    catch(error){
+      if(selection.intent)throw Error("浏览器未授权或未能完成单击截图：首次请在原帖内右键截图，或悬停按 Alt+Shift+S；同标签页授权后可单击截图图标。");
+      throw Error("浏览器原生截图失败："+String(error?.message||"未知错误").slice(0,100));
+    }
     EaglePolicy.checkImage(data,measured.capture);
-    if(!await current()||interrupted)throw Error("Tab changed; no screenshot saved.");
-    const verified=await send("native-verify",{token:measured.token,capture:measured.capture});
-    if(verified!==true||!await current()||interrupted)throw Error("Post geometry changed; no screenshot saved.");
-    const result=await send("native-submit",{token:measured.token,capture:measured.capture,data});
-    if(!result?.ok)throw Error(result?.error||"Screenshot was not accepted by the collector.");
-    // An open category dialog is neither an Eagle acceptance nor a receipt.
-    if(result.state==="category-pending")return;
-    if(result.state!=="submitted")throw Error("Screenshot submission state unknown.");
-    await browser.action.setBadgeText({tabId:tab.id,text:""});
-    await browser.action.setTitle({tabId:tab.id,title:"Eagle X Collector — settings (preview)"});
-  }catch(error){await notify(tab,String(error?.message||"Native capture failed").slice(0,240));}
-  finally{
+    if(!await current()||interrupted)throw Error("标签页已变化，未截图，请重试");
+    const verified=await send("native-verify",{token,capture:measured.capture});
+    if(verified!==true||!await current()||interrupted)throw Error("原帖位置已变化，请重新截图");
+    const record={tabId:tab.id,at:Date.now(),state:"awaiting"};
+    pendingReceipts.set(token,record);latestByTab.set(tab.id,token);
+    setTimeout(()=>{
+      if(pendingReceipts.get(token)!==record)return;
+      pendingReceipts.delete(token);
+      if(latestByTab.get(tab.id)===token)badge(tab.id,"?","快照入库尚未确认，请到 Eagle 查看");
+    },180000);
+    const result=await send("native-submit",{token,capture:measured.capture,data});
+    if(!result?.ok)throw Error(result?.error||"Eagle 未接受截图");
+    if(result.state!=="submitted")throw Error("快照状态未知，未确认入库");
+    if(pendingReceipts.has(token)&&record.state==="awaiting"){
+      record.state="submitted";await badge(tab.id,"…","快照入库中，尚未确认");
+    }
+    return {ok:true,state:"submitted"};
+  }catch(error){
+    if(token)pendingReceipts.delete(token);
+    const text=String(error?.message||"原生截图失败，请重新尝试").slice(0,240);
+    await notify(tab,text);return {error:text};
+  }finally{
     captures.delete(tab.id);
     browser.tabs.onActivated.removeListener(activate);
     browser.tabs.onUpdated.removeListener(update);
     browser.windows.onFocusChanged.removeListener(focus);
   }
 }
-browser.menus.onClicked.addListener(async (info,tab)=>{
+function contentSender(sender){
+  return sender?.id===browser.runtime.id&&sender.frameId===0&&Number.isInteger(sender.tab?.id)&&EaglePolicy.permittedPage(sender.url);
+}
+browser.runtime.onMessage.addListener((message,sender)=>{
+  if(!contentSender(sender))return undefined;
+  if(message.kind==="native-inline-request"&&typeof message.intent==="string"&&/^[a-f0-9-]{36}$/i.test(message.intent)){
+    return captureSnapshot({...sender.tab,url:sender.url},{intent:message.intent});
+  }
+  if(message.kind==="native-terminal"&&["receipt","unconfirmed"].includes(message.state)&&typeof message.token==="string"){
+    const record=pendingReceipts.get(message.token);
+    if(!record||record.tabId!==sender.tab.id)return undefined;
+    pendingReceipts.delete(message.token);record.state=message.state;
+    if(latestByTab.get(record.tabId)===message.token){
+      badge(record.tabId,message.state==="receipt"?"✓":"?",String(message.text||"快照状态").slice(0,160));
+      if(message.state==="receipt")setTimeout(()=>{if(latestByTab.get(record.tabId)===message.token){latestByTab.delete(record.tabId);badge(record.tabId,"","Eagle X Collector — 保存选中原帖截图");}},7000);
+    }
+    return Promise.resolve(true);
+  }
+  return undefined;
+});
+browser.menus.onClicked.addListener((info,tab)=>{
   if(info.frameId!==undefined&&info.frameId!==0)return;
   const expected=info.pageUrl||tab?.url;
-  if(!EaglePolicy.permittedPage(expected))return;
-  // No proven browser tab descriptor means no screenshot; never guess a tab.
+  if(info.menuItemId!==menuIds.snapshot||!EaglePolicy.permittedPage(expected))return;
   if(!Number.isInteger(tab?.id)||!Number.isInteger(tab.windowId)||tab.url&&tab.url!==expected)return;
-  if(info.menuItemId===menuIds.snapshot&&Number.isInteger(info.targetElementId))captureSnapshot({...tab,url:expected},{targetElementId:info.targetElementId});
-  else if(info.menuItemId===menuIds.settings)browser.tabs.sendMessage(tab.id,{kind:"native-settings"},{frameId:0}).catch(()=>{});
+  captureSnapshot({...tab,url:expected},{targetElementId:info.targetElementId});
 });
-browser.action.onClicked.addListener(tab=>{
-  if(!Number.isInteger(tab?.id)||tab.url&&!EaglePolicy.permittedPage(tab.url))return;
-  browser.tabs.sendMessage(tab.id,{kind:"native-settings"},{frameId:0}).catch(()=>{});
-});
+function captureCommand(tab){
+  if(!Number.isInteger(tab?.id)||!EaglePolicy.permittedPage(tab.url))return;
+  captureSnapshot(tab,{command:true});
+}
+browser.commands.onCommand.addListener((command,tab)=>{if(command==="save-native-post")captureCommand(tab);});
+browser.action.onClicked.addListener(captureCommand);

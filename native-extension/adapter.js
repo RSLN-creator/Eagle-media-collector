@@ -52,15 +52,45 @@ const EagleAdapter = (() => {
     }catch{queueMicrotask(()=>finish("onerror"));}
     return {abort:()=>finish("onabort")};
   }
+  function lock(type,identity,parent,part,task){
+    const key=[type,String(identity||""),String(parent||""),String(part||"")];
+    return new Promise((resolve,reject)=>{
+      let port,settled=false,active=false,outcome,success=false,waitTimer,releaseTimer;
+      function finish(error){
+        if(settled)return;settled=true;clearTimeout(waitTimer);clearTimeout(releaseTimer);
+        try{port?.disconnect();}catch{}
+        error?reject(error):success?resolve(outcome):reject(outcome instanceof Error?outcome:new Error(String(outcome||"归档未完成")));
+      }
+      try{
+        port=browser.runtime.connect({name:"eagle-archive-lock-v1"});
+        port.onDisconnect.addListener(()=>finish(new Error("自动归档协调已断开，请先核对 Eagle 目录")));
+        port.onMessage.addListener(async m=>{
+          if(settled)return;
+          if(m.kind==="error"){finish(new Error(m.error||"自动归档协调失败"));return;}
+          if(m.kind==="released"&&active){finish(null);return;}
+          if(m.kind!=="granted"||active)return;
+          active=true;clearTimeout(waitTimer);
+          try{outcome=await task();success=true;}catch(e){outcome=e;success=false;}
+          if(settled)return;
+          try{
+            port.postMessage({kind:"release",success});
+            releaseTimer=setTimeout(()=>finish(new Error("自动归档释放未确认，请检查目录后重试")),5000);
+          }catch(e){finish(new Error("自动归档协调已断开，请检查目录后重试"));}
+        });
+        waitTimer=setTimeout(()=>finish(new Error("自动归档排队超时，未创建目录")),90000);
+        port.postMessage({kind:"acquire",key});
+      }catch(e){finish(new Error("无法连接扩展归档协调器"));}
+    });
+  }
   // Block synthetic interaction with collector DOM controls. The shared source
   // also checks trusted save/category/shortcut events at the actual entrypoint.
   function guard(e){
     if(e.isTrusted)return;
     let t=e.target?.nodeType===1?e.target:e.target?.parentElement;
-    if(t?.closest?.('.eagle-bar-wrap,.eagle-panel-mask,.eagle-quote-save-fab,.eagle-collage-fab,[id^="eagle-"]')){
+    if(t?.closest?.('.eagle-bar-wrap,.eagle-panel-mask,.eagle-quote-save-fab,.eagle-collage-fab,.eagle-native-toast,[id^="eagle-"]')){
       e.preventDefault();e.stopImmediatePropagation();
     }
   }
   for(const type of ["click","contextmenu","keydown","input","change","submit","pointerdown","pointerup"])document.addEventListener(type,guard,true);
-  return Object.freeze({ready,get,set,request,subscribe,menu});
+  return Object.freeze({ready,get,set,request,subscribe,menu,lock});
 })();

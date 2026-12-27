@@ -66,13 +66,22 @@ const EaglePolicy = (() => {
     } else throw Error("Blocked write endpoint");
     return {url:u.href,method,timeout,binary:false,body:spec.data};
   }
-  function geometry({left,top,right,bottom,scrollX,scrollY,viewportWidth,viewportHeight,scale,visualScale=1,visualX=0,visualY=0}) {
-    if (![left,top,right,bottom,scrollX,scrollY,viewportWidth,viewportHeight,scale,visualScale,visualX,visualY].every(Number.isFinite) ||
-      visualScale!==1||Math.abs(visualX)>.01||Math.abs(visualY)>.01||scale<1||scale>4 ||
-      left<0||top<0||right>viewportWidth||bottom>viewportHeight||right<=left||bottom<=top) throw Error("Entire post must be visible; adjust scroll or browser zoom.");
+  function geometry({left,top,right,bottom,scrollX,scrollY,viewportWidth,viewportHeight,documentHeight=viewportHeight+scrollY,allowBelow=false,scale,visualScale=1,visualX=0,visualY=0}) {
+    if (![left,top,right,bottom,scrollX,scrollY,viewportWidth,viewportHeight,documentHeight,scale,visualScale,visualX,visualY].every(Number.isFinite) ||
+      visualScale!==1||Math.abs(visualX)>.01||Math.abs(visualY)>.01||scale<1||scale>4)
+      throw Error("当前页面缩放不支持截图，请恢复正常缩放");
+    if(left<0||top<0||right>viewportWidth||right<=left||bottom<=top||top>=viewportHeight-32||
+       (!allowBelow&&bottom>viewportHeight)||bottom+scrollY>documentHeight+.1||top+scrollY<0)
+      throw Error("请将原帖顶部与完整宽度移到屏幕内，再直接截图");
     const x=Math.ceil(left+scrollX),y=Math.ceil(top+scrollY),width=Math.floor(right+scrollX)-x,height=Math.floor(bottom+scrollY)-y;
-    if(width<32||height<32||width*height*scale*scale>16e6||Math.max(width,height)*scale>8192) throw Error("Post capture size unsupported.");
+    if(width<32||height<32||width*height*scale*scale>16e6||Math.max(width,height)*scale>8192) throw Error("原帖过大，超出原生截图限制");
     return {rect:{x,y,width,height},scale};
+  }
+  function lockKey(value){
+    if(!Array.isArray(value)||value.length!==4||!["author","archive","grouped"].includes(value[0])||
+      typeof value[1]!=="string"||value[1].length>2048||!nonempty(value[2],128)||!nonempty(value[3],256))
+      throw Error("Invalid archive lock identity");
+    return JSON.stringify(value);
   }
   function pngDimensions(data) {
     if (!png(data)) throw Error("Native PNG unavailable");
@@ -87,6 +96,6 @@ const EaglePolicy = (() => {
       throw Error("Browser did not return the requested native region.");
     return true;
   }
-  return Object.freeze({PAGE_HOSTS,API_ORIGIN,FIXTURE_ORIGIN,permittedPage,request,media,source,geometry,checkImage,RESPONSE_LIMIT});
+  return Object.freeze({PAGE_HOSTS,API_ORIGIN,FIXTURE_ORIGIN,permittedPage,request,media,source,geometry,checkImage,lockKey,RESPONSE_LIMIT});
 })();
 if(typeof module!=="undefined")module.exports=EaglePolicy;

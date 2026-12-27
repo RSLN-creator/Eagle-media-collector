@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
-  "name": "Eagle X Collector \u2014 Native Preview",
-  "version": "4.0.0",
+  "name": "Eagle X Collector — Native Preview",
+  "version": "4.0.1",
   "description": "Experimental unified X media collector and browser-native post capture for Firefox/Zen.",
   "browser_specific_settings": {
     "gecko": {
@@ -26,6 +26,7 @@
   "background": {
     "scripts": [
       "policy.js",
+      "archive-lock.js",
       "background.js"
     ]
   },
@@ -62,10 +63,18 @@
     }
   ],
   "action": {
-    "default_title": "Eagle X Collector \u2014 settings (preview)"
+    "default_title": "Eagle X Collector — 保存选中原帖截图"
   },
   "options_ui": {
     "page": "options.html",
     "open_in_tab": true
+  },
+  "commands": {
+    "save-native-post": {
+      "suggested_key": {
+        "default": "Alt+Shift+S"
+      },
+      "description": "保存选中原帖截图 / Save selected post screenshot"
+    }
   }
 }

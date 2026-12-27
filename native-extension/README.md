@@ -1,35 +1,41 @@
-# Eagle X Collector 4.0.0 · Firefox / Zen migration preview
+# Eagle X Collector 4.0.1 · Firefox / Zen migration preview
 
-**独立扩展 / 预览版。** 3.7.4 油猴用户脚本仍在仓库，无替换、无安装、无自动禁用。4.x 使用现有收集器核心与新的浏览器扩展运行环境，不能理解成已经完成正式迁移。
+**独立扩展 / 未签名预览版。** 3.7.4 油猴用户脚本与 Eagle 官方拖拽扩展保持独立、未修改，4.x 不是已完全验收的正式替代品。
 
-## 体验
+## 安装 / 使用
 
-1. 在源代码根目录运行 `node native-extension/build.cjs`，输出目录为 `native-extension/dist/`。也可解压本分支提供的预览 ZIP 到独立文件夹。
-2. 在 Zen / Firefox（128+）打开 `about:debugging#/runtime/this-firefox`（此 Firefox），点「临时载入附加组件」，选择输出目录的 `manifest.json`。这是未签名临时扩展，重启浏览器会卸载；不是商店版。永久安装需 Mozilla 签名/正规发布流程，本预览未签名，不建议禁用浏览器安全检查。先在测试用浏览器配置、Eagle 测试库体验。**同一个 X 标签页不要同时运行 3.7.4 用户脚本与 4.x，以免双重按钮/请求。** 自行暂停旧脚本（不需要卸载它）。原版 Eagle 扩展可保留，无需改动。
-3. 刷新 X，检查原有收集按钮、齿轮、引用帖和拼图；4.x 以独立默认配置启动。选一条**完全位于当前可视区域内**的原帖，在其任意区域右键 →「保存原帖截图到 Eagle / Save native post snapshot」。当前实现不自动滚动、不拼接视口、不抓其他标签页、不强制加载敏感或懒加载媒体。截图直接由浏览器生成 PNG（不是 Canvas 重绘）。如果帖子太高或被浮层挡住，请移开浮层、滚动到完整卡片或增大浏览器窗口后再试。当前只支持 DPR 1–4，低于 1 的缩放未通过独立验收，保守拒绝；不支持自动滚动或长截图。生成的截图仍按原帖来源、作者和发布时间季度路由，并沿用 Eagle API 接受/查收逻辑；不会额外自动添加非作者标签。
-4. 如需迁移设置，请在附加组件管理器中选择本扩展选项。导入由用户自己提供的旧 GM 键值 JSON（必须是实际的字符串/布尔/数字/数组/对象，不是 Tampermonkey 的特定内部编码）或本扩展导出的 `{schema:1,values:{…}}` 格式。预览版不读取或修改 Tampermonkey 私有存储，不能自动导入它的完整备份；旧脚本的配置、Eagle 库和已保存内容均保留。导入后刷新页面。用户未选中的键不会覆盖现有配置，未知键忽略，格式无效的配置拒绝。Eagle 的真实库标识可能包含本机路径，配置 JSON 请保存在本机，不要公开分享。
+1. 解压本预览 ZIP 到独立目录，或在仓库根目录运行 `node native-extension/build.cjs`，生成 `native-extension/dist/`。Zen / Firefox（128+）打开 `about:debugging#/runtime/this-firefox` →「临时载入附加组件」→ 选择目录中的 `manifest.json`。这是临时未签名扩展，重启浏览器可能卸载；永久分发需要正规 Mozilla 签名/发布流程，不关闭浏览器安全检查。先使用测试 Eagle 库。
+2. 加载 4.x 前暂停**仅本项目 3.7.4 油猴脚本**，不要卸载 Tampermonkey 中其他脚本，也不要禁用 Eagle 原版/Original Drag 扩展。4.x 的扩展 ID 独立，原版 Eagle 官方拖动原图功能不由 4.x 接管，也未复制或修改其代码。
+3. 原帖截图：**在原帖顶部/正文/图片或引用内容内右键 → 单一「保存原帖截图到 Eagle」项，立即截图保存**。也可鼠标悬停目标帖后使用扩展快捷键 `Alt+Shift+S`（若浏览器快捷键冲突需在扩展管理中配置），或点击浏览器扩展工具栏图标使用最近悬停/详情页唯一原帖。后续在同一个已获浏览器 `activeTab` 授权的标签页单击帖尾相机图标即可直接截图。首次普通网页按钮不能授予浏览器截图权限；此时会给出明确指引，不会发送 PNG 或退回自绘。
+4. 截图是完整选中卡片的**真实浏览器 PNG**。保留原有引文、翻译与媒体显示。原帖顶部和完整宽度须可见；帖子可以比窗口长，浏览器能直接生成下方同一张卡片的真实像素，**不自动滚动、不强制加载媒体、不拼接页面**。如果顶部被固定导航遮挡，先滚动到顶部可见；关闭大图/视频查看器与无关弹层、页面缩放恢复正常（DPR 1–4）。内嵌裁切、旋转、遮挡或超尺寸时保守拒绝。用户须确认卡片边缘没有无关内容；复杂网页遮挡不能保证所有情形均可检测。
+5. 截图不打开分类弹窗，直接按已配置的自动作者归档（根目录 / A-Z 或 Others / 作者 / 原帖发布日期季度）或明确记住的上次目录；无选定目录则 Eagle 默认未分类。如果记住的目录不存在当前库或自动归档缺根目录，会明确拒绝、不会静默改投其他目录。普通媒体保留原有分类选择。导入与入库确认分离：接受后显示「快照入库中…」，核实真实 PNG 记录后显示「快照已入库 · 目录路径」及「打开」按钮，未确认不报成功。目录与设置不一致会提示实际目录；API 故障留存已确认目录，不自动删除、不会盲目重建。
+6. 齿轮保留收藏设置，亦可在扩展管理器进入「选项」。齿轮内的快捷入口包含截图、保存本帖媒体、拼接本帖图片；原 `Alt+Shift+G` 拼图快捷键保留。浏览器的原帖右键菜单只保留单一截图项，避免需要展开二级菜单。
+7. 配置：4.x 独立配置，不读取或修改 Tampermonkey 私有存储。若此前用过 4.0.0，最好先从该扩展选项导出配置 JSON，再加载新版并验证设置仍在；临时附加组件卸载/重载可能影响储存，必要时在 4.0.1 选项导入。可导入用户手动提供的旧 GM 实际键值 JSON 或扩展导出的 `{schema:1,values:{…}}` 格式；未知键忽略、只覆盖列出的有效键。配置含本机 Eagle 库标识或路径，请不要公开。重新加载 X 后生效。
 
-## 运行结构及权限
+## 自动归档 4.0.1 修复
 
-- 单一源代码：`build.cjs` 复用仓库原来的 userscript，替换其运行边界和移除重绘快照路径，遇到未知/重复转换锚点直接构建失败。不会修改 3.7.4 文件。此处原有 Eagle 相关收藏、合成、命名、去重、UI 和季度/作者目录逻辑继续复用，功能保留与浏览器实际兼容性是两个不同的结论。
-- Firefox/Zen MV3 MAIN world 仅观察 X 自身已获取的有界 JSON 响应，单向传递非可信候选元数据；它没有扩展 API 或 Eagle/截图权限。隔离 content script 内使用私有 storage.local、受信用户动作和 extension runtime port。网页没有背景请求/截图 API 可调用；没有外部消息接收器。已有设置/分类面板仍为网页 DOM，可能向当前页面暴露用户打开面板时看得到的目录/标签名；本预览不应使用包含敏感内容的正式 Eagle 库。迁往扩展私有界面仍是正式发布前工作。
-- 后台代理只允许固定 localhost:41595 的六种 Eagle 读取与两个写入端点，以及 pbs.twimg.com 的限定媒体 GET；拒绝重定向、任意本地端口、任意网页 URL、外部凭据或未列出的字段。视频原 URL 由 Eagle 自己下载。页面申请的主机权限仅为原脚本五个域名 + localhost 与 pbs.twimg.com；权限不包含 `<all_urls>`、浏览历史、Cookie、webRequest。Firefox/Zen 128+ 支持 MAIN world；126+ 支持 activeTab 截图。需要用户授予站点权限才能工作，权限被撤回时不回退到网页的 localStorage 或开放代理。
-- 原帖截图只由原生浏览器右键菜单动作触发。使用菜单目标 ID 获取当前实际卡片、可视矩形和设备像素比，验证前后页面与卡片身份、窗口和坐标不变；限制尺寸、拒绝部分视口和非平移变换、检查边界/采样命中及卡片之外的可见绘制和小型透明指针浮层。仍需用户确认卡片完全可见且没有无关弹层，复杂网页遮挡不能承诺绝对无遗漏。调用 `captureVisibleTab(windowId,{format:"png",rect,scale})`，检测返回 PNG 尺寸。截图数据只通过两段私有扩展消息进入同一个现有保存逻辑，绝不显示到网页 DOM、写入扩展配置、发送到第三方或退回整屏截图/自绘图。Eagle 通知与原脚本相同，仅表示 API 请求、不能伪造原生下载进度。
-- Firefox/Zen 特有实现，Chrome/Edge 暂不支持该矩形 API 与 MAIN/隔离桥的同等验证。4.x 网络加速路线图另议，不包含在本迁移预览。
+4.0.0 使用页面领域 Web Locks，Firefox 内容脚本可能报 `Permission denied to access property "then"`（Mozilla [Bug 1873028](https://bugzilla.mozilla.org/show_bug.cgi?id=1873028)）。4.0.1 移除三个页面 Web Locks 入口，改由扩展私有后台端口队列按库标识、父目录与作者/季度串行协调。同一归档路径并发仍先读取、确认创建回执、验证库身份，不重建已经存在或空置的合格目录。若锁持有者中途断开或创建回执丢失，同一路径停止自动重试，提示先核对 Eagle 后重载扩展；没有自动删除、移动、回滚。写入失败但目录已确认的情况，明确目录保留和入库未确认。
 
-## 验收与发布限制
+## 边界与权限
+
+复用唯一原用户脚本源，构建替换 GM 运行边界、归档协调及快照流程，不修改 3.7.4 文件。MAIN world 仅观察已由页面获取的有界元数据，单向流到隔离脚本；不是权限代理。后台固定 Eagle `localhost:41595` 允许端点，和限定 pbs.twimg.com 的媒体读取，拒绝任意端口/路径/跳转/其他网站；不请求 `<all_urls>`、浏览历史、Cookie、webRequest。只由原生浏览器菜单/命令/工具栏或受信真实相机点击（复用当前标签页已有授权）进入截图流程。前后校验同一标签和同一卡片坐标。实际 PNG 不进入页面 DOM 或扩展存储，不向第三方发送。目录选择/设置原 UI 仍在网页 DOM，这与油猴版一致；正式发布前还要迁入私有设置 UI。仅在测试库或用户愿意保存的内容场景体验。
+
+原帖截图使用 Firefox `tabs.captureVisibleTab(windowId,{format:"png",rect,scale})`。原图收藏和 PNG 拼图继续使用原功能逻辑，原生 Eagle 每文件下载速度/官方实时预览仍无公开 API（不是 4.x 迁移即可解决）。详细功能对照见 [PARITY.md](PARITY.md)。
+
+## 已验证
 
 ```sh
-node tools/verify.cjs
 node tools/verify.cjs --browser
 node native-extension/build.cjs
 python native-extension/test-native-gecko.py /path/to/zen-or-firefox
 ```
 
-Node 测试覆盖来源/端口白名单（包括 card_img）、旧配置显式 OFF、矩形/DPR、拒绝全屏回退、分类等待与提交失败状态，以及生成构建不存在旧重绘函数。原有 3.x Edge 测试检验原始功能核心；它们不能替代新扩展的独立浏览器/真实 Eagle 验收。另有本地合成 Gecko fixture，使用一次性 profile 和动态本地模拟服务器（Python 需 Pillow）；不打开真实 X 或生产 Eagle。2026-12-27 在 Zen 1.28b / Gecko 162 的独立新标签页已验证：无 GM/适配器页面暴露，拒绝网页合成点击，原图 orig 与精确链接提交，真正浏览器原生 352×230 PNG 在非零滚动位置导入，颜色验证卡片媒体/引用区域，邻帖与外部背景颜色未包含，并拒绝 4×4 像素 pointer-events:none 浮层、旋转与部分可见卡片。低于 1 的 DPR 未完成验证，当前保守拒绝。真实生产 X、Eagle 与官方扩展共存尚未验收。正式发布前至少须验证真实 Zen/Firefox X 时间线与详情、两套扩展同时存在但同一页仅运行一个收集器、图片/视频/GIF/引用懒加载/多图拼接、去重与导入档案、真实 Eagle 预览确认/目录路由以及长期稳定性。目前无正式签名、商店分发或原生 Eagle 每文件下载速度回调。
+61 Node + 11 早期 Edge 真实浏览器合成 fixture，另有实际 Zen 1.28b / Gecko 162 一次性配置与本地模拟 Eagle 端点（Python 需 Pillow）：
+- 双标签页真实原图请求到同一作者/季度，仅创建 F、作者、2026-Q1 三个目录，两项原图 URL 仍为 `name=orig`，并用同一路由。
+- 新标签页未经浏览器截图授权，相机单击拒绝且没有写入；单层右键真实截图，不弹分类窗口；截图实际 PNG 记录、真实目录路径与打开按钮出现；同标签页授权后真实点击相机成功。
+- 引用区右键得外层原帖，352×250 非零滚动原生 PNG；352×1250 完整长帖包含真实视口下方色块 22,000 像素，不包含相邻卡片或外部背景，滚动值不变。检测拒绝 pointer-events:none 外部小遮挡、旋转、隐藏原帖顶部。
+- 未实际访问真实 X、用户 Eagle 库或官方扩展生产配置。真实账户、图像/视频/多文件/懒加载及正式共存验收尚需用户自愿体验。DPR 低于 1 保守拒绝。本地测试生成合成证明图片，非真实 X 私人内容。
 
-## 来源与许可
+## 许可与参考
 
-原始用户脚本：Frostleaf0929 / Eagle-media-collector，保留仓库 MIT LICENSE 和原版权信息；构建输出包含 LICENSE 与 ATTRIBUTION.txt。没有复制、修改、重新发布 Eagle 官方扩展的代码或品牌资源，亦不冒充 X/Eagle 官方。官方 Eagle 扩展可独立保留，官方帮助见 [Eagle Web API](https://developer.eagle.cool/web-api)。仅本用户有权在其允许的场景保存显示内容；不要未经授权传播截图或作品。
-
-参考：[Firefox 126](https://developer.mozilla.org/en-US/docs/Mozilla/Firefox/Releases/126)、[Firefox 128](https://developer.mozilla.org/en-US/docs/Mozilla/Firefox/Releases/128)、[captureVisibleTab](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/tabs/captureVisibleTab)、[ImageDetails.rect](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/extensionTypes/ImageDetails)、[menus.getTargetElement](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/menus/getTargetElement)、[MV3 content scripts](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/Content_scripts)。
+原始脚本 Frostleaf0929 / Eagle-media-collector，MIT，构建包保留 LICENSE 与 ATTRIBUTION。无 Eagle 官方扩展代码或官方品牌资源拷贝，非 X/Eagle 官方扩展。用户须仅保存有权保存的内容，不未经授权传播截图。参考 [Eagle 官方 Web API](https://developer.eagle.cool/web-api)、[activeTab](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/activeTab_permission)、[captureVisibleTab](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/tabs/captureVisibleTab)、[ImageDetails.rect](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/extensionTypes/ImageDetails)、[commands](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/manifest.json/commands)、[Firefox 128](https://developer.mozilla.org/en-US/docs/Mozilla/Firefox/Releases/128)。

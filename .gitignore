@@ -26,3 +26,6 @@ desktop.ini
 
 # Generated independent extension preview (build.cjs).
 native-extension/dist/
+
+# Local native-extension test bytecode.
+native-extension/__pycache__/
