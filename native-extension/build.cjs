@@ -87,6 +87,9 @@ once('    const done = (text, failed) => {\n      pendingCollageIds.delete(key);
 once('        done("拼图已保存到 Eagle",false);','        if(items.length!==1||!items[0]?.item?.id||items[0].error){done("拼图状态未确认，请到 Eagle 查看",true);return;}\n        done(items[0].existing?"拼图已存在于 Eagle（未新增）":"拼图已保存到 Eagle",false,items[0].existing?"duplicate":"confirmed");');
 once('      savePreviewSeq++;\n    };\n    if (delay > 0) savePreviewTimer','      savePreviewSeq++;\n      nativePositionNotices();\n    };\n    if (delay > 0) savePreviewTimer');
 once('    if (status.classList.contains("show-error")) collageResultTimer = setTimeout(()=>status.classList.remove("show-error"),4500);','    nativePositionNotices();\n    if (status.classList.contains("show-error")) {hideButtonTip();collageResultTimer = setTimeout(()=>{status.classList.remove("show-error");nativePositionNotices();},4500);}');
+// A complete exact-source V2 baseline precedes the existing V1 write.
+// An unsupported read never changes the write path or existing receipt logic.
+once('    const routedBySource = new Map();','    await nativePrepareExactReceipt(plans,saveStatus,excludedKeys,expectedEpoch);\n    if(library.epoch!==expectedEpoch){btn.classList.remove("eagle-busy");preview.status("Eagle 已切换库，请重新选择后保存",3000,"failed");return;}\n    const routedBySource = new Map();');
 // Native camera is independent from original-media saves.
 code=code.replaceAll('.eagle-bar-btn:not(.eagle-gear)', '.eagle-bar-btn:not(.eagle-gear):not(.eagle-native-snapshot)');
 once('    catchVideo: true,','    showNativeScreenshotIcon: true,\n    catchVideo: true,');
@@ -120,13 +123,13 @@ once("  async function composeCollage(models,",read(path.join(src,"native-collag
 once("      // Yield before synchronous PNG encoding so the phase can be painted.\n      await new Promise((resolve) => setTimeout(resolve, 0));\n      const dataUrl = canvas.toDataURL(\"image/png\");\n      if (!/^data:image\\/png;base64,/.test(dataUrl)) throw new Error(\"PNG 导出失败\");\n      return { dataUrl: dataUrl, width: canvas.width, height: canvas.height };\n","      return await nativeEncodeCollagePNG(canvas);\n");
 // Native receipt wait shares only already completed, epoch-bound recent-page
 // reads. It does not add a poll or treat HTTP acceptance as a receipt.
-once("  async function confirmAll(results, statusInfo, excludedKeys) {", read(path.join(src,"native-receipt-wake.js"))+"\n  async function confirmAll(results, statusInfo, excludedKeys) {");
+once("  async function confirmAll(results, statusInfo, excludedKeys) {", read(path.join(src,"native-receipt-wake.js"))+"\n"+read(path.join(src,"native-v2-receipts.js"))+"\n  async function confirmAll(results, statusInfo, excludedKeys) {");
 // Coalesce receipt-map persistence only; all exact matching and live claims remain immediate.
 once('    setCfg("assetReceipts", Array.from(map.entries()));','    nativeScheduleReceiptStorage(map);');
-once("    while (excludedKeys) {\n      const recent = (await refreshLibrary(100)) || [];", "    let observed=null;\n    while (excludedKeys) {\n      const recent=observed||(await refreshLibrary(100))||[];observed=null;");
+once("    while (excludedKeys) {\n      const recent = (await refreshLibrary(100)) || [];", "    let observed=null,earlyUsed=false,regularAt=0;\n    while (excludedKeys) {\n      const targeted=observed?null:await nativeReadExactReceipt(entries,statusId,excludedKeys);\n      const recent=observed??targeted??(await refreshLibrary(100))??[];observed=null;");
 once("      const available = (it) => !excludedKeys.has(itemKeyOf(it, normalizeNameKey(it.name)));","      const available=it=>{const key=itemKeyOf(it,normalizeNameKey(it.name));return !excludedKeys.has(key)&&!nativeReceiptClaimed(key);};");
 once("      entry.item = it;\n      excludedKeys.add(itemKeyOf(it, normalizeNameKey(it.name)));", "      entry.item=it;\n      const receiptKey=itemKeyOf(it,normalizeNameKey(it.name));excludedKeys.add(receiptKey);nativeRecordReceiptClaim(receiptKey);");
-once("      await sleep(CONFIRM_INTERVAL_MS);","      observed=await nativeAwaitRecent(expectedEpoch,Math.min(CONFIRM_INTERVAL_MS,Math.max(0,deadline-Date.now())));");
+once("      await sleep(CONFIRM_INTERVAL_MS);","      let interval=CONFIRM_INTERVAL_MS;\n      if(excludedKeys.nativeExact?.active&&!earlyUsed){earlyUsed=true;regularAt=Date.now()+CONFIRM_INTERVAL_MS;interval=950;}\n      else if(regularAt){interval=Math.max(0,regularAt-Date.now());regularAt=0;}\n      observed=await nativeAwaitRecent(expectedEpoch,Math.min(interval,Math.max(0,deadline-Date.now())));");
 once("        resolvePendingSaveGroups(arr.slice(0, 100));\n        library.nextPage = 1;","        resolvePendingSaveGroups(arr.slice(0, 100));\n        nativePublishRecent(arr,library.epoch);\n        library.nextPage = 1;");
 once("        resolvePendingSaveGroups(arr.slice(0, 100));\n        library.lastRefresh = Date.now();","        resolvePendingSaveGroups(arr.slice(0, 100));\n        nativePublishRecent(arr,library.epoch);\n        library.lastRefresh = Date.now();");
 once("        return group.excludedKeys !== null && !group.excludedKeys.has(key) && !pendingClaimedItemKeys.has(key);","        return group.excludedKeys!==null&&!group.excludedKeys.has(key)&&!pendingClaimedItemKeys.has(key)&&!nativeReceiptClaimed(key);");

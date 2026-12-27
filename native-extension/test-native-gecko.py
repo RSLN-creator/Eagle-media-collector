@@ -52,7 +52,10 @@ if os.environ.get("EAGLE_TEST_DECODE_STRESS_ONLY"):
   rng=np.random.default_rng(408+i);pixels=rng.integers(0,256,(2250,2250,3),dtype=np.uint8)
   pixels[0:280,0:280]=color
   buf=io.BytesIO();Image.fromarray(pixels).save(buf,format="JPEG",quality=94,subsampling=0);decoded_fixtures[i]=buf.getvalue()
-held=[];rows=[];sent=[];hits=[];creates=[];timings=[];snapshot_submit_gate=threading.Event();baseline_refuse=threading.Event();oversize_api_gate=threading.Event();folders=[{"id":"root","name":"Root","children":[]}];tree_lock=threading.Lock()
+held=[];rows=[];sent=[];hits=[];creates=[];timings=[];v2_read_metrics=[];
+if os.environ.get("EAGLE_TEST_V2_BENCH"):
+ rows.extend({"id":"v2-old-"+str(i),"name":"Synthetic history "+str(i),"url":"https://x.com/fixture/status/"+str(8000+i)+"/photo/1","ext":"jpg","annotation":"x"*4096,"isDeleted":False} for i in range(95))
+snapshot_submit_gate=threading.Event();baseline_refuse=threading.Event();oversize_api_gate=threading.Event();folders=[{"id":"root","name":"Root","children":[]}];tree_lock=threading.Lock()
 def find_folder(id,tree=folders):
  for f in tree:
   if f["id"]==id:return f
@@ -211,7 +214,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
  def log_message(self,*args):pass
  def respond(self,content,typ):
   self.send_response(200);self.send_header("Content-Type",typ);self.send_header("Content-Length",str(len(content)));self.end_headers();self.wfile.write(content)
- def obj(self,data):self.respond(json.dumps({"status":"success","data":data}).encode(),"application/json")
+ def obj(self,data):
+  raw=json.dumps({"status":"success","data":data}).encode()
+  if os.environ.get("EAGLE_TEST_V2_BENCH") and self.path.startswith(("/api/item/list","/api/v2/item/get")):
+   v2_read_metrics.append((urllib.parse.urlparse(self.path).path,len(raw)))
+  self.respond(raw,"application/json")
  def large_png(self,i):
   if os.environ.get("EAGLE_TEST_LARGE_REDIRECT"):
    self.send_response(302);self.send_header("Location","/forbidden-fixture");self.send_header("Content-Length","0");self.end_headers();return
@@ -253,6 +260,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
    d.rectangle((0,edge,edge-1,h-edge-1),fill=(0,255,0));d.rectangle((w-edge,edge,w-1,h-edge-1),fill=(0,0,255))
    buf=io.BytesIO();im.save(buf,format="PNG");return self.respond(buf.getvalue(),"image/png")
   if p.path in ("/api/v2/library/info","/api/library/info"):return self.obj({"path":"only-fixture.library"})
+  if p.path=="/api/v2/item/get" and os.environ.get("EAGLE_TEST_V2_BENCH"):
+   q=urllib.parse.parse_qs(p.query);limit=int(q.get("limit",["20"])[0]);exact=q.get("url",[None])[0];id=q.get("id",[None])[0]
+   found=[dict(r,isDeleted=bool(r.get("isDeleted",False))) for r in rows if (r["url"]==exact if exact else r["id"]==id)]
+   return self.obj({"data":found[:limit],"total":len(found),"offset":0,"limit":limit})
   if p.path=="/api/item/list":
    if baseline_refuse.is_set():return self.send_error(503)
    if oversize_api_gate.is_set():
@@ -264,7 +275,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
      self.wfile.write(suffix)
     except OSError:pass
     return
-   if os.environ.get("EAGLE_TEST_STRESS_ONLY"):
+   if os.environ.get("EAGLE_TEST_STRESS_ONLY") or os.environ.get("EAGLE_TEST_V2_BENCH"):
     q=urllib.parse.parse_qs(p.query);limit=int(q.get("limit",["100"])[0]);offset=int(q.get("offset",["0"])[0]);return self.obj(rows[offset*limit:(offset+1)*limit])
    return self.obj(rows)
   if p.path=="/api/folder/list":
@@ -1061,7 +1072,7 @@ try:
    poll(lambda:m.js("return [...document.querySelectorAll('#fixture-album img')].filter(i=>i.complete&&i.naturalWidth>0).length===arguments[0]",[n]),15)
    poll(lambda:m.js("return !!document.querySelector(arguments[0])",[direct]),8)
    time.sleep(.5)
-   start=time.monotonic();before=len(sent);pointer(direct)
+   start=time.monotonic();before=len(sent);before_metrics=len(v2_read_metrics);pointer(direct)
    poll(lambda:len(sent)==before+n,12)
    poll(lambda:m.js("return document.querySelector('.eagle-save-preview.show')?.dataset.previewState==='confirmed'||document.querySelector('.eagle-save-preview.show .eagle-sp-status')?.textContent.includes('已保存到 Eagle')"),12)
    displayed=time.monotonic()
@@ -1070,6 +1081,7 @@ try:
    phase={k:round(v*1000) for k,v in {"click_to_first_submit":first-start,"first_submit_to_last_accept":last-first,"last_accept_to_last_record":record-last,"last_record_to_observed_check":displayed-record,"total":displayed-start}.items()}
    assert len([x for x in trace if x[0]=="mock_original_ready"])==n
    assert all(p["url"].endswith("?name=orig") for p in sent[before:])
+   metrics=v2_read_metrics[before_metrics:];phase.update({"listReads":sum(path=="/api/item/list" for path,_ in metrics),"v2ExactReads":sum(path=="/api/v2/item/get" for path,_ in metrics),"itemResponseBytes":sum(size for _,size in metrics)})
    print("TIMING",manifest["version"],id,n,json.dumps(phase),flush=True)
   raise SystemExit(0)
  if os.environ.get("EAGLE_TEST_DEFAULTS_ONLY"):

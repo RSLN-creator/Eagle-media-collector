@@ -5,7 +5,7 @@ function get(url,extra={}){return P.request({method:"GET",url,...extra})}
 function post(path,payload){return P.request({method:"POST",url:"http://localhost:41595"+path,data:JSON.stringify(payload)})}
 test("native permission scope and request allowlist",()=>{
   const manifest=JSON.parse(fs.readFileSync(path.join(ext,"manifest.json"),"utf8"));
-  assert.equal(manifest.version,"4.0.9");
+  assert.equal(manifest.version,"4.0.10");
   assert.equal(manifest.manifest_version,3);
   assert.equal(manifest.browser_specific_settings.gecko.strict_min_version,"128.0");
   assert.ok(manifest.permissions.includes("activeTab"));
@@ -28,6 +28,12 @@ test("native permission scope and request allowlist",()=>{
   assert.doesNotThrow(()=>get("https://pbs.twimg.com/media/a.jpg?name=orig",{responseType:"arraybuffer"}));
   assert.doesNotThrow(()=>get("https://pbs.twimg.com/card_img/1234/abc.jpg?name=orig",{responseType:"arraybuffer"}));
   assert.throws(()=>get("https://pbs.twimg.com/media/a.jpg"));
+  const source=encodeURIComponent("https://x.com/fixture/status/101/photo/1");
+  assert.doesNotThrow(()=>get("http://localhost:41595/api/v2/item/get?url="+source+"&limit=20&offset=0"));
+  assert.doesNotThrow(()=>get("http://localhost:41595/api/v2/item/get?id=abc&fields=id%2Cname%2Curl%2Cext%2CisDeleted&limit=1&offset=0"));
+  for(const q of ["url="+source+"&limit=1000&offset=0","url="+encodeURIComponent("https://x.com/fixture/status/101")+"&limit=20&offset=0","url="+source+"&limit=20&offset=1","id=abc&fields=annotation&limit=1&offset=0","id=abc&fields=id%2Cname%2Curl%2Cext%2CisDeleted&limit=1&offset=0&url="+source])
+    assert.throws(()=>get("http://localhost:41595/api/v2/item/get?"+q));
+  assert.throws(()=>post("/api/v2/item/add",{url:"https://pbs.twimg.com/media/a.jpg"}));
 });
 test("write endpoints validate source, media domain, data and fields",()=>{
   const data={url:"https://pbs.twimg.com/media/AAA.jpg?name=orig",website:"https://x.com/author/status/101/photo/1",name:"Fixture",notification:true,tags:["@author"],folderId:"folder"};

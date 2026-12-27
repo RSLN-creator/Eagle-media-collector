@@ -52,7 +52,14 @@ const EaglePolicy = (() => {
         keys.every(x=>["limit","offset","orderBy"].includes(x)) && /^\d+$/.test(u.searchParams.get("limit")||"") &&
         Number(u.searchParams.get("limit"))>=1 && Number(u.searchParams.get("limit"))<=10000 &&
         /^\d+$/.test(u.searchParams.get("offset")||"") && u.searchParams.get("orderBy")==="CREATEDATE";
-      if (!fixed && !single && !list) throw Error("Blocked read endpoint");
+      // Narrow V2 receipt reads only: exact canonical X media URL bounded
+      // to 20 entries, or one verified item ID with a fixed field projection.
+      const v2=u.pathname==="/api/v2/item/get"&&new Set(keys).size===keys.length&&u.searchParams.get("offset")==="0"&&(
+        keys.length===3&&keys.every(k=>["url","limit","offset"].includes(k))&&u.searchParams.get("limit")==="20"&&
+          source(u.searchParams.get("url"))&&/\/(?:photo|video)\/[1-9]\d*$/.test(u.searchParams.get("url")||"")||
+        keys.length===4&&keys.every(k=>["id","fields","limit","offset"].includes(k))&&u.searchParams.get("limit")==="1"&&
+          nonempty(u.searchParams.get("id"),128)&&u.searchParams.get("fields")==="id,name,url,ext,isDeleted");
+      if (!fixed && !single && !list && !v2) throw Error("Blocked read endpoint");
       return {url:u.href,method,timeout,binary:false,body:undefined};
     }
     if (keys.length || !small(spec.data,REQUEST_LIMIT) || ["arraybuffer","blob"].includes(spec.responseType)) throw Error("Invalid write");
