@@ -1,6 +1,7 @@
   let nativeTipStyle=null,nativeTipTimer=0,nativeTipGap=5;
   function sampleNativeTooltip(control, fallback=false){
     if(!control?.isConnected||!control.matches(":hover,:focus"))return false;
+    nativeSampleHoverDisk(control);
     const r=control.getBoundingClientRect(),cx=r.left+r.width/2;
     const near=box=>{
       const b=box.getBoundingClientRect();
@@ -49,7 +50,7 @@
       borderRadius:fc.borderRadius,padding:vertical+"px "+clamp(parseFloat(fc.paddingLeft)||8,4,12)+"px",
       minHeight:clamp(fr.height,17,28)+"px"};
     const icon=control.querySelector("svg")?.getBoundingClientRect();
-    const center=r.top+r.height/2,ring=Math.max(r.height,(icon?.height||19)+12);
+    const center=r.top+r.height/2,ring=Math.max(r.height,nativeReadHoverDisk(control)?.size||(icon?.height||19)+16);
     const observed=fr.top-(center+ring/2);
     if(observed>=0&&observed<=18)nativeTipGap=observed;
     return true;

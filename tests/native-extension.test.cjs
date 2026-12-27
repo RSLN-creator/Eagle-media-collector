@@ -5,7 +5,7 @@ function get(url,extra={}){return P.request({method:"GET",url,...extra})}
 function post(path,payload){return P.request({method:"POST",url:"http://localhost:41595"+path,data:JSON.stringify(payload)})}
 test("native permission scope and request allowlist",()=>{
   const manifest=JSON.parse(fs.readFileSync(path.join(ext,"manifest.json"),"utf8"));
-  assert.equal(manifest.version,"4.0.2");
+  assert.equal(manifest.version,"4.0.3");
   assert.equal(manifest.manifest_version,3);
   assert.equal(manifest.browser_specific_settings.gecko.strict_min_version,"128.0");
   assert.ok(manifest.permissions.includes("activeTab"));
@@ -41,21 +41,27 @@ test("native rectangle uses inward document coordinates and rejects partial/pinc
   assert.deepEqual(P.geometry(sample),{rect:{x:24,y:181,width:399,height:319},scale:1.5});
   assert.deepEqual(P.geometry({...sample,bottom:900,documentHeight:1500,allowBelow:true}),{rect:{x:24,y:181,width:399,height:869},scale:1.5});
   assert.throws(()=>P.geometry({...sample,bottom:900,documentHeight:1000,allowBelow:true}));
-  for(const change of [{left:-.01},{top:-1},{bottom:800},{right:1100},{visualScale:2},{visualX:4},{scale:.8},{scale:5}]){
+  for(const change of [{left:-.01},{top:-1},{bottom:800},{right:1100},{visualScale:2},{visualX:4},{scale:.4},{scale:5}]){
     assert.throws(()=>P.geometry({...sample,...change}));
   }
+});
+test("native API scale compensates page zoom while expected PNG remains CSS DPR",()=>{
+  const c={rect:{x:21,y:194,width:352,height:1251},scale:1.5789473684210527};
+  const opts=P.captureOptions(c,1.25);assert.equal(opts.scale,c.scale/1.25);assert.deepEqual(opts.rect,c.rect);assert.equal(c.scale,1.5789473684210527);
+  assert.equal(P.captureOptions({...c,scale:.8695652173913043},.7).scale,.8695652173913043/.7);
+  assert.throws(()=>P.captureOptions(c,0),/缩放/);
 });
 test("native PNG verifies exact dimensions; whole-viewport fallback is rejected",()=>{
   const header=Buffer.alloc(24);Buffer.from([137,80,78,71,13,10,26,10]).copy(header);
   header.writeUInt32BE(13,8);header.write("IHDR",12);header.writeUInt32BE(600,16);header.writeUInt32BE(480,20);
   const png="data:image/png;base64,"+header.toString("base64");
   assert.equal(P.checkImage(png,{rect:{width:400,height:320},scale:1.5}),true);
-  assert.throws(()=>P.checkImage(png,{rect:{width:1024,height:768},scale:1}));
+  assert.throws(()=>P.checkImage(png,{rect:{width:1024,height:768},scale:1}),/预期约 1024×768，实际 600×480/);
   assert.throws(()=>P.checkImage("data:image/jpeg;base64,AA==",{rect:{width:400,height:320},scale:1.5}));
 });
 test("explicit settings migration preserves existing OFF, unknown keys ignored, invalid rejects",()=>{
-  assert.deepEqual({...M.validate({schema:1,values:{showSavePostIcon:false,hidePromoted:false,notificationMode:"official",authorRootId:"root",authorGroupEnabled:true,authorQuarterEnabled:true,ignored:0}})},
-    {showSavePostIcon:false,hidePromoted:false,notificationMode:"official",authorRootId:"root",authorGroupEnabled:true,authorQuarterEnabled:true});
+  assert.deepEqual({...M.validate({schema:1,values:{showNativeScreenshotIcon:false,showSavePostIcon:false,hidePromoted:false,notificationMode:"official",authorRootId:"root",authorGroupEnabled:true,authorQuarterEnabled:true,ignored:0}})},
+    {showNativeScreenshotIcon:false,hidePromoted:false,notificationMode:"official",authorRootId:"root",authorGroupEnabled:true,authorQuarterEnabled:true});
   assert.throws(()=>M.validate({hidePromoted:"false"}));
   assert.throws(()=>M.validate({schema:2,values:{}}));
   assert.throws(()=>M.validate({assetReceipts:[[1,{itemId:"a"}]]}));
@@ -63,7 +69,7 @@ test("explicit settings migration preserves existing OFF, unknown keys ignored, 
 test("generated extension shares collector logic, strips redraw and untrusted public seam, includes MIT",()=>{
   execFileSync(process.execPath,[path.join(ext,"build.cjs")]);
   const dist=path.join(ext,"dist"),code=fs.readFileSync(path.join(dist,"collector.js"),"utf8");
-  for(const unit of ["function composeCollage","function handleClick","function ensureGroupedAuthorFolder","function submitNativeSnapshot","function nativeSnapshotButton","EagleAdapter.lock(","function measureNative","EagleAdapter.ready.then","EagleAdapter.subscribe(","function nativeExactVideo(","function nativeApplySaveIconSetting(","if(!ev.isTrusted)return;"]){assert.ok(code.includes(unit),unit);}
+  for(const unit of ["function composeCollage","function handleClick","function ensureGroupedAuthorFolder","function submitNativeSnapshot","function nativeSnapshotButton","EagleAdapter.lock(","function measureNative","EagleAdapter.ready.then","EagleAdapter.subscribe(","function nativeExactVideo(","function nativeApplyCameraSetting(","if(!ev.isTrusted)return;"]){assert.ok(code.includes(unit),unit);}
   for(const unit of ["navigator.locks.request(","function renderVisibleSnapshot","function saveVisibleSnapshot","function snapshotTarget","window.__eagleMedia =","GM_registerMenuCommand(","nativeQuickActions(","const snapshotBtn="])assert.ok(!code.includes(unit),unit);
   assert.equal((code.match(/EagleAdapter\.subscribe\(/g)||[]).length,1);
   assert.ok(code.indexOf("EagleAdapter.subscribe(")>code.indexOf("let syncTimer = null;"));

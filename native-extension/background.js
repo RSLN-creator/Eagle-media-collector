@@ -76,10 +76,12 @@ async function captureSnapshot(tab,selection){
   const activate=info=>{if(info.windowId===tab.windowId&&info.tabId!==tab.id)interrupted=true;};
   const update=(id,change)=>{if(id===tab.id&&(change.url||change.status==="loading"))interrupted=true;};
   const focus=id=>{if(id!==tab.windowId)interrupted=true;};
+  const zoomChanged=info=>{if(info.tabId===tab.id)interrupted=true;};
   captures.add(tab.id);
   browser.tabs.onActivated.addListener(activate);
   browser.tabs.onUpdated.addListener(update);
   browser.windows.onFocusChanged.addListener(focus);
+  browser.tabs.onZoomChange.addListener(zoomChanged);
   try{
     const current=()=>!interrupted&&activeUnchanged(tab);
     if(!await current())throw Error("标签页已变化，未截图，请重试");
@@ -91,13 +93,17 @@ async function captureSnapshot(tab,selection){
     if(!measured?.token||!measured.capture)throw Error(measured?.error||"找不到原帖，请在帖子内容内右键或悬停按 Alt+Shift+S");
     token=measured.token;
     if(!await current()||interrupted)throw Error("标签页已变化，未截图，请重试");
+    const zoom=await browser.tabs.getZoom(tab.id);
+    const captureOptions=EaglePolicy.captureOptions(measured.capture,zoom);
+    if(!await current()||interrupted)throw Error("标签页或缩放已变化，未截图，请重试");
     let data;
-    try{data=await browser.tabs.captureVisibleTab(tab.windowId,{format:"png",...measured.capture});}
+    try{data=await browser.tabs.captureVisibleTab(tab.windowId,captureOptions);}
     catch(error){
       if(selection.intent)throw Error("浏览器未授权或未能完成单击截图：首次请在原帖内右键截图，或悬停按 Alt+Shift+S；同标签页授权后可单击截图图标。");
-      throw Error("浏览器原生截图失败："+String(error?.message||"未知错误").slice(0,100));
+      throw Error("浏览器原生截图失败，未保存；请关闭弹层或恢复 100% 缩放后重试。");
     }
     EaglePolicy.checkImage(data,measured.capture);
+    if(Math.abs(await browser.tabs.getZoom(tab.id)-zoom)>.00001)throw Error("截图期间页面缩放已变化，未保存，请重试");
     if(!await current()||interrupted)throw Error("标签页已变化，未截图，请重试");
     const verified=await send("native-verify",{token,capture:measured.capture});
     if(verified!==true||!await current()||interrupted)throw Error("原帖位置已变化，请重新截图");
@@ -124,6 +130,7 @@ async function captureSnapshot(tab,selection){
     browser.tabs.onActivated.removeListener(activate);
     browser.tabs.onUpdated.removeListener(update);
     browser.windows.onFocusChanged.removeListener(focus);
+    browser.tabs.onZoomChange.removeListener(zoomChanged);
   }
 }
 function contentSender(sender){

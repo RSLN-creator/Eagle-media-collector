@@ -38,20 +38,33 @@ once('    const excludedKeys = await snapshotReceiptKeys();\n    if (library.epo
 // Keep the legacy 3.7.4 source intact; extension-only UI/metadata repairs.
 section("  let nativeTipStyle = null", "  function ensureTipBubble()", read(path.join(src,"native-tooltip.js"))+"\n");
 section("  function readNativeButtonMetrics(", "  function applyButtonMetrics(", read(path.join(src,"native-metrics.js"))+"\n");
+// Native-only 4.0.3 presentation, without editing the stable userscript.
+section("  function placeSavePreview(", "  function scheduleSavePreviewPosition(", read(path.join(src,"native-presentation.js"))+"\n");
+once('    const card1 = section("capture", "浏览与收藏", true);\n    const cardAppearance = section("display", "界面与通知");\n    const cardFolders = section("organize", "归档与标签");\n    const card2 = section("names", "命名与备注");','    const card1 = section("capture", "浏览与收藏界面", true);\n    const cardAppearance = card1;\n    const cardFolders = section("organize", "通知归档");\n    const card2 = section("names", "标签命名");\n    const cardNotes = section("notes", "备注");');
+once('    addChoice(cardAppearance, "notificationMode",','    addChoice(cardFolders, "notificationMode",');
+once('    addSwitch(card1, "autoOpen",','    addSwitch(cardFolders, "autoOpen",');
+once('    addSwitch(cardFolders, "authorTag",','    addSwitch(card2, "authorTag",');
+once('    addSwitch(card2, "originalAndTranslation",','    addSwitch(cardNotes, "originalAndTranslation",');
+once('      refreshPromotedVisibility();\n      applyPanelTheme(panel);','      refreshPromotedVisibility();\n      nativeApplyCameraSetting();\n      applyPanelTheme(panel);');
+once('      document.body.appendChild(savePreviewEl);','      document.body.appendChild(savePreviewEl);\n      savePreviewEl.addEventListener("transitionend",ev=>{if(ev.propertyName==="opacity")nativePositionNotices();});');
+once('    box.classList.add("show");\n    placeSavePreview(savePreviewOwner);','    hideButtonTip();\n    box.classList.add("show");\n    placeSavePreview(savePreviewOwner);');
+once('      savePreviewSeq++;\n    };\n    if (delay > 0) savePreviewTimer','      savePreviewSeq++;\n      nativePositionNotices();\n    };\n    if (delay > 0) savePreviewTimer');
+once('    if (status.classList.contains("show-error")) collageResultTimer = setTimeout(()=>status.classList.remove("show-error"),4500);','    nativePositionNotices();\n    if (status.classList.contains("show-error")) {hideButtonTip();collageResultTimer = setTimeout(()=>{status.classList.remove("show-error");nativePositionNotices();},4500);}');
 // Native camera is independent from original-media saves.
 code=code.replaceAll('.eagle-bar-btn:not(.eagle-gear)', '.eagle-bar-btn:not(.eagle-gear):not(.eagle-native-snapshot)');
-once('    catchVideo: true,','    showSavePostIcon: true,\n    catchVideo: true,');
-once('      btn.type = "button";\n      setButtonTip(btn, BTN_TITLE);','      btn.type = "button";\n      btn.classList.add("eagle-save-post");\n      setButtonTip(btn, BTN_TITLE);');
-once('    addSwitch(card1, "hidePromoted",','    addSwitch(card1, "showSavePostIcon", "显示本帖保存按钮", "关闭只隐藏原帖媒体收藏按钮；截图、引用保存和拼图仍可用。", nativeApplySaveIconSetting);\n    addSwitch(card1, "hidePromoted",');
-once('    injectCSS();\n    loadLibraryIndex();','    injectCSS();\n    nativeApplySaveIconSetting();\n    browser.storage.onChanged.addListener((changes,area)=>{if(area==="local"&&changes.showSavePostIcon)nativeApplySaveIconSetting();});\n    loadLibraryIndex();');
-once('  function makeBarButton(article, hasMedia) {','  function nativeApplySaveIconSetting(){document.documentElement.classList.toggle("eagle-hide-save-post",!getCfg("showSavePostIcon"));hideButtonTip();refreshOwnedMetrics();}\n  function makeBarButton(article, hasMedia) {');
-once('.eagle-bar-wrap[data-eagle-flow="flex"]{ display:contents; }','.eagle-bar-wrap[data-eagle-flow="flex"]{ display:inline-flex; gap:var(--eagle-tail-gap,0px); }\n.eagle-hide-save-post .eagle-save-post{display:none!important;}');
+once('    catchVideo: true,','    showNativeScreenshotIcon: true,\n    catchVideo: true,');
+once('    addSwitch(card1, "hidePromoted",','    addSwitch(card1, "showNativeScreenshotIcon", "显示原帖截图按钮", "仅隐藏帖尾相机图标；右键原帖截图、媒体收藏、引用保存和拼图仍可用。", nativeApplyCameraSetting);\n    addSwitch(card1, "hidePromoted",');
+once('    injectCSS();\n    loadLibraryIndex();','    injectCSS();\n    nativeApplyCameraSetting();\n    browser.storage.onChanged.addListener((changes,area)=>{if(area==="local"&&changes.showNativeScreenshotIcon)nativeApplyCameraSetting();});\n    loadLibraryIndex();');
+once('  function makeBarButton(article, hasMedia) {','  function nativeApplyCameraSetting(){document.documentElement.classList.toggle("eagle-hide-native-camera",!getCfg("showNativeScreenshotIcon"));hideButtonTip();refreshOwnedMetrics();}\n  function makeBarButton(article, hasMedia) {');
+once('.eagle-bar-wrap[data-eagle-flow="flex"]{ display:contents; }','.eagle-bar-wrap[data-eagle-flow="flex"]{ display:inline-flex; gap:var(--eagle-tail-gap,0px); }\n.eagle-hide-native-camera .eagle-native-snapshot{display:none!important;}');
 once('.eagle-bar-wrap[data-eagle-packed] > .eagle-bar-btn:first-child{ margin-inline-start:var(--eagle-leading,0px); }','.eagle-bar-wrap[data-eagle-packed]{ margin-inline-start:var(--eagle-leading,0px); }');
 once('      "--eagle-icon": m.icon, "--eagle-leading": m.leading,','      "--eagle-icon": m.icon, "--eagle-leading": m.leading, "--eagle-tail-gap": m.gap,');
+once('    if (m.fg) wrap.style.setProperty("--eagle-native-fg", m.fg);','    if (m.fg) wrap.style.setProperty("--eagle-native-fg", m.fg);\n    if(m.hoverBg)wrap.style.setProperty("--eagle-native-hover-bg",m.hoverBg);');
 once('  padding:4px 9px;\n  border-radius:999px;', '  padding:3px 8px;\n  border-radius:999px;');
 once('min-height:22px;\n  padding:3px 8px;','min-height:19px;\n  padding:3px 8px;');
 once('  font-size:12px;\n  line-height:1.4;\n  white-space:normal;', '  font-size:11px;\n  line-height:1.3;\n  white-space:normal;');
 once('    bubble.style.top = Math.round(edge + 2 + br.height <= innerHeight - 2 ? edge + 2 : Math.max(2, r.top - (Math.max(r.height, ring) - r.height) / 2 - br.height - 2)) + "px";','    const gap=nativeTipGap;\n    bubble.style.top = Math.round(edge + gap + br.height <= innerHeight - 2 ? edge + gap : Math.max(2, r.top - (Math.max(r.height, ring) - r.height) / 2 - br.height - gap)) + "px";');
+once('    bubble.style.top = Math.round(edge + gap + br.height <= innerHeight - 2 ? edge + gap : Math.max(2, r.top - (Math.max(r.height, ring) - r.height) / 2 - br.height - gap)) + "px";','    const down=edge+gap,up=r.top-(Math.max(r.height,ring)-r.height)/2-br.height-gap;\n    const positions=[down,up].filter(top=>top>=2&&top+br.height<=innerHeight-2&&!nativeNoticeCollision(left,top,br.width,br.height));\n    if(!positions.length){bubble.classList.remove("show");return false;}\n    bubble.style.top=Math.round(positions[0])+"px";');
 once('    const knownVideos = (postMediaById.get(ownId) || []).filter((entry) => entry.type === "video");','    const rawVideoMetadata=postMediaById.get(ownId)||[];\n    const knownVideos=rawVideoMetadata.filter(entry=>entry.type==="video");\n    const exactSingleVideo=nativeSingleVideoProof(rawVideoMetadata,videoHints);');
 once('          const url = videoUrlOf(v);','          const exact=nativeExactVideo(v,knownVideos,exactSingleVideo);\n          const url=exact?.url||videoUrlOf(v);');
 once('            targets.push({ type: "video", url: url });','            targets.push({ type: "video", url, ...(exact||{}) });');
@@ -64,6 +77,7 @@ once('  const CSS = `','  const CSS = `\n.eagle-native-toast{position:fixed;z-in
 once('    const work = (typeof navigator !== "undefined" && navigator.locks?.request)\n      ? navigator.locks.request("eagle-author-folder:" + key, task) : task();','    const work=EagleAdapter.lock("author",library.identity,rootId,handle,task);');
 once('    const work=typeof navigator!=="undefined" && navigator.locks?.request\n      ? navigator.locks.request("eagle-quarter-folder:"+key,task) : task();','    const work=EagleAdapter.lock("archive",library.identity,parentId,quarter,task);');
 once('    const work=typeof navigator!=="undefined" && navigator.locks?.request ? navigator.locks.request("eagle-grouped-author:"+rootId+":"+handle,task) : Promise.resolve().then(task);','    const work=EagleAdapter.lock("grouped",library.identity,rootId,handle,task);');
+once('\n`;\n\n  function injectCSS() {','\n'+read(path.join(src,"native-presentation.css"))+'\n`;\n\n  function injectCSS() {');
 // Browser menu remains a single direct entry.
 section("  // Register Tampermonkey menu entries", '  if (document.readyState === "loading")', "");
 once('  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);','  EagleAdapter.subscribe((text, kind)=>{if(kind==="fetch"){netStats.fetchSeen++;netStats.fetchMatched++;}else{netStats.xhrSeen++;netStats.xhrMatched++;}try{harvest(text);}catch(e){log("Metadata ignored",e?.message);}});\n  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);');

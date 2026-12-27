@@ -68,7 +68,7 @@ const EaglePolicy = (() => {
   }
   function geometry({left,top,right,bottom,scrollX,scrollY,viewportWidth,viewportHeight,documentHeight=viewportHeight+scrollY,allowBelow=false,scale,visualScale=1,visualX=0,visualY=0}) {
     if (![left,top,right,bottom,scrollX,scrollY,viewportWidth,viewportHeight,documentHeight,scale,visualScale,visualX,visualY].every(Number.isFinite) ||
-      visualScale!==1||Math.abs(visualX)>.01||Math.abs(visualY)>.01||scale<1||scale>4)
+      visualScale!==1||Math.abs(visualX)>.01||Math.abs(visualY)>.01||scale<.5||scale>4)
       throw Error("当前页面缩放不支持截图，请恢复正常缩放");
     if(left<0||top<0||right>viewportWidth||right<=left||bottom<=top||top>=viewportHeight-32||
        (!allowBelow&&bottom>viewportHeight)||bottom+scrollY>documentHeight+.1||top+scrollY<0)
@@ -83,19 +83,33 @@ const EaglePolicy = (() => {
       throw Error("Invalid archive lock identity");
     return JSON.stringify(value);
   }
+  // Firefox/Zen drawSnapshot applies the tab's full page zoom to the
+  // provided scale. The page DPR already includes that zoom. Request the
+  // native device-scale factor, but verify the original measured CSS-DPR
+  // output, not the compensated API argument.
+  function captureOptions(capture,zoom){
+    if(!capture?.rect||!Number.isFinite(capture.scale)||capture.scale<.5||capture.scale>4||
+      !Number.isFinite(zoom)||zoom<.3||zoom>5)throw Error("无法核实浏览器截图比例，请恢复正常缩放后重试");
+    const scale=capture.scale/zoom;
+    if(scale<.25||scale>8)throw Error("当前设备与页面缩放比例超出截图范围，请恢复正常缩放");
+    return {format:"png",rect:capture.rect,scale};
+  }
   function pngDimensions(data) {
-    if (!png(data)) throw Error("Native PNG unavailable");
+    if (!png(data)) throw Error("浏览器没有返回有效原帖 PNG，未保存");
     const prefix = atob(data.slice("data:image/png;base64,".length, "data:image/png;base64,".length+32));
     const n = offset => Array.from(prefix.slice(offset,offset+4)).reduce((value,ch)=>value*256+ch.charCodeAt(0),0);
-    if(prefix.slice(12,16)!=="IHDR")throw Error("Invalid PNG header");
+    if(prefix.slice(12,16)!=="IHDR")throw Error("浏览器返回的截图格式无效，未保存");
     return [n(16),n(20)];
   }
   function checkImage(data,capture) {
     const [w,h]=pngDimensions(data);
-    if(Math.abs(w-capture.rect.width*capture.scale)>1||Math.abs(h-capture.rect.height*capture.scale)>1)
-      throw Error("Browser did not return the requested native region.");
+    const expectedW=capture.rect.width*capture.scale,expectedH=capture.rect.height*capture.scale;
+    // One device pixel accommodates only the browser's integer raster rounding.
+    // Never accept a different viewport, clipped card or changed zoom.
+    if(Math.abs(w-expectedW)>1||Math.abs(h-expectedH)>1)
+      throw Error("原帖截图尺寸不符（预期约 "+Math.round(expectedW)+"×"+Math.round(expectedH)+"，实际 "+w+"×"+h+"），未保存。请恢复浏览器缩放到 100% 后重试。");
     return true;
   }
-  return Object.freeze({PAGE_HOSTS,API_ORIGIN,FIXTURE_ORIGIN,permittedPage,request,media,source,geometry,checkImage,lockKey,RESPONSE_LIMIT});
+  return Object.freeze({PAGE_HOSTS,API_ORIGIN,FIXTURE_ORIGIN,permittedPage,request,media,source,geometry,captureOptions,checkImage,lockKey,RESPONSE_LIMIT});
 })();
 if(typeof module!=="undefined")module.exports=EaglePolicy;

@@ -43,7 +43,7 @@
     return null;
   }
   function nativeClearToast(){
-    clearTimeout(nativeToastTimer);nativeToastEl?.remove();nativeToastEl=null;
+    clearTimeout(nativeToastTimer);nativeToastEl?.remove();nativeToastEl=null;nativePositionNotices();
   }
   function nativeToast(text,{failed=false,item=null,folder="",duration=6500,detail=""}={}){
     nativeClearToast();
@@ -60,7 +60,7 @@
       open.addEventListener("click",ev=>{if(!ev.isTrusted)return;ev.preventDefault();ev.stopPropagation();openEagleItem(item.id);});
       node.append(open);
     }
-    document.body.append(node);nativeToastEl=node;
+    document.body.append(node);nativeToastEl=node;hideButtonTip();nativePositionNotices();
     nativeToastTimer=setTimeout(()=>{if(nativeToastEl===node)nativeClearToast();},duration);
   }
   function nativeClearOwnOverlays(){
@@ -68,7 +68,14 @@
     // The selected X card, official X controls, media, and external content
     // remain untouched. The previous transfer's receipt tracking is detached.
     nativeClearToast();
-    try{hideButtonTip();hideCollageFab();hideQuoteFab();hideSavePreview(0);}catch{}
+    try{
+      // The normal preview now fades at its fixed position. During capture,
+      // remove only our own transient nodes synchronously instead of waiting
+      // for animation timing; their ensure() paths recreate them later.
+      hideButtonTip();eagleTipEl?.remove();hideCollageFab();collageFab?.remove();
+      hideQuoteFab();quoteFab?.remove();hideSavePreview(0);savePreviewEl?.remove();
+      document.querySelector("#eagle-collage-result.show-error")?.classList.remove("show-error");nativePositionNotices();
+    }catch{}
   }
   function nativeTrackSelection(){
     document.addEventListener("contextmenu",ev=>{
