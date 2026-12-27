@@ -66,10 +66,13 @@ once('      refreshPromotedVisibility();\n      applyPanelTheme(panel);','      
 once('      document.body.appendChild(savePreviewEl);','      document.body.appendChild(savePreviewEl);\n      savePreviewEl.addEventListener("transitionend",ev=>{if(ev.propertyName==="opacity")nativePositionNotices();});');
 section("  function showSavePreview(", "  function hideSavePreview(", read(path.join(src,"native-inline-preview.js"))+"\n"+read(path.join(src,"native-preview.js"))+"\n");
 once('      status(text, delay) {\n        if (token !== savePreviewSeq || !customNotice()) return;\n        updateSavePreview(text);','      status(text, delay, state="pending") {\n        if (token !== savePreviewSeq || !customNotice()) return;\n        updateSavePreview(text,state);');
+// Preserve the actual outstanding count in the accessible/tooltip reason;
+// never imply that the two resolved items exhaust a partially known album.
+once('  function waitingTitle(media) { return media?.pendingSource ? actionText("等待原始素材来源", "Waiting for original media source") : WAITING_TITLE; }','  function waitingTitle(media) { const reason=media?.pendingSource ? actionText("等待原始素材来源", "Waiting for original media source") : WAITING_TITLE; return media?.pending>0 ? actionText(media.pending+" 项 · ",media.pending+" pending · ")+reason : reason; }');
 // Only explicit confirmed-asset callbacks get the check, never an accepted
 // request or a string that happens to contain the word "saved".
 once('      if (preview) preview.status(media.pending ? waitingTitle(media) : "已存在于 Eagle（未重复下载）", 1200);','      if (preview) preview.status(media.pending ? waitingTitle(media) : "已存在于 Eagle（未重复下载）", 1200,media.pending?"pending":"duplicate");');
-once('      preview.status("已存在于 Eagle（未重复下载）", 1200);','      preview.status("已存在于 Eagle（未重复下载）", 1200,"duplicate");');
+once('      preview.status("已存在于 Eagle（未重复下载）", 1200);','      preview.status(media.pending ? waitingTitle(media) : "已存在于 Eagle（未重复下载）", media.pending ? 2500 : 1200, media.pending ? "failed" : "duplicate");');
 const libraryChanged='preview.status("Eagle 库已切换，请重新选择后保存", 3000)';
 if((code.split(libraryChanged).length-1)!==2)throw Error("Library receipt status anchor changed");
 code=code.replaceAll(libraryChanged,'preview.status("Eagle 库已切换，请重新选择后保存", 3000,"failed")');

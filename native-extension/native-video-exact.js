@@ -1,12 +1,20 @@
   // Use X's already observed exact post metadata, not a guessed CDN URL or a
   // different post's video. A visible player/poster anchors this candidate.
   function nativeVisibleVideoHint(node) {
-    if(!node?.getClientRects().length)return false;
+    if(!node?.getClientRects)return false;
     for(let p=node;p;p=p.parentElement){
       const c=getComputedStyle(p);
       if(p.hidden||c.display==="none"||c.visibility!=="visible"||c.contentVisibility==="hidden"||Number(c.opacity)<=0)return false;
+      // A zero-area clipping shell cannot expose a concrete child. Do not
+      // intersect ordinary positive scroll/auto boxes or the viewport:
+      // a legitimate offscreen carousel tile still has real geometry.
+      if(p!==node&&/^(hidden|clip)$/.test(c.overflowX||"")&&p.getBoundingClientRect?.().width===0)return false;
+      if(p!==node&&/^(hidden|clip)$/.test(c.overflowY||"")&&p.getBoundingClientRect?.().height===0)return false;
     }
-    return true;
+    if(Array.from(node.getClientRects()).some(r=>r.width>0&&r.height>0))return true;
+    // display:contents legitimately has no layout box of its own, but a
+    // visible child can still establish a real player shell.
+    return getComputedStyle(node).display==="contents"&&Array.from(node.children||[]).some(nativeVisibleVideoHint);
   }
   function nativeVideoIds(node,owned=()=>true){
     const raw=[node.getAttribute?.("poster"),node.currentSrc,node.getAttribute?.("src"),

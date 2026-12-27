@@ -11,24 +11,57 @@
     // multiple concrete siblings inside a shared media group.
     const inside=(a,b)=>a===b||a.contains(b);
     const buttonLeaves=buttons.filter(n=>!buttons.some(p=>p!==n&&inside(n,p)));
-    const shells=players.filter(n=>!players.some(p=>p!==n&&inside(n,p))&&!concrete.some(c=>inside(n,c))&&buttonLeaves.filter(b=>inside(n,b)).length<=1);
-    const leaves=buttonLeaves.filter(n=>![...concrete,...shells].some(p=>inside(p,n)||inside(n,p))&&!players.some(p=>inside(p,n)&&concrete.some(c=>inside(p,c))));
+    const ownerId=getStatusInfo(article)?.id||"";
+    const validUrl=u=>!!u&&/^https:\/\/video\.twimg\.com\//i.test(u)&&EaglePolicy.media(u)&&isPlainMp4(u);
+    const ordinalAnchor=node=>{
+      const a=node.closest('a[href*="/status/"][href*="/video/"]');
+      return a&&article.contains(a)?a:null;
+    };
+    const shells=players.filter(n=>!players.some(p=>p!==n&&inside(n,p))&&!concrete.some(c=>inside(n,c))&&
+      buttonLeaves.filter(b=>inside(n,b)).length<=1&&!buttonLeaves.some(b=>inside(n,b)&&ordinalAnchor(b)));
+    const concreteOverlap=n=>concrete.some(p=>inside(p,n)||inside(n,p));
+    function uniqueConcreteControl(node){
+      // A sibling play control may duplicate one concrete player/poster.
+      // This is safe only in the nearest enclosing player with a unique
+      // concrete asset and a single unrelated control, not in a broad
+      // carousel shell containing multiple loaded or anonymous slots.
+      const enclosing=players.filter(p=>inside(p,node));
+      const local=enclosing.find(p=>!enclosing.some(q=>q!==p&&inside(p,q)));
+      if(!local)return false;
+      const ownedMedia=concrete.filter(c=>inside(local,c));
+      if(!ownedMedia.length||buttonLeaves.filter(b=>inside(local,b)&&!concreteOverlap(b)).length!==1)return false;
+      if(ownedMedia.length===1)return true;
+      const ids=ownedMedia.map(c=>nativeVideoIds(c,owned));
+      return ids.every(x=>x.size===1)&&new Set(ids.flatMap(x=>[...x])).size===1;
+    }
+    const ordinalProof=node=>{
+      const a=ordinalAnchor(node),ref=a&&mediaPermalink(a.getAttribute("href"));
+      if(!ref||!ownerId||!owned(a)||ref.id!==ownerId||ref.mediaKind!=="video")return null;
+      const matches=entries.filter(e=>e.mediaKind==="video"&&e.mediaIndex===ref.mediaIndex
+        &&(e.sourceStatus?.id||ownerId)===ownerId);
+      // Two metadata rows for the same ordinal are ambiguous even when only
+      // one has a valid variant. Never guess which one the user is seeing.
+      return matches.length===1&&validUrl(matches[0].url)?matches[0]:null;
+    };
+    // A linked ordinal leaf can be a separate lazy carousel tile even when
+    // its broad player wrapper also contains a different loaded video. Keep
+    // explicit malformed/foreign/ambiguous ordinal leaves as unresolved;
+    // an ordinary unlinked play control on a loaded video is not a new slot.
+    const leaves=buttonLeaves.filter(n=>!concreteOverlap(n)&&!shells.some(p=>inside(p,n)||inside(n,p))&&
+      (ordinalAnchor(n)||!uniqueConcreteControl(n)));
     const slots=[...new Set([...concrete,...shells,...leaves])].sort((a,b)=>a===b?0:a.compareDocumentPosition(b)&4?-1:1);
     const exactSingle=nativeSingleVideoProof(metadata,allVisible,owned);
-    const validUrl=u=>!!u&&/^https:\/\/video\.twimg\.com\//i.test(u)&&EaglePolicy.media(u)&&isPlainMp4(u);
     const videoKey=u=>mediaKey(u)||u;
     const knownIds=e=>new Set([mediaIdOf(e.poster),mediaIdOf(e.url)].filter(Boolean));
     const targetKeys=new Set(),knownMatches=new Set(),unresolved=new Set(),targets=[];
     for(const node of slots){
       const ids=nativeVideoIds(node,owned);
-      let exact=nativeExactVideo(node,entries,exactSingle,owned);
-      // A visible exact-owner /video/N link proves an otherwise anonymous slot.
-      const ref=mediaPermalink(node.closest('a[href*="/status/"]')?.getAttribute("href"));
-      if(!exact&&!ids.size&&ref?.mediaKind==="video"){
-        const byOrdinal=entries.filter(e=>e.mediaKind==="video"&&e.mediaIndex===ref.mediaIndex
-          &&(e.sourceStatus?.id||getStatusInfo(article)?.id)===ref.id&&validUrl(e.url));
-        if(byOrdinal.length===1)exact=byOrdinal[0];
-      }
+      // A visible exact-owner /video/N link proves an otherwise anonymous
+      // slot. Invalid or foreign explicit ordinal evidence must not be
+      // overridden by the generic single-player fallback.
+      const anchor=ordinalAnchor(node);
+      let exact=nativeExactVideo(node,entries,exactSingle&&!anchor,owned);
+      if(!exact&&!ids.size&&anchor)exact=ordinalProof(node);
       let url=exact?.url||null;
       if(!url&&node.matches("video"))url=videoUrlOf(node);
       // An already observed exact CDN asset ID can resolve a visible poster.

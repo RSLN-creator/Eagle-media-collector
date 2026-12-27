@@ -146,9 +146,9 @@ test("native video posterless evidence requires complete raw single media plus e
   const id=u=>String(u||"").match(/ext_tw_video(?:_thumb)?\/(\d+)/)?.[1]||null;
   const ctx={getComputedStyle:()=>({display:"block",visibility:"visible",opacity:"1",contentVisibility:"visible"}),
     EaglePolicy:P,mediaIdOf:id,isPlainMp4:u=>/\.mp4(?:\?|$)/.test(u),VIDEO_POSTER_SEL:"img"};
-  vm.createContext(ctx);vm.runInContext(src+"\nthis.proof=nativeSingleVideoProof;this.exact=nativeExactVideo;",ctx);
+  vm.createContext(ctx);vm.runInContext(src+"\nthis.proof=nativeSingleVideoProof;this.exact=nativeExactVideo;this.visible=nativeVisibleVideoHint;",ctx);
   function player({parent=null,poster="",tag="video"}={}){
-    const node={parentElement:parent,currentSrc:"blob:https://x.com/fixture",getClientRects:()=>[{}],
+    const node={parentElement:parent,currentSrc:"blob:https://x.com/fixture",getClientRects:()=>[{width:100,height:48}],
       getAttribute:key=>key==="poster"?poster:null,querySelectorAll:()=>[],matches:selector=>selector==="video"&&tag==="video"||selector.includes('videoPlayer')&&tag==="videoPlayer",
       contains(other){for(let p=other;p;p=p.parentElement)if(p===node)return true;return false;}};
     return node;
@@ -165,6 +165,8 @@ test("native video posterless evidence requires complete raw single media plus e
   assert.equal(ctx.proof(full,[unknown]),false);
   assert.equal(ctx.exact(unknown,full,false),null);
   assert.equal(ctx.exact(exact,partial,false).url,entry.url);
+  const zero=player({poster:entry.poster});zero.getClientRects=()=>[{width:0,height:48}];
+  assert.equal(ctx.visible(zero),false);assert.equal(ctx.exact(zero,full,true),null);
 });
 
 test("compact media terminal never marks accepted, partial, duplicate or obsolete receipts as success",()=>{
@@ -206,4 +208,22 @@ test("snapshot full private receipt only reaches browser action and serialized v
  assert.ok(msgs[0].text.includes("private folder")&&msgs[0].text.includes("file name"));
  ctx.terminal("older","receipt","older receipt",{folder:"other folder"});assert.equal(cards.length,1);assert.equal(msgs.length,2);
  assert.ok(!src.includes('nativeToast(text,opts)'));assert.ok(src.includes('window.location.assign("eagle://item/"+encodeURIComponent(String(id)))'));
+});
+
+test("category revalidation with only duplicates and unresolved originals is never full duplicate success",async()=>{
+  const vm=require("node:vm");
+  const code=fs.readFileSync(path.join(ext,"dist","collector.js"),"utf8");
+  const body=code.slice(code.indexOf("  async function doSaveAll("),code.indexOf("  // Submit one task to Eagle"));
+  let syncs=0,states=[];
+  const btn={classList:{contains:()=>false,add(){},remove(){}}};
+  const library={loaded:true,epoch:9};
+  const ctx={library,ensureCurrentLibrary:async()=>{},loadLibraryIndex:async()=>{},refreshLibrary:async()=>[],revalidateCachedCandidates:async()=>{},
+    unsavedTargets:()=>[],waitingTitle:media=>"still waiting "+media.pending,syncButton:()=>syncs++};
+  vm.createContext(ctx);vm.runInContext(body+"\nthis.save=doSaveAll;",ctx);
+  const preview={replace(){},status:text=>states.push(text)};
+  preview.status=(text,ms,state)=>states.push({text,state});
+  await ctx.save(btn,{targets:[{url:"already"}],pending:3},{},{folderId:"chosen"},true,preview,9);
+  assert.deepEqual(states.pop(),{text:"still waiting 3",state:"failed"});
+  await ctx.save(btn,{targets:[{url:"already"}],pending:0},{},{folderId:"chosen"},true,preview,9);
+  assert.equal(states.pop().state,"duplicate");assert.equal(syncs,2);
 });

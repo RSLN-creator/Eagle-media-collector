@@ -89,10 +89,12 @@ def gif_media(post,amount):
 def gif_metadata(post):
  if post=="315":
   return {"parent":gif_post_record("315",[gif_photo("315")]),"quote":gif_post_record("995",gif_media("995",5))}
- media=gif_media(post,2 if post=="312" else 3 if post=="314" else 5)
+ media=gif_media(post,2 if post in ("312","319","320") else 3 if post=="314" else 5)
  if post=="314":media.append(gif_photo(post))
+ if post=="318":
+  conflict=gif_media(post,6)[5];conflict["expanded_url"]="https://x.com/fixture/status/"+post+"/video/4";media.append(conflict)
  record=gif_post_record(post,media)
- if post=="312":record["legacy"]["entities"]=record["legacy"].pop("extended_entities")
+ if post in ("312","319"):record["legacy"]["entities"]=record["legacy"].pop("extended_entities")
  return record
 def gif_photo(post):
  return {"type":"photo","id_str":post+"99","expanded_url":"https://x.com/fixture/status/"+post+"/photo/1","media_url_https":"https://pbs.twimg.com/media/FixtureNative"+post+".jpg"}
@@ -115,6 +117,33 @@ def gif_page(page,post):
  else:
   start=base.index('<a href="https://x.com/fixture/status/'+post+'/photo/1">');end=base.index('</a>',start)+4
   base=base[:start]+gallery+base[end:]
+ return base+'<script>window.lazyActivated=0;for(const v of document.querySelectorAll("video")){v.src=URL.createObjectURL(new Blob([Uint8Array.from(atob("'+VIDEO_FIXTURE+'"),c=>c.charCodeAt(0))],{type:"video/webm"}));v.load();}</script>'
+
+def gif_shared_page(page,post):
+ base=page.replace("img-src data:","img-src data:;media-src blob: data:").replace('id="card"','id="card" style="height:680px"')
+ players=[]
+ for i in range(1,3):
+  players.append('<video controls preload="auto" width="100" height="48" style="flex:none" poster="'+gif_poster(post,i)+'"></video>')
+ def link(owner,ordinal,kind="visible"):
+  style='display:block;flex:none;width:85px;height:48px;'
+  button='display:block;width:80px;height:44px'
+  if kind=="hidden":style+='display:none'
+  if kind=="zero":button='display:block;width:0;height:0;overflow:hidden;padding:0;border:0'
+  return '<a style="'+style+'" href="https://x.com/fixture/status/'+owner+'/video/'+str(ordinal)+'"><div role="button" aria-label="Play video" data-testid="playButton" style="'+button+'" onclick="window.lazyActivated++">Play</div></a>'
+ if post=="316":
+  players.extend(link(post,i) for i in (3,4,5,3)) # duplicate visible ordinal
+ elif post=="317":
+  clipped='<div id="zero-clip" style="flex:none;width:0;height:0;overflow:hidden">'+link(post,5)+'</div>'
+  players.extend([link(post,3),link(post,0),link("999999",4),link(post,99),link(post,5,"zero"),link(post,5,"hidden"),clipped])
+ elif post=="318":
+  players.extend([link(post,3),link(post,4),link(post,5)])
+ elif post=="319":
+  players.extend(link(post,i) for i in (3,4,5))
+ elif post=="320":
+  players.extend(['<div role="button" data-testid="playButton" aria-label="Play video" style="flex:none;width:80px;height:44px" onclick="window.lazyActivated++">Unknown</div>' for _ in range(3)])
+ gallery='<div id="gif-gallery" data-testid="videoPlayer" style="display:flex;overflow-x:auto;width:220px;gap:4px">'+''.join(players)+'</div>'
+ start=base.index('<a href="https://x.com/fixture/status/'+post+'/photo/1">');end=base.index('</a>',start)+4
+ base=base[:start]+gallery+base[end:]
  return base+'<script>window.lazyActivated=0;for(const v of document.querySelectorAll("video")){v.src=URL.createObjectURL(new Blob([Uint8Array.from(atob("'+VIDEO_FIXTURE+'"),c=>c.charCodeAt(0))],{type:"video/webm"}));v.load();}</script>'
 
 def ui_page(page,id,layout):
@@ -174,12 +203,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
    id=urllib.parse.parse_qs(p.query).get("id",[""])[0]
    return self.obj(next((r for r in rows if r["id"]==id),None))
   id=urllib.parse.parse_qs(p.query).get("post",["101"])[0]
-  if p.path=="/graphql" and id in ("311","312","313","314","315"):return self.obj(gif_metadata(id))
+  if p.path=="/graphql" and id in ("311","312","313","314","315","316","317","318","319","320"):return self.obj(gif_metadata(id))
   if p.path=="/graphql" and id in ("301","302","303","304","305","306","307","308"):return self.obj(video_graphql(id))
   if p.path=="/graphql":return self.obj({"rest_id":id,"legacy":{"id_str":id,"full_text":"Fixture GraphQL observed","extended_entities":{"media":[{"type":"photo","id_str":"123"+id,"expanded_url":"https://x.com/fixture/status/"+id+"/photo/1","media_url_https":"https://pbs.twimg.com/media/FixtureNative"+id+".jpg"}]}}})
   page=HTML.replace("status/101","status/"+id).replace("FixtureNative001","FixtureNative"+id).replace('fetch("/graphql")','fetch("/graphql?post='+id+'")')
   if id in ("301","302","303","304","305","306","307","308"):page=video_page(page,id)
   if id in ("311","312","313","314","315"):page=gif_page(page,id)
+  if id in ("316","317","318","319","320"):page=gif_shared_page(page,id)
   layout=urllib.parse.parse_qs(p.query).get("layout",[""])[0]
   if layout in ("timeline","detail"):page=ui_page(page,id,layout)
   if id in ("501","502","503","504","506","601","602","603","604"):page=preview_page(page,id)
@@ -325,6 +355,30 @@ try:
   assert [x["website"] for x in got]==["https://x.com/quoted/status/995/video/"+str(i) for i in range(1,6)],got
   assert m.js("return document.querySelectorAll('video').length===2&&window.lazyActivated===0")
   print("PASS exact quote scope five GIFs, outer click one independent photo",flush=True)
+  # Shared wrapper with loaded concrete siblings plus posterless linked
+  # lazy tiles. Each exact ordinal remains independent even when offscreen.
+  for post,expected_ordinals,state in [("316",[1,2,3,4,5],"confirmed"),("317",[1,2,3],"failed"),("318",[1,2,3,5],"failed"),("319",[1,2],"failed"),("320",[1,2],"failed")]:
+   m.call("WebDriver:Navigate",{"url":origin+"/?post="+post})
+   poll(lambda:m.js("return document.querySelectorAll('video').length===2&&[...document.querySelectorAll('video')].every(v=>v.readyState>=2)"),12)
+   poll(lambda:m.js("return !!document.querySelector(arguments[0])&&!document.querySelector(arguments[0]).classList.contains('eagle-waiting')",[direct]),10)
+   time.sleep(.7)
+   if post=="317":
+    assert m.js("let e=document.querySelector('a[href$=\"/video/5\"] [data-testid=playButton]'),r=e.getBoundingClientRect(),c=document.querySelector('#zero-clip'),q=c.querySelector('[data-testid=playButton]').getBoundingClientRect();return r.width===0&&r.height===0&&c.getBoundingClientRect().width===0&&q.width>0&&q.height>0"),"zero area and zero clipping shell fixtures missing"
+   if post=="318":
+    rect=m.js("let e=document.querySelector('a[href$=\"/video/5\"] [data-testid=playButton]').getBoundingClientRect(),p=document.querySelector('#gif-gallery').getBoundingClientRect();return [e.width,e.height,e.left-p.right]")
+    assert rect[0]>0 and rect[1]>0 and rect[2]>0,rect
+   old=len(sent);pointer(direct);poll(lambda:len(sent)>=old+len(expected_ordinals),18)
+   poll(lambda:m.js("return document.querySelector('.eagle-save-preview.show')?.dataset.previewState===arguments[0]",[state]),12)
+   got=sent[old:]
+   assert [x["url"] for x in got]==[gif_video(post,i) for i in expected_ordinals],(post,got)
+   assert [x["website"] for x in got]==["https://x.com/fixture/status/"+post+"/video/"+str(i) for i in expected_ordinals],(post,got)
+   assert m.js("return document.querySelectorAll('video').length===2&&window.lazyActivated===0"),post
+   if state=="failed":
+    why=m.js("return document.querySelector('.eagle-sp-announcement')?.textContent||''")
+    assert "加载视频" in why,why
+    if post in ("319","320"):assert "3" in why,why
+    assert m.js("return Number(getComputedStyle(document.querySelector('.eagle-sp-cross')).opacity)>.95&&Number(getComputedStyle(document.querySelector('.eagle-sp-check')).opacity)<.05")
+   print("PASS shared-wrapper ordinal/anonymous GIF",post,expected_ordinals,state,flush=True)
   raise SystemExit(0)
 
  def native_menu(selector="#card #quoted"):
