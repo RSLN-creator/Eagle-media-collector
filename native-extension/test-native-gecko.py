@@ -517,8 +517,11 @@ try:
    m.context('content');pointer('#card .eagle-gear');m.context('chrome');info=poll(lambda:m.js("let e=[...document.querySelectorAll('browser')].find(e=>(e.currentURI?.spec||e.getAttribute('src')||'').split('#')[0].endsWith('/settings-popup.html'));if(e){let r=e.getBoundingClientRect();return {rect:r.toJSON(),url:e.currentURI?.spec||e.getAttribute('src')}}return null"),10);poll(lambda:latest() and latest().get('section'),8);return info
   def panel_click(info,key):
    data=poll(lambda:(latest() or {}).get(key) if (latest() or {}).get(key,{}).get('h',0)>0 else None,8)
-   if key!='done' and (data['y']+data['h']>470 or data['y']<65):
-    m.call('WebDriver:PerformActions',{'actions':[{'type':'wheel','id':'wheel','actions':[{'type':'scroll','x':int(info['rect']['x']+250),'y':int(info['rect']['y']+380),'deltaX':0,'deltaY':(-270 if data['y']<65 else 270),'duration':150,'origin':'viewport'}]}]});data=poll(lambda:(latest() or {}).get(key) if 65<(latest() or {}).get(key,{}).get('y',0)<450 else None,5)
+   if key!='done':
+    for _ in range(8):
+     if data['y']>55 and data['y']+data['h']<470:break
+     m.call('WebDriver:PerformActions',{'actions':[{'type':'wheel','id':'wheel','actions':[{'type':'scroll','x':int(info['rect']['x']+250),'y':int(info['rect']['y']+380),'deltaX':0,'deltaY':(-60 if data['y']<55 else 60),'duration':150,'origin':'viewport'}]}]});time.sleep(.4);data=latest().get(key,data)
+    assert data['y']>55 and data['y']+data['h']<470,(key,data)
    x=info['rect']['x']+data['x']+data['w']/2;y=info['rect']['y']+data['y']+data['h']/2
    try:m.click(x,y)
    except RuntimeError:m.js("window.windowUtils.sendMouseEvent('mousedown',arguments[0],arguments[1],0,1,0);window.windowUtils.sendMouseEvent('mouseup',arguments[0],arguments[1],0,1,0);",[x,y])
@@ -870,7 +873,7 @@ try:
    preview=m.js("let p=document.querySelector('.eagle-save-preview.show');return {count:p.querySelectorAll('.eagle-sp-thumb').length,badge:p.querySelector('.eagle-sp-more')?.textContent||'',state:p.dataset.previewState}")
    assert preview["count"]==min(3,count) and preview["badge"]==("+"+str(count-3) if count>3 else ""),preview
    if state=="failed":assert m.js("return Number(getComputedStyle(document.querySelector('.eagle-sp-cross')).opacity)>.95&&Number(getComputedStyle(document.querySelector('.eagle-sp-check')).opacity)<.05")
-   if state=="failed":assert "加载视频" in m.js("return document.querySelector('.eagle-sp-announcement')?.textContent||''"),post
+   if state=="failed":assert any(x in m.js("return document.querySelector('.eagle-sp-announcement')?.textContent||''") for x in ("媒体尚未就绪","原始媒体未全部就绪","媒体未全部就绪")),post
    print("PASS native GIF inventory",post,count,state,flush=True)
    if post=="311":
     old=len(sent);pointer(direct);poll(lambda:m.js("return document.querySelector('.eagle-save-preview.show')?.dataset.previewState==='duplicate'"),10);assert len(sent)==old

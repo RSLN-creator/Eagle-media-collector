@@ -247,6 +247,7 @@ once('    if ((withQuarter||withGroup)&&extra?.libraryEpoch===undefined) await e
 once('    const folderId=withGroup ? await ensureGroupedAuthorFolder(rootId,profile,epoch) : await ensureAuthorFolder(rootId,profile,withQuarter||extra?.collage||extra?.snapshot?epoch:undefined);','    const folderId=await ensureGroupedAuthorFolder(rootId,profile,epoch,withGroup);');
 once("    addSwitch(cardFolders, \"authorGroupEnabled\", \"按作者首字母分组\", \"根目录下 A–Z / Others；重名用 @用户名 区分，不移动旧收藏。\");","    addSwitch(cardFolders, \"authorGroupEnabled\", \"按作者账号首字母分组\", \"按 @用户名（忽略前置下划线）分 A–Z / 0-9 / Others；仅在目标目录内复用，不扫描或移动旧收藏。\");");
 // Browser menu remains a single direct entry.
+once('if (preview.current()) hideSavePreview(0);','preview.cancel?.();');
 // Browser-owned settings switch autosaves only validated root pair; Done closes.
 once('rootSelect.addEventListener("change",updateRootHelp);','rootSelect.addEventListener("change",()=>{updateRootHelp();if(nativeSettingsAutosave())EagleAdapter.commitArchive(rootReady());});');
 once('} finally { rootChoiceLoading = false; updateRootHelp(); }','} finally { rootChoiceLoading = false; updateRootHelp();if(nativeSettingsAutosave())EagleAdapter.commitArchive(rootReady()); }');

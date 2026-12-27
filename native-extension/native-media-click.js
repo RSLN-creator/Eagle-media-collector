@@ -48,7 +48,7 @@
       await revalidateCachedCandidates(article, media);
       if (!current()) return nativeMediaClickAbort(btn, preview);
     } finally { btn.classList.remove("eagle-busy"); }
-    if (btn.classList.contains("eagle-pending")) return;
+    if (btn.classList.contains("eagle-pending")) {preview?.cancel?.();return;}
     if (!preview) preview = beginSavePreview(anchor(), article, media.targets, "");
     let targets = preventResave ? unsavedTargets(article, media) : media.targets;
     if (preventResave && targets.length && library.hasMore) {
@@ -72,7 +72,8 @@
       } finally { btn.classList.remove("eagle-busy"); }
     }
     if (!targets.length) {
-      if (preview) preview.status(media.pending ? waitingTitle(media) : "已存在于 Eagle（未重复下载）", 1200,media.pending?"pending":"duplicate");
+      if (preview) preview.status(media.pending ? waitingTitle(media) : "已存在于 Eagle（未重复下载）", media.pending?2500:1200,media.pending?"failed":"duplicate");
+      if(media.pending)nativeReportPrivateError(waitingTitle(media));
       syncButton(btn, article);
       flashButtonTip(btn, media.pending ? waitingTitle(media) : "已存在于 Eagle（未重复下载）", 1800);
       return;
@@ -84,7 +85,7 @@
       const first = targets[0];
       const previewName = targets.length === 1
         ? targetFileNameFor(article, first, media.targets.indexOf(first), media.targets.length) : "";
-      if (!preview || preview.current()) hideSavePreview(0);
+      preview?.cancel?.();
       preview = null; // A later submit from the category panel is a new user action.
       openCategoryPanel(targets, article, save, previewName);
     } else {

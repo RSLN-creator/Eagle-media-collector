@@ -52,7 +52,7 @@
     if(!customNotice()){nativeForgetVisual(record);return false;}
     if(nativeTerminalQueue.length>=32){nativeReceiptOverflow[state]++;nativeForgetVisual(record);nativeAnnounceReceipt(safe);return true;}
     const box=record.node||nativeMakeFallbackReceipt();record.node=null;record.liveNode=box;box.remove();box.classList.remove("show","eagle-sp-away");box.classList.add("eagle-terminal-receipt");box.dataset.receiptKind=record.kind||"media";
-    nativePreviewStatus(box,safe,state);nativeTerminalQueue.push({record,node:box,state,label:safe,duration:Math.max(600,nativePreviewDelay(state,delay)||1200),onShow:record.onShow});nativePumpReceipts();return true;
+    nativePreviewStatus(box,safe,state,true);nativeTerminalQueue.push({record,node:box,state,label:safe,duration:Math.max(600,nativePreviewDelay(state,delay)||1200),onShow:record.onShow});nativePumpReceipts();return true;
   }
   function nativeAnnounceReceipt(text){let live=document.querySelector("#eagle-receipt-history");if(!live){live=el("div",null);live.id="eagle-receipt-history";live.setAttribute("role","status");live.setAttribute("aria-live","polite");live.style.cssText="position:fixed;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);pointer-events:none";document.body.append(live);}live.textContent=text;}
   function nativePumpReceipts(){
@@ -216,9 +216,9 @@
     announcement.textContent=label||actionText("正在保存","Saving");
     box.append(announcement);cue.title=announcement.textContent;
   }
-  function nativePreviewStatus(box,label,state){
+  function nativePreviewStatus(box,label,state,alreadySafe=false){
     const announcement=box.querySelector(".eagle-sp-announcement"),cue=box.querySelector(".eagle-sp-cue");
-    const message=state==="failed"&&!box.classList.contains("eagle-native-toast")?nativeSafeMediaFailure(label):label||actionText("正在保存","Saving");
+    const message=state==="failed"&&!alreadySafe&&!box.classList.contains("eagle-native-toast")?nativeSafeMediaFailure(label):label||actionText("正在保存","Saving");
     if(announcement&&announcement.textContent!==message)announcement.textContent=message;
     if(cue){
       cue.title=message;
@@ -267,11 +267,11 @@
     if(box.classList.contains("show"))nativeHydratePreview(article,box,slots,savePreviewSeq,nativePreviewPostId);
   }
   function nativeBeginOwnedPreview(anchor,article,targets,label,ownerValid){
-    if(!customNotice())return {current:()=>false,replace(){},status(){},started(){},derived(){}};
+    if(!customNotice())return {current:()=>false,replace(){},status(){},started(){},derived(){},cancel(){}};
     const attempt=nativeBeginMediaAttempt(article);nativeArchiveMedia();showSavePreview(anchor,article,targets,label,ownerValid);
     const record=nativeTrackVisual({node:savePreviewEl,kind:quoteScopeStatus.has(article)?"quote":targets.some(t=>t.type==="video")?"video":"media",done:false,started:false});nativeMediaForeground=record;
     const current=()=>record===nativeMediaForeground&&!!record.node?.classList.contains("show");
-    return {current,started(){record.started=true;},derived(target){return nativeSetDerivedPreview(record,target);},
+    return {current,started(){record.started=true;},derived(target){return nativeSetDerivedPreview(record,target);},cancel(){if(record.done)return;record.done=true;if(record===nativeMediaForeground)nativeArchiveMedia();nativeForgetVisual(record);},
       replace(next,text){if(record.done||!customNotice())return;if(current())showSavePreview(anchor,article,next,text,ownerValid);else if(record.node)nativeRenderMediaPreview(record.node,article,next,text);},
       status(text,delay,state="pending"){nativeMediaAttemptStatus(attempt,state,text);if(record.done)return;
         if(["confirmed","failed","duplicate"].includes(state)){nativeQueueReceipt(record,state,text,delay);return;}
