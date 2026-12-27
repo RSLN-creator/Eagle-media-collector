@@ -103,20 +103,6 @@
     });
     return button;
   }
-  function nativeQuickActions(body,article,snapshotButton,close){
-    const row=el("div","eagle-native-quick");
-    row.style.cssText="display:flex;gap:6px;flex-wrap:wrap";
-    row.append(snapshotButton);
-    const save=el("button","eagle-btn ghost",actionText("保存本帖媒体","Save post media"));
-    save.type="button";
-    const original=article&&ownedWrap(article)?.querySelector(".eagle-bar-btn:not(.eagle-gear):not(.eagle-native-snapshot)");
-    save.disabled=!original;
-    save.addEventListener("click",ev=>{if(!ev.isTrusted||!original?.isConnected)return;close();handleClick(original,article);});
-    const collage=el("button","eagle-btn ghost",actionText("拼接本帖图片","Stitch post images"));
-    collage.type="button";collage.disabled=!(article&&collageModelsForArticle(article).length>=2);
-    collage.addEventListener("click",ev=>{if(!ev.isTrusted||!article?.isConnected)return;close();openCollagePreview(article);});
-    row.append(save,collage);body.append(row);
-  }
   function requestNativeInline(article){
     const record=nativeRecord(article);
     if(!record){nativeToast(actionText("未找到这条原帖，请在帖子正文内右键截图","Post not found; right-click its content"),{failed:true});return;}
@@ -136,24 +122,63 @@
     const nodes=document.querySelectorAll("body *");
     if(nodes.length>20000)throw Error(actionText("页面内容过多，请刷新后再截图","Page too complex; reload before capture"));
     const nonTransparent=value=>value&&value!=="transparent"&&value!=="rgba(0, 0, 0, 0)"&&!/rgba\([^)]*,\s*0(?:\.0+)?\s*\)$/.test(value);
-    const overlap=r=>r.width>0&&r.height>0&&r.right>card.left&&r.left<card.right&&r.bottom>card.top&&r.top<card.bottom;
+    const opaque=value=>/^rgb\(/.test(value||"")||/rgba\([^)]*,\s*1(?:\.0+)?\s*\)$/.test(value||"");
+    const intersects=r=>r.width>0&&r.height>0&&r.right>card.left&&r.left<card.right&&r.bottom>card.top&&r.top<card.bottom;
     const border=css=>["Top","Right","Bottom","Left"].some(side=>parseFloat(css["border"+side+"Width"])>0&&nonTransparent(css["border"+side+"Color"]));
-    const paint=css=>border(css)||nonTransparent(css.backgroundColor)||(css.backgroundImage&&css.backgroundImage!=="none")||
+    const structuralPaint=css=>border(css)||(css.backgroundImage&&css.backgroundImage!=="none")||
       (css.boxShadow&&css.boxShadow!=="none")||(css.outlineStyle&&css.outlineStyle!=="none"&&parseFloat(css.outlineWidth)>0)||
       (css.backdropFilter&&css.backdropFilter!=="none");
+    const paint=css=>structuralPaint(css)||nonTransparent(css.backgroundColor);
+    const cardCSS=getComputedStyle(article);
+    let cardOpaque=opaque(cardCSS.backgroundColor)&&cardCSS.backgroundClip==="border-box"&&
+      ["TopLeft","TopRight","BottomLeft","BottomRight"].every(c=>parseFloat(cardCSS["border"+c+"Radius"])===0);
+    for(let p=article;p&&cardOpaque;p=p.parentElement){const c=getComputedStyle(p);
+      if(Number(c.opacity)!==1||c.mixBlendMode!=="normal"||c.filter!=="none"||c.maskImage&&c.maskImage!=="none")cardOpaque=false;
+    }
+    const obstruction=(node,css)=>{
+      if(css.position==="fixed"||css.position==="sticky")throw Error(actionText("页面固定栏或浮层遮挡了原帖，请移开后重试","A fixed page bar or overlay covers the post"));
+      if(node.closest('[role="dialog"],dialog[open],[aria-modal="true"]'))throw Error(actionText("页面弹窗遮挡原帖，请关闭后重试","A page dialog covers the post"));
+      throw Error(actionText("原帖与其他可见内容重叠，请移开后重试","Separate visible content overlaps this post"));
+    };
     for(const node of nodes){
       if(article.contains(node)||node.contains(article))continue;
-      const r=node.getBoundingClientRect();if(!overlap(r))continue;
+      const r=node.getBoundingClientRect();if(!intersects(r))continue;
       const css=getComputedStyle(node);
-      if(css.display==="none"||css.visibility!=="visible"||Number(css.opacity)<=0)continue;
-      let hidden=false;for(let p=node.parentElement;p&&p!==document.body;p=p.parentElement){const c=getComputedStyle(p);if(c.display==="none"||c.visibility==="hidden"||Number(c.opacity)<=0){hidden=true;break;}}
+      if(css.display==="none"||css.visibility!=="visible"||css.contentVisibility==="hidden"||Number(css.opacity)<=0)continue;
+      let hidden=false,stable=true;
+      for(let p=node;p&&p!==document.body;p=p.parentElement){
+        const c=getComputedStyle(p);
+        if(c.display==="none"||c.visibility==="hidden"||c.contentVisibility==="hidden"||Number(c.opacity)<=0){hidden=true;break;}
+        if(c.position==="fixed"||c.position==="sticky")stable=false;
+      }
       if(hidden)continue;
       const hasText=Array.from(node.childNodes).some(n=>n.nodeType===3&&n.textContent.trim());
       const pseudo=["::before","::after"].some(kind=>{const p=getComputedStyle(node,kind);return p.content&&p.content!=="none"&&p.content!=="normal"&&(p.content!=='""'||paint(p));});
-      const visual=hasText||pseudo||paint(css)||/^(?:IMG|VIDEO|CANVAS|IFRAME|SVG|INPUT|TEXTAREA|BUTTON|SELECT|OBJECT|EMBED)$/i.test(node.tagName);
-      // Transparent layout wrappers need not fail geometry; their actual
-      // painted descendants are checked separately, including pointer-none.
-      if(visual)throw Error(actionText("原帖有浮层遮挡，请移开后重试","A separate rendered element overlaps the post"));
+      const content=hasText||pseudo||structuralPaint(css)||/^(?:IMG|VIDEO|CANVAS|IFRAME|SVG|INPUT|TEXTAREA|BUTTON|SELECT|OBJECT|EMBED)$/i.test(node.tagName);
+      const backgroundOnly=!content&&nonTransparent(css.backgroundColor);
+      if(!content&&!backgroundOnly)continue;
+      const l=Math.max(card.left,r.left,0),t=Math.max(card.top,r.top,0);
+      const right=Math.min(card.right,r.right,document.documentElement.clientWidth);
+      const fullBottom=Math.min(card.bottom,r.bottom),bottom=Math.min(fullBottom,document.documentElement.clientHeight);
+      // Geometry overlap alone is not an occlusion. Resolve actual hit-test
+      // paint order within each overlap region. Tiny non-hit-testable
+      // overlays stay fail-closed: absence from the hit stack proves nothing.
+      const behind=right>l&&bottom>t&&[.05,.5,.95].every(x=>[.05,.5,.95].every(y=>{
+        const stack=document.elementsFromPoint(l+(right-l)*x,t+(bottom-t)*y);
+        const own=stack.findIndex(n=>article.contains(n));
+        const other=stack.findIndex(n=>n===node||node.contains(n));
+        return own>=0&&other>own;
+      }));
+      if(behind&&(backgroundOnly||cardOpaque)&&(fullBottom<=bottom+.1||stable))continue;
+      // A strictly earlier, non-positioned plain background under an opaque
+      // card can be pointer-events:none; no external text/media is exempt.
+      const earlierBackground=backgroundOnly&&cardOpaque&&stable&&
+        !!(node.compareDocumentPosition(article)&Node.DOCUMENT_POSITION_FOLLOWING)&&
+        [node,article].every(n=>{for(let p=n;p&&p!==document.body;p=p.parentElement){const c=getComputedStyle(p);
+          if(c.position!=="static"||c.zIndex!=="auto"||!nativeTranslationOnly(c)||c.transform!=="none"||Number(c.opacity)<1||c.isolation==="isolate")return false;
+        }return true;});
+      if(earlierBackground)continue;
+      obstruction(node,css);
     }
   }
   function nativeGeometry(article){
@@ -185,15 +210,15 @@
     // Check only actual visible hit test points, but check outside paints
     // over the entire bounded native document rectangle below as well.
     for(const fx of [0.01,.25,.5,.75,.99])for(const fy of [0.01,.25,.5,.75,.99]){
-      const hit=document.elementFromPoint(rect.x-scrollX+rect.width*fx,card.top+(visibleEnd-card.top)*fy);
-      if(!hit||!article.contains(hit))throw Error(actionText("原帖被其他页面元素遮挡，请移开浮层","Another element overlaps this post"));
+      const hits=document.elementsFromPoint(rect.x-scrollX+rect.width*fx,card.top+(visibleEnd-card.top)*fy);
+      // Transparent wrappers may intercept hit tests without painting. The
+      // chosen card must be present; outside painted nodes are checked below.
+      if(!hits.some(hit=>article.contains(hit)))throw Error(actionText("原帖被其他页面元素遮挡，请移开后重试","Another element overlaps this post"));
     }
-    for(const e of document.querySelectorAll('[role="dialog"],dialog[open],[aria-modal="true"],[role="tooltip"],.eagle-save-preview.show,.eagle-quote-save-fab.show,.eagle-collage-fab.show')){
-      if(article.contains(e)||e.contains(article))continue;
-      const r=e.getBoundingClientRect(),css=getComputedStyle(e);
-      if(r.width&&r.height&&css.visibility==="visible"&&css.display!=="none"&&Number(css.opacity)>0&&r.right>card.left&&r.left<card.right&&r.bottom>card.top&&r.top<card.bottom)
-        throw Error(actionText("原帖有浮层遮挡，请移开后再截图","Another overlay intersects the post"));
-    }
+    // True browser-modal dialogs obscure the page even when their backdrop
+    // has no normal DOM rectangle. A merely semantic tooltip/dialog wrapper
+    // has no such guarantee: inspect its actual painted descendants below.
+    if(document.querySelector("dialog:modal"))throw Error(actionText("请关闭页面模态窗口后再截图","Close the page modal dialog before capture"));
     nativeExternalOverlay(article,card);
     return capture;
   }

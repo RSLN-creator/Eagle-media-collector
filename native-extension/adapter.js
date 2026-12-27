@@ -9,9 +9,9 @@ const EagleAdapter = (() => {
     // candidates, never issue an Eagle request or trigger a snapshot.
     if(e.source!==window||e.origin!==location.origin||e.data?.type!=="rsln-eagle-metadata-v1")return;
     const {text,kind}=e.data;
-    if(typeof text!=="string"||text.length>8*1024*1024||!["fetch","xhr"].includes(kind))return;
+    if(typeof text!=="string"||text.length>32*1024*1024||!["fetch","xhr"].includes(kind))return;
     if(consume){consume(text,kind);return;}
-    while(pending.length&&(pendingSize+text.length>16*1024*1024||pending.length>=16))pendingSize-=pending.shift().text.length;
+    while(pending.length&&(pendingSize+text.length>32*1024*1024||pending.length>=16))pendingSize-=pending.shift().text.length;
     pending.push({text,kind});pendingSize+=text.length;
   });
   const ready = browser.storage.local.get(null).then(values => {for(const [key,value] of Object.entries(values))storage[key]=value;started=true;});

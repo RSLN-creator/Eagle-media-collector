@@ -7,7 +7,7 @@
     catch { return false; }
   };
   const matching=(url,ct)=>allowed(url)&&(/json/i.test(ct||"")||/graphql|Tweet|Timeline|Search/i.test(String(url||"")));
-  const limit=8*1024*1024;
+  const limit=32*1024*1024;
   const send=(text,kind)=>{
     if(typeof text!=="string"||text.length>limit||(!text.includes("twimg.com")&&!text.includes("rest_id")))return;
     // This channel only carries already page-visible data back into the isolated

@@ -1,7 +1,7 @@
 /* Strict settings import from a user-selected, local JSON object. */
 "use strict";
 const EagleMigration=(()=>{
-  const bools=new Set(["catchVideo","catchImage","catchQuoteImage","askCategory","rememberFolder","autoOpen","likeOnSave","preventResave","originalAndTranslation","darkMode","hidePromoted","authorTag","authorFolderEnabled","authorGroupEnabled","authorQuarterEnabled"]);
+  const bools=new Set(["showSavePostIcon","catchVideo","catchImage","catchQuoteImage","askCategory","rememberFolder","autoOpen","likeOnSave","preventResave","originalAndTranslation","darkMode","hidePromoted","authorTag","authorFolderEnabled","authorGroupEnabled","authorQuarterEnabled"]);
   const strings=new Set(["authorRootId","nameTemplate","lastFolderId","lastTags"]);
   const keys=new Set([...bools,...strings,"notificationMode","actionLanguage","tagUsage","hiddenTags","assetReceipts","snapshotReceiptIds"]);
   const short=(v,n=256)=>typeof v==="string"&&v.length<=n;

@@ -5,7 +5,7 @@ function get(url,extra={}){return P.request({method:"GET",url,...extra})}
 function post(path,payload){return P.request({method:"POST",url:"http://localhost:41595"+path,data:JSON.stringify(payload)})}
 test("native permission scope and request allowlist",()=>{
   const manifest=JSON.parse(fs.readFileSync(path.join(ext,"manifest.json"),"utf8"));
-  assert.equal(manifest.version,"4.0.1");
+  assert.equal(manifest.version,"4.0.2");
   assert.equal(manifest.manifest_version,3);
   assert.equal(manifest.browser_specific_settings.gecko.strict_min_version,"128.0");
   assert.ok(manifest.permissions.includes("activeTab"));
@@ -54,8 +54,8 @@ test("native PNG verifies exact dimensions; whole-viewport fallback is rejected"
   assert.throws(()=>P.checkImage("data:image/jpeg;base64,AA==",{rect:{width:400,height:320},scale:1.5}));
 });
 test("explicit settings migration preserves existing OFF, unknown keys ignored, invalid rejects",()=>{
-  assert.deepEqual({...M.validate({schema:1,values:{hidePromoted:false,notificationMode:"official",authorRootId:"root",authorGroupEnabled:true,authorQuarterEnabled:true,ignored:0}})},
-    {hidePromoted:false,notificationMode:"official",authorRootId:"root",authorGroupEnabled:true,authorQuarterEnabled:true});
+  assert.deepEqual({...M.validate({schema:1,values:{showSavePostIcon:false,hidePromoted:false,notificationMode:"official",authorRootId:"root",authorGroupEnabled:true,authorQuarterEnabled:true,ignored:0}})},
+    {showSavePostIcon:false,hidePromoted:false,notificationMode:"official",authorRootId:"root",authorGroupEnabled:true,authorQuarterEnabled:true});
   assert.throws(()=>M.validate({hidePromoted:"false"}));
   assert.throws(()=>M.validate({schema:2,values:{}}));
   assert.throws(()=>M.validate({assetReceipts:[[1,{itemId:"a"}]]}));
@@ -63,8 +63,10 @@ test("explicit settings migration preserves existing OFF, unknown keys ignored, 
 test("generated extension shares collector logic, strips redraw and untrusted public seam, includes MIT",()=>{
   execFileSync(process.execPath,[path.join(ext,"build.cjs")]);
   const dist=path.join(ext,"dist"),code=fs.readFileSync(path.join(dist,"collector.js"),"utf8");
-  for(const unit of ["function composeCollage","function handleClick","function ensureGroupedAuthorFolder","function submitNativeSnapshot","function nativeSnapshotButton","EagleAdapter.lock(","function measureNative","EagleAdapter.ready.then","if(!ev.isTrusted)return;"]){assert.ok(code.includes(unit),unit);}
-  for(const unit of ["navigator.locks.request(","function renderVisibleSnapshot","function saveVisibleSnapshot","function snapshotTarget","window.__eagleMedia =","GM_registerMenuCommand("])assert.ok(!code.includes(unit),unit);
+  for(const unit of ["function composeCollage","function handleClick","function ensureGroupedAuthorFolder","function submitNativeSnapshot","function nativeSnapshotButton","EagleAdapter.lock(","function measureNative","EagleAdapter.ready.then","EagleAdapter.subscribe(","function nativeExactVideo(","function nativeApplySaveIconSetting(","if(!ev.isTrusted)return;"]){assert.ok(code.includes(unit),unit);}
+  for(const unit of ["navigator.locks.request(","function renderVisibleSnapshot","function saveVisibleSnapshot","function snapshotTarget","window.__eagleMedia =","GM_registerMenuCommand(","nativeQuickActions(","const snapshotBtn="])assert.ok(!code.includes(unit),unit);
+  assert.equal((code.match(/EagleAdapter\.subscribe\(/g)||[]).length,1);
+  assert.ok(code.indexOf("EagleAdapter.subscribe(")>code.indexOf("let syncTimer = null;"));
   assert.ok(fs.readFileSync(path.join(dist,"LICENSE"),"utf8").includes("Frostleaf0929"));
   assert.ok(fs.readFileSync(path.join(dist,"ATTRIBUTION.txt"),"utf8").includes("No official Eagle extension code"));
   for(const file of ["collector.js","policy.js","adapter.js","observer.js","background.js","archive-lock.js","options.js","migration.js"])execFileSync(process.execPath,["--check",path.join(dist,file)]);
