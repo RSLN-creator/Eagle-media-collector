@@ -16,7 +16,8 @@ function post(id,text,promoted=false){
   if(promoted){const badge=document.createElement('span');badge.dataset.testid='promotedIndicator';badge.textContent='Ad';art.prepend(badge);}
   document.querySelector('#feed').appendChild(cell);return art;
 }
-const organic=post(10,'Ad'), paid=post(11,'ordinary looking promoted content',true), hashtag=post(12,'#ad sponsored');
+const organic=post(10,'Ad'), paid=post(11,'ordinary looking promoted content',true), hashtag=post(12,'#ad sponsored'), authorAd=post(14,'Ordinary media from a display name that happens to be Ad');
+const header=document.createElement('div');header.innerHTML='<span><a href="/normal_account"><span>Ad</span></a></span><button data-testid="caret">More</button>';authorAd.prepend(header);
 window.GM_xmlhttpRequest=({method,url,data,onload,onerror})=>{
   const p=new URL(url).pathname;if(method==='GET'&&p==='/api/item/list')return onload({status:200,responseText:JSON.stringify({status:'success',data:rows})});
   if(method==='POST'&&p==='/api/item/addFromURL'){sent.push(JSON.parse(data));return onload({status:200,responseText:'{"status":"success"}'});}onerror();
@@ -41,7 +42,7 @@ addEventListener('load',async()=>{
     check(!hidden(paid),'ads were hidden by default');
     window.__eagleMedia.openSettings();
     check(document.querySelector('[data-eagle-setting="notificationMode"]').value==='both','old both-notice default not migrated');
-    toggleAd();check(hidden(paid)&&!hidden(organic)&&!hidden(hashtag),'promoted detection hid ordinary content or missed explicit ad');
+    toggleAd();check(hidden(paid)&&!hidden(organic)&&!hidden(hashtag)&&!hidden(authorAd),'promoted detection hid ordinary content, a linked display name, or missed explicit ad');
     const dynamic=post(13,'later ad',true);await until(()=>hidden(dynamic),'dynamic promoted cell not hidden');
     dynamic.querySelector('[data-testid=promotedIndicator]').remove();await until(()=>!hidden(dynamic),'reused cell stayed hidden after badge removal');
     toggleAd();check(!hidden(paid),'ad setting not reversible');

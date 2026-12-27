@@ -1,0 +1,42 @@
+<!doctype html><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'self' file:; style-src 'unsafe-inline'; img-src data:; connect-src 'none'">
+<title>Eagle active library and ordinal isolation</title>
+<output id="result">RUNNING</output>
+<article id="a"><div data-testid="User-Name"><a href="/owner">Owner</a></div><a href="/owner/status/101"><time datetime="2026-01-01">now</time></a><div data-testid="tweetText">First</div><img width="100" height="60" src="https://pbs.twimg.com/media/FakeLibraryPhotoA.jpg"><div role="group"><button data-engagement-action="reply">Reply</button></div></article>
+<article id="b"><div data-testid="User-Name"><a href="/owner">Owner</a></div><a href="/owner/status/777"><time datetime="2026-01-01">now</time></a><div data-testid="tweetText">Only photo 2 rendered</div><a href="/owner/status/777/photo/2"><img width="100" height="60" src="https://pbs.twimg.com/media/FakeAlbumPhotoBBB.jpg"></a><div role="group"><button data-engagement-action="reply">Reply</button></div></article>
+<script>
+const result=document.querySelector('#result'),cfg={nameTemplate:'{status-id}'},sent=[];let libraryPath='fixture-A.library';
+const pbs='https://'+'pbs.twimg.com/media/';const album='https://x.com/owner/status/777';
+let rows=[{id:'old-A',name:'old exact drag',url:pbs+'FakeLibraryPhotoA.jpg?name=orig',ext:'jpg'}];
+window.addEventListener('error',e=>result.textContent='FAIL: '+e.message);
+window.GM_getValue=(k,otherwise)=>Object.hasOwn(cfg,k)?cfg[k]:otherwise;window.GM_setValue=(k,v)=>cfg[k]=v;
+window.fetch=async()=>new Response(JSON.stringify({data:{rest_id:'777',legacy:{full_text:'album',extended_entities:{media:[{id_str:'1',type:'photo',media_url_https:pbs+'FakeAlbumPhotoAAA.jpg',expanded_url:album+'/photo/1'},{id_str:'2',type:'photo',media_url_https:pbs+'FakeAlbumPhotoBBB.jpg',expanded_url:album+'/photo/2'}]}}}}),{headers:{'content-type':'application/json'}});
+window.GM_xmlhttpRequest=({method,url,data,onload,onerror})=>{
+  const u=new URL(url),p=u.pathname;const ok=d=>onload({status:200,responseText:JSON.stringify({status:'success',data:d})});
+  if(method==='GET'&&p==='/api/v2/library/info')return ok({path:libraryPath});
+  if(method==='GET'&&p==='/api/item/list')return ok(rows);
+  if(method==='GET'&&p==='/api/item/info'){const found=rows.find(i=>i.id===u.searchParams.get('id'));return found?ok(found):onload({status:404,responseText:'{}'});}
+  if(method==='POST'&&p==='/api/item/addFromURL'){const item=JSON.parse(data);sent.push({libraryPath,item,at:performance.now()});if(item.website===album)rows.unshift({id:'wrong-new',name:item.name,ext:'jpg',url:album+'/photo/1'});else rows.unshift({id:'new-B-'+sent.length,name:item.name,ext:'jpg',url:item.website});return ok({});}
+  onerror();
+};
+</script>
+<script src="../save-twitter-media-to-eagle.user.js"></script>
+<script>
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));async function until(f,label){for(let i=0;i<700;i++){if(f())return;await sleep(10);}throw Error(label);}
+function check(v,label){if(!v)throw Error(label);}const btn=id=>document.querySelector('#'+id+' .eagle-bar-btn:not(.eagle-gear)');
+addEventListener('load',async()=>{try{
+  window.__eagleMedia.setConfirmTimeout(15,5);window.__eagleMedia.rescan();await until(()=>btn('a')?.classList.contains('eagle-saved'),'initial library A existing item missing');
+  libraryPath='fixture-B.library';rows=[];await window.__eagleMedia.refreshLibrary();await until(()=>!btn('a').classList.contains('eagle-saved'),'A stale green survived library switch');
+  btn('a').click();await until(()=>sent.length===1,'click skipped old library A item in empty B');check(sent[0].libraryPath==='fixture-B.library','POST was not sent to current B');await until(()=>!btn('a').classList.contains('eagle-busy'),'B save not settled');
+  await fetch('https://x.com/i/api/graphql/fixture/TweetDetail');await sleep(350);
+  rows.unshift({id:'prior-ordinal',name:'777-02',ext:'jpg',url:album+'/photo/1'});await window.__eagleMedia.refreshLibrary();
+  check(!btn('b').classList.contains('eagle-saved'),'photo 1 falsely marked visible photo 2 saved');btn('b').click();await until(()=>sent.length===2,'visible photo 2 not submitted');
+  await until(()=>btn('b').classList.contains('eagle-pending'),'wrong concurrent /photo/1 falsely acknowledged photo 2');
+  rows.unshift({id:'correct',name:'different renamed file',ext:'jpg',url:album+'/photo/2'});await window.__eagleMedia.refreshLibrary();await until(()=>btn('b').classList.contains('eagle-saved')&&!btn('b').classList.contains('eagle-pending'),'authoritative photo 2 ordinal did not confirm');
+  for(let n=800;n<803;n++){const art=document.createElement('article');art.id='p'+n;art.innerHTML=`<div data-testid="User-Name"><a href="/owner">Owner</a></div><a href="/owner/status/${n}"><time>now</time></a><div data-testid="tweetText">Paced</div><img width="60" height="50" src="${pbs}FakePacedPhoto${n}.jpg"><div role="group"><button data-engagement-action="reply">Reply</button></div>`;document.body.appendChild(art);}
+  window.__eagleMedia.rescan();await until(()=>btn('p800')&&btn('p801')&&btn('p802'),'paced buttons not injected');
+  btn('p800').click();btn('p801').click();btn('p802').click();await until(()=>sent.length===5,'three paced clicks did not submit');
+  const gaps=[sent[3].at-sent[2].at,sent[4].at-sent[3].at];check(gaps.every(n=>n>=345),'parallel one-item clicks bypassed pacing: '+gaps.join(','));
+  result.textContent='PASS: library A/B identity reset; conflicting hidden album ordinal rejected; three simultaneous one-item clicks spaced '+gaps.map(Math.round).join('/')+' ms.';
+}catch(e){result.textContent='FAIL: '+e.message;}});
+</script>

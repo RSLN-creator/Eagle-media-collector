@@ -57,6 +57,12 @@ addEventListener('load',async()=>{
     check(sent.length===1&&window.__eagleMedia.media(waiting).pending===1,'unresolved quote submitted a thumbnail');
     button().click();await until(()=>sent.length===2,'parent save not submitted');
     check(sent[1].url.includes('ParentPhotoAAA')&&sent[1].website==='https://x.com/parent/status/100','parent save captured quoted media');
+    const tall=document.createElement('div');tall.id='tall';tall.setAttribute('role','link');tall.setAttribute('data-href','/tall/status/404');tall.style.cssText='height:1000px;width:400px';tall.innerHTML='<div data-testid="User-Name">Tall</div><div data-testid="tweetText">Tall quote</div><img width="120" height="80" src="https://pbs.twimg.com/media/TallQuotePhotoAAA.jpg">';article.appendChild(tall);
+    waiting.dispatchEvent(new PointerEvent('pointerleave'));await sleep(200);window.__eagleMedia.rescan();tall.scrollIntoView({block:'start'});await sleep(50);tall.dispatchEvent(new PointerEvent('pointerenter'));await sleep(180);
+    check(!document.querySelector('.eagle-quote-fab.show'),'clipped bottom floated over tall quote media');
+    window.scrollTo(0,scrollY+tall.getBoundingClientRect().bottom-innerHeight+15);
+    await until(()=>document.querySelector('.eagle-quote-fab.show'),'clipped quote lost its scope on scroll without pointer re-entry');
+    check(Math.abs(document.querySelector('.eagle-quote-fab').getBoundingClientRect().bottom-(tall.getBoundingClientRect().bottom-8))<=3,'tall quote action did not recover at card bottom');
     result.textContent='PASS: poster-only quote stays pending until exact owned video variant, canonical source & author notes, whole-card action, no unresolved thumbnail or foreign parent media.';
   }catch(e){result.textContent='FAIL: '+e.message;}
 });
