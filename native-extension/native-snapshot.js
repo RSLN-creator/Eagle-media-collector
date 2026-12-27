@@ -402,9 +402,24 @@
       // No special case by row index. Only ordinary external paint with no
       // expanding effects/top-layer ancestors can be a microscopic edge-trim
       // candidate. A newly trimmed rectangle must pass every guard again.
-      let bounded=(code==="occluded-paint"||code==="occluded-background")&&!hasPseudo;
-      for(let p=node;p&&bounded;p=p.parentElement){const c=getComputedStyle(p);if(c.position==="fixed"||c.position==="sticky"||nativePaintTopLayer(p)||!nativeTranslationOnly(c)||c.filter&&c.filter!=="none"||c.backdropFilter&&c.backdropFilter!=="none"||c.boxShadow&&c.boxShadow!=="none"||c.outlineStyle&&c.outlineStyle!=="none"&&parseFloat(c.outlineWidth)>0||c.textShadow&&c.textShadow!=="none"||c.maskImage&&c.maskImage!=="none")bounded=false;}
-      if(bounded){const directText=Array.from(node.childNodes).some(n=>n.nodeType===3&&n.textContent.trim());if(directText&&!/^(?:hidden|clip|auto|scroll)$/.test(css.overflowX||"")&&!/^(?:hidden|clip|auto|scroll)$/.test(css.overflowY||"")){try{const range=document.createRange();range.selectNodeContents(node);const ink=[...range.getClientRects()];if(ink.some(b=>b.left<r.left-.01||b.right>r.right+.01||b.top<r.top-.01||b.bottom>r.bottom+.01))bounded=false;}catch{bounded=false;}}}
+      // Only ordinary, bounded HTML boxes with no element descendants may
+      // establish that all paint is confined to this microscopic edge. CSS
+      // border-image outsets, reflected/text-stroked or replaced content
+      // can paint beyond getBoundingClientRect even without a transform.
+      // Do not use any such node to authorize trimming the original region.
+      const ordinary=/^(?:DIV|SPAN|P|ARTICLE|SECTION|LI|HEADER|FOOTER)$/i.test(node.tagName)&&node.namespaceURI==="http://www.w3.org/1999/xhtml";
+      let bounded=(code==="occluded-paint"||code==="occluded-background")&&!hasPseudo&&ordinary&&node.childElementCount===0;
+      const nonzero=v=>typeof v==="string"&&v.split(/\s+/).some(x=>{const n=parseFloat(x);return !Number.isFinite(n)||n!==0;});
+      for(let p=node;p&&bounded;p=p.parentElement){const c=getComputedStyle(p);
+        if(c.position==="fixed"||c.position==="sticky"||nativePaintTopLayer(p)||!nativeTranslationOnly(c)||c.filter&&c.filter!=="none"||c.backdropFilter&&c.backdropFilter!=="none"||c.boxShadow&&c.boxShadow!=="none"||c.outlineStyle&&c.outlineStyle!=="none"&&parseFloat(c.outlineWidth)>0||c.textShadow&&c.textShadow!=="none"||c.maskImage&&c.maskImage!=="none"||c.borderImageSource&&c.borderImageSource!=="none"||c.borderImageOutset&&nonzero(c.borderImageOutset)||c.webkitBoxReflect&&c.webkitBoxReflect!=="none"||c.webkitTextStrokeWidth&&nonzero(c.webkitTextStrokeWidth)||c.overflowClipMargin&&nonzero(c.overflowClipMargin)||c.clipPath&&c.clipPath!=="none")bounded=false;
+      }
+      if(bounded){const directText=Array.from(node.childNodes).some(n=>n.nodeType===3&&n.textContent.trim());
+        if(directText){const clipped=v=>/^(?:hidden|clip|auto|scroll)$/.test(v||"");
+          // Range rectangles do not enclose every possible glyph/decoration.
+          // Require real block-level clipping in both axes instead.
+          if(!/^(?:block|inline-block|flow-root|flex|inline-flex|grid|inline-grid|list-item)$/.test(css.display)||!clipped(css.overflowX)||!clipped(css.overflowY))bounded=false;
+        }
+      }
       error.nativeEdgeTrimProof=bounded;throw error;
     };
     for(const node of nodes){
