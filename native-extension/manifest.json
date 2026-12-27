@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Eagle X Collector — Native Preview",
-  "version": "4.0.16",
+  "version": "4.0.17",
   "description": "Save X posts, original media and browser screenshots to local Eagle. Hides promoted posts by default; switch off in settings.",
   "browser_specific_settings": {
     "gecko": {

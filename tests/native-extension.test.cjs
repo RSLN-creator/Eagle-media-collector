@@ -1,11 +1,32 @@
 const test=require("node:test"), assert=require("node:assert/strict"),fs=require("node:fs"),path=require("node:path"),{execFileSync}=require("node:child_process");
 const root=path.resolve(__dirname,".."),ext=path.join(root,"native-extension");
+// Each Node test process owns its bundle. No checkout dist or test ordering is required.
+let generatedFixture;
+function fixtureDist(){
+  if (generatedFixture) return generatedFixture;
+  const temporary = require("node:os").tmpdir();
+  const directory = fs.mkdtempSync(path.join(temporary, "eagle-native-tests-"));
+  generatedFixture = directory;
+  execFileSync(process.execPath, [path.join(ext, "build.cjs"), "--out-dir", directory]);
+  return directory;
+}
+test.after(() => {
+  if (!generatedFixture) return;
+  if (path.dirname(generatedFixture) !== path.resolve(require("node:os").tmpdir())) throw Error("Unexpected test output directory");
+  fs.rmSync(generatedFixture, {recursive: true, force: true});
+});
 const P=require("../native-extension/policy"), M=require("../native-extension/migration");
 function get(url,extra={}){return P.request({method:"GET",url,...extra})}
 function post(path,payload){return P.request({method:"POST",url:"http://localhost:41595"+path,data:JSON.stringify(payload)})}
 test("native permission scope and request allowlist",()=>{
   const manifest=JSON.parse(fs.readFileSync(path.join(ext,"manifest.json"),"utf8"));
-  assert.equal(manifest.version,"4.0.16");
+  assert.match(manifest.version, /^4\.\d+\.\d+$/);
+  const readme = fs.readFileSync(path.join(ext,"README.md"),"utf8");
+  assert.ok(readme.split(/\r?\n/,1)[0].includes("Collector "+manifest.version));
+  assert.ok(fs.readFileSync(path.join(ext,"options.html"),"utf8").includes("Collector "+manifest.version));
+  const install = readme.split(/\r?\n/).find(line => line.startsWith("1. ") && line.includes("about:debugging"));
+  const minimum = manifest.browser_specific_settings.gecko.strict_min_version.split(".")[0];
+  assert.ok(install?.includes("Firefox 内核 "+minimum+"+"), "Installation guide and manifest must agree");
   assert.equal(manifest.manifest_version,3);
   assert.equal(manifest.browser_specific_settings.gecko.strict_min_version,"153.0");
   assert.ok(manifest.permissions.includes("activeTab"));
@@ -77,8 +98,8 @@ test("explicit settings migration preserves existing OFF, unknown keys ignored, 
   assert.throws(()=>M.validate({assetReceipts:[[1,{itemId:"a"}]]}));
 });
 test("generated extension shares collector logic, strips redraw and untrusted public seam, includes MIT",()=>{
-  execFileSync(process.execPath,[path.join(ext,"build.cjs")]);
-  const dist=path.join(ext,"dist"),code=fs.readFileSync(path.join(dist,"collector.js"),"utf8");
+  const dist=fixtureDist(),code=fs.readFileSync(path.join(dist,"collector.js"),"utf8");
+  assert.ok(code.includes(fs.readFileSync(path.join(ext,"native-media-click.js"),"utf8").replace(/\r\n/g,"\n")));
   for(const unit of ["function composeCollage","function handleClick","function ensureGroupedAuthorFolder","function submitNativeSnapshot","function nativeSnapshotButton","EagleAdapter.lock(","function measureNative","EagleAdapter.ready.then","EagleAdapter.subscribe(","function nativeExactVideo(","function nativeApplyCameraSetting(","function nativeInstallFloatingActions(","function nativeFloatingAlive(","if(!ev.isTrusted)return;"]){assert.ok(code.includes(unit),unit);}
   for(const unit of ["navigator.locks.request(","function renderVisibleSnapshot","function saveVisibleSnapshot","function snapshotTarget","window.__eagleMedia =","GM_registerMenuCommand(","nativeQuickActions(","const snapshotBtn="])assert.ok(!code.includes(unit),unit);
   assert.equal((code.match(/EagleAdapter\.subscribe\(/g)||[]).length,1);
@@ -90,8 +111,7 @@ test("generated extension shares collector logic, strips redraw and untrusted pu
 
 
 test("a pre-write exact old ID reappearing in V1 fallback cannot be claimed or confirmed",async()=>{
-  execFileSync(process.execPath,[path.join(ext,"build.cjs")]);
-  const vm=require("node:vm"),code=fs.readFileSync(path.join(ext,"dist","collector.js"),"utf8");
+  const vm=require("node:vm"),code=fs.readFileSync(path.join(fixtureDist(),"collector.js"),"utf8");
   const exactSource=code.slice(code.indexOf("  const NATIVE_V2_RECEIPT_LIMIT"),code.indexOf("  const pendingSaveGroups"));
   const keySource=code.slice(code.indexOf("  function itemKeyOf("),code.indexOf("  function forgetItem("));
   const url="https://x.com/fixture/status/123/photo/1",status={id:"123",url:"https://x.com/fixture/status/123"};
@@ -251,7 +271,7 @@ test("snapshot full private receipt only reaches browser action and serialized v
 
 test("category revalidation with only duplicates and unresolved originals is never full duplicate success",async()=>{
   const vm=require("node:vm");
-  const code=fs.readFileSync(path.join(ext,"dist","collector.js"),"utf8");
+  const code=fs.readFileSync(path.join(fixtureDist(),"collector.js"),"utf8");
   const body=code.slice(code.indexOf("  async function doSaveAll("),code.indexOf("  // Submit one task to Eagle"));
   let syncs=0,states=[];
   const btn={classList:{contains:()=>false,add(){},remove(){}}};
@@ -410,7 +430,7 @@ test("detached latest notice pulses only real terminal status and never clobbers
  assert.equal(ctx.pulse(token,"confirmed","old completion",true),false);
 });
 test("handle archive picks strict target groups and never reuses wrong-group/direct legacy folders",async()=>{
- const vm=require("node:vm"),code=fs.readFileSync(path.join(ext,"dist","collector.js"),"utf8");
+ const vm=require("node:vm"),code=fs.readFileSync(path.join(fixtureDist(),"collector.js"),"utf8");
  const range=(a,b)=>code.slice(code.indexOf(a),code.indexOf(b,code.indexOf(a)+1));
  const source=range("  const ARCHIVE_OTHERS","  async function currentFolderTree")+range("  const groupedAuthorJobs","  async function prepareSaveExtra");
  const existing={id:"existing-z",name:"异名 (@alice)",children:[]},direct={id:"old-direct",name:"Bob (@bob)",children:[]};

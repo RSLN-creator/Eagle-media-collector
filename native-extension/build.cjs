@@ -1,10 +1,11 @@
 #!/usr/bin/env node
-/* Build the independent, unsigned Firefox/Zen preview from the single
- * canonical userscript. Fail if any expected source anchor has changed. */
+/* Compose the unsigned native browsers’ previews from shared userscript code
+ * and native-only modules. Public userscript installation stays independent. */
 const fs=require("node:fs"),path=require("node:path");
 const root=path.resolve(__dirname,".."),src=path.join(root,"native-extension");
-const edge=process.argv.includes("--edge");
-const dist=path.join(src,edge?"dist-edge":"dist");
+const {values: args}=require("node:util").parseArgs({options:{edge:{type:"boolean"},"out-dir":{type:"string"}}});
+const edge=args.edge===true;
+const dist=args["out-dir"] ? path.resolve(args["out-dir"]) : path.join(src,edge?"dist-edge":"dist");
 fs.mkdirSync(dist,{recursive:true});
 const read=f=>fs.readFileSync(f,"utf8").replace(/\r\n/g,"\n");
 let code=read(path.join(root,"save-twitter-media-to-eagle.user.js"));
@@ -132,30 +133,8 @@ once('    showSavePreview(anchor, article, targets, label, ownerValid);\n    let
 once('      status(text, delay) {\n        if (token !== savePreviewSeq || !customNotice()) return;\n        updateSavePreview(text);\n        if (delay != null) hideSavePreview(delay);','      status(text, delay, state="pending") {\n        nativeMediaAttemptStatus(nativeAttempt,state,text);\n        if (token !== savePreviewSeq || !customNotice()){if(customNotice())nativePulseDetachedPreview(token,state,text,nativeWorkStarted);return;}\n        updateSavePreview(text,state);\n        const duration=nativePreviewDelay(state,delay);if(duration!=null)hideSavePreview(duration);');
 once('      current: () => token === savePreviewSeq && !!savePreviewOwner,','      current: () => token === savePreviewSeq && !!savePreviewOwner,\n      started(){nativeWorkStarted=true;},');
 once('        const result = await submitOne(plan.url, plan.name, { ...routed, mediaSource: plan.sourceStatus, mediaTarget: plan, libraryEpoch: expectedEpoch }, article);','        const result = await submitOne(plan.url, plan.name, { ...routed, mediaSource: plan.sourceStatus, mediaTarget: plan, libraryEpoch: expectedEpoch }, article);\n        if(result.started)preview.started?.();');
-// On a trusted click, boundedly resolve the already-visible pending video.
-once('    let media = collectMedia(article);\n    if (media.pending > 0 && !media.targets.length) {\n      btn.classList.add("eagle-waiting");\n      flashButtonTip(btn, waitingTitle(media), 2000);\n      if (quoteScopeStatus.has(article)) beginSavePreview(article, article, [], waitingTitle(media)).status(waitingTitle(media), 2500);\n      return;\n    }',`    let media=collectMedia(article),resolutionPreview=null;
-    if(media.pending>0&&!media.targets.length){
-      const status=getStatusInfo(article),epoch=library.epoch;
-      btn.classList.add("eagle-busy","eagle-waiting");
-      const resolving=actionText("正在解析原始视频…","Resolving original video…");setButtonTip(btn,resolving);
-      resolutionPreview=beginSavePreview(quoteScopeStatus.has(article)?article:btn,article,nativePendingVideoPreview(article),resolving);
-      try{media=await nativeResolvePendingMedia(article,status,epoch);}finally{btn.classList.remove("eagle-busy","eagle-waiting");}
-      if(!media.targets.length){
-        const reason=media.gated?actionText("媒体有内容提示，请先在 X 内主动显示","Media warning: reveal it in X first"):media.cancelled?actionText("原帖或图库已变化，未提交视频","Post or library changed; video not submitted"):actionText("尚未取得原始视频地址，请重试；必要时打开媒体","Original video address unavailable; retry or open media if needed");
-        resolutionPreview.status(reason,2500,"failed");nativeReportPrivateError(reason);btn.classList.add("eagle-fail");setButtonTip(btn,reason);setTimeout(()=>syncButton(btn,article),2500);return;
-      }
-      resolutionPreview.replace(media.targets,"");
-    }`);
-once('    let preview = wasPending ? null : beginSavePreview(quoteScopeStatus.has(article) ? article : btn, article, media.targets, "");','    let preview = wasPending ? null : resolutionPreview || beginSavePreview(quoteScopeStatus.has(article) ? article : btn, article, media.targets, "");');
-// Bind every media click to its original current card, canonical quote/source,
-// page and Eagle epoch. Never recapture the identity after awaited resolution.
-once('    let media=collectMedia(article),resolutionPreview=null;','    const clickRecord=nativeMediaClickRecord(article);if(!clickRecord)return nativeMediaClickAbort(btn,null);\n    let media=collectMedia(article),resolutionPreview=null;');
-once('      const status=getStatusInfo(article),epoch=library.epoch;','      const status=clickRecord.status,epoch=clickRecord.epoch;');
-once('      if(!media.targets.length){\n        const reason=media.gated','      if(!nativeMediaClickStill(clickRecord))return nativeMediaClickAbort(btn,resolutionPreview);\n      if(!media.targets.length){\n        const reason=media.gated');
-once('      await refreshLibrary(100);\n      await revalidateCachedCandidates(article, media);','      await refreshLibrary(100);if(!nativeMediaClickStill(clickRecord))return nativeMediaClickAbort(btn,preview);\n      await revalidateCachedCandidates(article, media);if(!nativeMediaClickStill(clickRecord))return nativeMediaClickAbort(btn,preview);');
-once('      try { await waitForLibraryHistory(); media = collectMedia(article); await revalidateCachedCandidates(article, media); } finally { btn.classList.remove("eagle-busy"); }','      try { await waitForLibraryHistory();if(!nativeMediaClickStill(clickRecord))return nativeMediaClickAbort(btn,preview);media=collectMedia(article);await revalidateCachedCandidates(article,media);if(!nativeMediaClickStill(clickRecord))return nativeMediaClickAbort(btn,preview); } finally { btn.classList.remove("eagle-busy"); }');
-once('        if (library.epoch !== epoch) { await refreshLibrary(100); await revalidateCachedCandidates(article, media); targets = unsavedTargets(article, media); }','        if(!nativeMediaClickStill(clickRecord)||library.epoch!==epoch)return nativeMediaClickAbort(btn,preview);');
-once('    const expectedEpoch = library.epoch;\n    const save = (extra) => doSaveAll(btn, media, article, extra, preventResave, preview, expectedEpoch);','    const expectedEpoch=clickRecord.epoch;\n    const save=(extra)=>nativeMediaClickStill(clickRecord)?doSaveAll(btn,media,article,extra,preventResave,preview,expectedEpoch,clickRecord):nativeMediaClickAbort(btn,preview);');
+// The native gesture has one owner; do not patch its post-await guards as strings.
+section("  async function handleClick(btn, article) {", "  async function doSaveAll(", read(path.join(src,"native-media-click.js"))+"\n");
 once('  async function doSaveAll(btn, media, article, extra, preventResave, preview, expectedEpoch = library.epoch) {','  async function doSaveAll(btn, media, article, extra, preventResave, preview, expectedEpoch,clickRecord) {\n    if(!nativeMediaClickStill(clickRecord))return nativeMediaClickAbort(btn,preview);');
 once('      await ensureCurrentLibrary();\n      if (!library.loaded) await loadLibraryIndex();\n      if (extra && Object.prototype.hasOwnProperty.call(extra, "folderId")) { await refreshLibrary(100); await revalidateCachedCandidates(article, media); }','      await ensureCurrentLibrary();if(!nativeMediaClickStill(clickRecord))return nativeMediaClickAbort(btn,preview);\n      if(!library.loaded){await loadLibraryIndex();if(!nativeMediaClickStill(clickRecord))return nativeMediaClickAbort(btn,preview);}\n      if(extra&&Object.prototype.hasOwnProperty.call(extra,"folderId")){await refreshLibrary(100);if(!nativeMediaClickStill(clickRecord))return nativeMediaClickAbort(btn,preview);await revalidateCachedCandidates(article,media);if(!nativeMediaClickStill(clickRecord))return nativeMediaClickAbort(btn,preview);}');
 once('    } catch (e) {}\n    if (library.epoch !== expectedEpoch) { btn.classList.remove("eagle-busy"); preview.status("Eagle 库已切换，请重新选择后保存", 3000); return; }','    } catch (e) {}\n    if(!nativeMediaClickStill(clickRecord))return nativeMediaClickAbort(btn,preview);\n    if (library.epoch !== expectedEpoch) { btn.classList.remove("eagle-busy"); preview.status("Eagle 库已切换，请重新选择后保存", 3000); return; }');
@@ -174,7 +153,6 @@ once('          const id = mediaIdOf(poster) || mediaIdOf(video.currentSrc || vi
 once('  function waitingTitle(media) { return media?.pendingSource ? actionText("等待原始素材来源", "Waiting for original media source") : WAITING_TITLE; }','  function waitingTitle(media) { const reason=media?.pendingSource ? actionText("等待原始素材来源", "Waiting for original media source") : WAITING_TITLE; return media?.pending>0 ? actionText(media.pending+" 项 · ",media.pending+" pending · ")+reason : reason; }');
 // Only explicit confirmed-asset callbacks get the check, never an accepted
 // request or a string that happens to contain the word "saved".
-once('      if (preview) preview.status(media.pending ? waitingTitle(media) : "已存在于 Eagle（未重复下载）", 1200);','      if (preview) preview.status(media.pending ? waitingTitle(media) : "已存在于 Eagle（未重复下载）", 1200,media.pending?"pending":"duplicate");');
 once('      preview.status("已存在于 Eagle（未重复下载）", 1200);','      preview.status(media.pending ? waitingTitle(media) : "已存在于 Eagle（未重复下载）", media.pending ? 2500 : 1200, media.pending ? "failed" : "duplicate");');
 const libraryChanged='preview.status("Eagle 库已切换，请重新选择后保存", 3000)';
 if((code.split(libraryChanged).length-1)!==2)throw Error("Library receipt status anchor changed");

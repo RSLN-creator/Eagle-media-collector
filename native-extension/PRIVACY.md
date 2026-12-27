@@ -1,4 +1,4 @@
-# Privacy policy — Eagle X Collector 4.0.16
+# Privacy policy — Eagle X Collector 4.0.17
 
 This independent extension, derived from MIT-licensed code, saves content deliberately selected on supported X/Twitter pages to the user's own local Eagle desktop library. It is not an official X or Eagle extension. It has no developer server, analytics, advertising telemetry, crash reporting, cloud processing service, or extension account.
 
