@@ -1,4 +1,4 @@
-# Privacy policy — Eagle X Collector 4.0.17
+# Privacy policy — Eagle X Collector 4.0.18
 
 This independent extension, derived from MIT-licensed code, saves content deliberately selected on supported X/Twitter pages to the user's own local Eagle desktop library. It is not an official X or Eagle extension. It has no developer server, analytics, advertising telemetry, crash reporting, cloud processing service, or extension account.
 
@@ -20,4 +20,6 @@ This describes the extension's intended and tested data flow; actual Mozilla pol
 
 Firefox/Zen 153+ is required for native frame/document identity binding; no older-browser security downgrade. Chromium/Edge uses the browser-reported frame and document IDs.
 
-The native screenshot status keeps a bounded private local journal keyed by a hash of the current Eagle library identity and the canonical post ID; records store the transaction state and, after actual Eagle confirmation, the item ID. Unresolved transactions are not automatically retried. This state is not shared with X, private settings frames, or another website. The page receives only generic status/diagnostic codes and non-identifying relative screenshot overlap geometry. Optional browser screenshot permission may also be requested from a browser-owned extension action popup after the user selects a screenshot; the browser's consent remains required and revocable.
+The native screenshot status keeps a bounded private local journal keyed by a hash of the current Eagle library identity and the canonical post ID; records store the transaction state and, after actual Eagle confirmation, the item ID. Unresolved transactions are not automatically retried. This state is not shared with X, private settings frames, or another website. The page receives only generic status/diagnostic codes and non-identifying relative screenshot overlap geometry. Optional screenshot permission is requested from the authenticated settings switch when the browser exposes its permissions API there, otherwise from the existing top-level extension options switch; the browser's consent remains required and revocable. No separate authorization popup is drawn by the extension.
+
+As of 4.0.18 the user requests optional broad capture permission directly via the authenticated extension settings switch (or extension options); only the browser can grant/revoke it. No custom intermediate permission popup. Fresh screenshot selection binds the browser-reported document ID and exact active route before capture. A small real derivative of a composed collage may be shown locally in the notice, without the full original PNG being serialized into page DOM.

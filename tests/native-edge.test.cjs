@@ -59,7 +59,7 @@ test("Edge snapshot stops before submit after journal await or final chunk ackno
     activation={addListener(fn){handlers.add(fn);},removeListener(fn){handlers.delete(fn);}};
   const interruption=()=>{for(const fn of handlers)fn({tabId:6,windowId:2});};
   const ctx={EaglePolicy:{...P,checkImage:()=>{}},EaglePlatform:{chromium:true},captures:new Set(),
-    activeUnchanged:async()=>true,pendingReceipts:receipts,latestByTab:new Map(),edgeReceiptReady:Promise.resolve(),
+    nativeLiveCaptureTab:async tab=>tab,nativeCaptureDocument:async()=>"doc",activeUnchanged:async()=>true,pendingReceipts:receipts,latestByTab:new Map(),edgeReceiptReady:Promise.resolve(),
     persistEdgeReceipts:async()=>{if(interruptAt==="journal")interruption();},
     edgeCropVisiblePNG:async()=>data,setTimeout:()=>{},notify:async(t,msg)=>errors.push(msg),badge:async()=>{},
     browser:{tabs:{onActivated:activation,onUpdated:listeners,onZoomChange:listeners,getZoom:async()=>1,

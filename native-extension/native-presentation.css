@@ -141,4 +141,6 @@
 .eagle-private-host:modal { overscroll-behavior:contain; }
 .eagle-private-host::backdrop { background:transparent; overflow:hidden; overscroll-behavior:contain; }
 
-.eagle-native-allow-capture{display:block;margin:6px auto 0;padding:5px 10px;border:1px solid rgba(255,255,255,.32);border-radius:10px;background:#1d9bf0;color:white;font:inherit;cursor:pointer;pointer-events:auto;}
+
+
+.eagle-native-permission-control{border:0;padding:0;background:transparent;cursor:pointer;} .eagle-native-permission-control[aria-checked="true"] .slider{background:var(--x-fg-brand,#1D9BF0)!important;} .eagle-native-permission-control[aria-checked="true"] .slider::before{transform:translateX(20px);} .eagle-native-permission-control:focus-visible .slider{outline:2px solid var(--x-fg-brand,#1D9BF0);outline-offset:2px;} .eagle-native-permission-control:disabled{opacity:.6;cursor:wait;}

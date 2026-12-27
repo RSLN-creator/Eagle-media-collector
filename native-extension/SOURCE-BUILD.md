@@ -7,7 +7,7 @@ Build tested on Windows 11 with Node.js 24.24.0 and Python 3.14.4; no npm packag
 From the extracted source root:
 
 1. `node native-extension/build.cjs` generates the Firefox standard extension files at `native-extension/dist/`.
-2. `python3 native-extension/package.py Eagle-X-Collector-4.0.17-Zen.zip` creates the deterministic unsigned ZIP containing those files.
+2. `python3 native-extension/package.py Eagle-X-Collector-4.0.18-Zen.zip` creates the deterministic unsigned ZIP containing those files.
 3. Optional: `web-ext lint --source-dir native-extension/dist` (official Mozilla web-ext 10.10.0; local lint only).
 4. The same standard extension is built for Edge with `--edge`. There is only one package per browser; broader direct-capture permission is always optional.
 

@@ -1,6 +1,14 @@
   // Render only inside a bound extension-origin modal or private fallback
   // tab. Keep Eagle folders/tags/template/note values out of the X DOM. The
   // originating collector retains media and submits after trusted confirmation.
+  function nativeAddCapturePermissionSwitch(card){
+    if(!nativePrivatePage())return;
+    const row=el("div","eagle-row"),text=el("div","txt"),title=el("div","ttl",actionText("允许单击截图","Allow one-click capture")),status=el("div","desc"),input=el("button","eagle-switch eagle-native-permission-control");
+    input.type="button";input.setAttribute("role","switch");input.dataset.eagleCapturePermission="";input.setAttribute("aria-label",title.textContent);status.setAttribute("role","status");text.append(title,status);input.append(el("span","slider"));row.append(text,input);card.append(row);
+    if(browser.permissions?.contains&&browser.permissions?.request)bindNativeCaptureToggle(input,status,browser.permissions);
+    else if(nativeFramedPage())bindNativeCaptureOptionsLink(input,status,browser.runtime);
+    else {input.disabled=true;status.textContent="请在浏览器的扩展原生选项中操作。";}
+  }
   function nativeFramedPage(){return typeof EagleFrame!=="undefined"&&EagleFrame.active()&&location.href===browser.runtime.getURL("frame.html");}
   function nativePrivatePage(){return nativeFramedPage()||location.href.split("#")[0]===browser.runtime.getURL("private.html");}
   let nativeFrameSource=null;const nativeFrameFallback=new Map();
@@ -54,7 +62,7 @@
           if(msg?.kind==="ready"){authenticated=true;clearTimeout(timer);try{frame.focus();}catch{}return;}
           if(msg?.kind==="closed")return end({choice:msg.choice||null,accepted:msg.accepted===true,unavailable:!authenticated&&msg.unavailable===true});
         });
-        port.postMessage({kind:"open",mode,category});
+        port.postMessage({kind:"open",mode,category,page});
       }catch{end({unavailable:true});}
     });
   }

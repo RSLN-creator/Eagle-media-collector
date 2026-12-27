@@ -25,7 +25,7 @@
   function placeSavePreview(anchor) {
     // Fixed positioning while the original post is visible; after leaving
     // view, detach only the visual owner (the actual receipt job continues).
-    if(savePreviewEl?.classList.contains("show")&&
+    if(savePreviewEl?.classList.contains("show")&&savePreviewEl.dataset.previewState==="pending"&&
        (savePreviewOwnerValid&&!savePreviewOwnerValid()||
         nativePreviewArticle&&!nativePreviewVisible(nativePreviewArticle,nativePreviewPostId))){
       nativeDetachPreview();

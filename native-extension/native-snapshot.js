@@ -89,10 +89,6 @@
     }
     tip.classList.toggle("eagle-native-permission-tip",node.dataset.nativePermissionHint==="true");
     tip.replaceChildren(document.createTextNode(nativeDiagnosticText));
-    if(node.dataset.nativePermissionHint==="true"&&node.dataset.nativePermissionAction==="true"){
-      const allow=el("button","eagle-native-allow-capture",actionText("授权单击截图","Enable one-click capture"));allow.type="button";
-      allow.addEventListener("click",ev=>{if(!ev.isTrusted)return;ev.preventDefault();ev.stopPropagation();browser.runtime.sendMessage({kind:"native-permission-help"}).catch(()=>{});});tip.append(allow);
-    }
     nativePlaceDiagnostic();
   }
   function nativeClearToast(){
@@ -192,7 +188,7 @@
     // external protocol from the isolated extension context.
     try{window.location.assign("eagle://item/"+encodeURIComponent(String(id)));}catch{}
   }
-  function nativeToast(text,{failed=false,itemId=null,epoch=null,token=null,duration=6500,permission=false,existing=false,permissionAction=false}={}){
+  function nativeToast(text,{failed=false,itemId=null,epoch=null,token=null,duration=6500,permission=false,existing=false}={}){
     if(!customNotice()){nativeClearToast();return;}
     if(!document.body)return;
     // A late receipt from a previous capture may still update the browser
@@ -203,7 +199,7 @@
       nativeClearToast();nativeNoticeToken=token;node=nativeSnapshotNoticeBox(text);
     }
     node.dataset.nativeState=failed?"error":existing?"existing":itemId?"receipt":"pending";
-    node.dataset.nativePermissionHint=permission?"true":"false";node.dataset.nativePermissionAction=permissionAction?"true":"false";
+    node.dataset.nativePermissionHint=permission?"true":"false";
     nativePreviewStatus(node,text,failed?"failed":existing?"duplicate":itemId?"confirmed":token?"pending":"hint");
     const cue=node.querySelector(".eagle-sp-cue");
     if(failed){
@@ -301,7 +297,7 @@
     if(!record){if(!nativeNoticeToken&&!nativeSelection)nativeToast(actionText("24 · 未找到原帖，请在正文内右键。","24 · Post not found. Right-click its content."),{failed:true});return;}
     const intent=crypto.randomUUID();
     nativeInlineIntent={...record,intent};
-    browser.runtime.sendMessage({kind:"native-inline-request",intent}).catch(()=>{
+    browser.runtime.sendMessage({kind:"native-inline-request",intent,page:record.page}).catch(()=>{
       if(!nativeNoticeToken&&!nativeSelection)nativeToast(actionText("28 · 截图入口暂不可用，请重试。","28 · Capture entry unavailable. Retry."),{failed:true});
     }).finally(()=>{if(nativeInlineIntent?.intent===intent)nativeInlineIntent=null;});
   }
@@ -342,7 +338,9 @@
       detail=" node="+tag+( /^[A-Za-z][A-Za-z0-9_]{0,40}$/.test(test)?" test="+test:"")+" position="+c.position+" display="+c.display+" pointer="+c.pointerEvents+" z="+c.zIndex+" rect="+bounds(rect||node.getBoundingClientRect());}catch{}}
     const r=rect||node?.getBoundingClientRect?.();let overlap=null;
     if(r&&card){const x=Math.max(r.left,card.left)-card.left,y=Math.max(r.top,card.top)-card.top,w=Math.min(r.right,card.right)-Math.max(r.left,card.left),h=Math.min(r.bottom,card.bottom)-Math.max(r.top,card.top);if([x,y,w,h].every(Number.isFinite)&&w>0&&h>0)overlap=[x,y,w,h].map(v=>Math.round(v*10)/10);}
-    return Object.assign(Error(text+" ["+code+detail+" card="+bounds(card)+(hitKind?" hit="+hitKind:"")+"]"),{nativeReason:code,nativeOverlap:overlap});
+    const error=Object.assign(Error(text+" ["+code+detail+" card="+bounds(card)+(hitKind?" hit="+hitKind:"")+"]"),{nativeReason:code,nativeOverlap:overlap});
+    if(r&&card){const left=Math.max(r.left,card.left),top=Math.max(r.top,card.top),right=Math.min(r.right,card.right),bottom=Math.min(r.bottom,card.bottom);if([left,top,right,bottom].every(Number.isFinite)&&right>left&&bottom>top)error.nativeRawOverlap={left,top,right,bottom};}
+    return error;
   }
   function nativeExternalOverlay(article,card){
     const nodes=document.querySelectorAll("body *");
@@ -400,7 +398,29 @@
     const obstruction=(node,css,r,behind,backgroundOnly,hasPseudo)=>{
       let top=false;for(let p=node;p&&p!==document.body;p=p.parentElement)if(nativePaintTopLayer(p)){top=true;break;}
       const code=top?"occluded-top-layer":node.closest('[role="dialog"],dialog[open],[aria-modal="true"]')?"occluded-dialog":css.position==="fixed"||css.position==="sticky"?"occluded-fixed":behind?"occluded-behind":css.pointerEvents==="none"?"occluded-pointer-none":hasPseudo?"occluded-pseudo":backgroundOnly?"occluded-background":"occluded-paint";
-      throw nativeOcclusion(code,actionText("原帖与其他可见内容重叠，请移开后重试","Separate visible content overlaps this post"),node,r,card,behind?"behind":"unconfirmed");
+      const error=nativeOcclusion(code,actionText("原帖与其他可见内容重叠，请移开后重试","Separate visible content overlaps this post"),node,r,card,behind?"behind":"unconfirmed");
+      // No special case by row index. Only ordinary external paint with no
+      // expanding effects/top-layer ancestors can be a microscopic edge-trim
+      // candidate. A newly trimmed rectangle must pass every guard again.
+      // Only ordinary, bounded HTML boxes with no element descendants may
+      // establish that all paint is confined to this microscopic edge. CSS
+      // border-image outsets, reflected/text-stroked or replaced content
+      // can paint beyond getBoundingClientRect even without a transform.
+      // Do not use any such node to authorize trimming the original region.
+      const ordinary=/^(?:DIV|SPAN|P|ARTICLE|SECTION|LI|HEADER|FOOTER)$/i.test(node.tagName)&&node.namespaceURI==="http://www.w3.org/1999/xhtml";
+      let bounded=(code==="occluded-paint"||code==="occluded-background")&&!hasPseudo&&ordinary&&node.childElementCount===0;
+      const nonzero=v=>typeof v==="string"&&v.split(/\s+/).some(x=>{const n=parseFloat(x);return !Number.isFinite(n)||n!==0;});
+      for(let p=node;p&&bounded;p=p.parentElement){const c=getComputedStyle(p);
+        if(c.position==="fixed"||c.position==="sticky"||nativePaintTopLayer(p)||!nativeTranslationOnly(c)||c.filter&&c.filter!=="none"||c.backdropFilter&&c.backdropFilter!=="none"||c.boxShadow&&c.boxShadow!=="none"||c.outlineStyle&&c.outlineStyle!=="none"&&parseFloat(c.outlineWidth)>0||c.textShadow&&c.textShadow!=="none"||c.maskImage&&c.maskImage!=="none"||c.borderImageSource&&c.borderImageSource!=="none"||c.borderImageOutset&&nonzero(c.borderImageOutset)||c.webkitBoxReflect&&c.webkitBoxReflect!=="none"||c.webkitTextStrokeWidth&&nonzero(c.webkitTextStrokeWidth)||c.overflowClipMargin&&nonzero(c.overflowClipMargin)||c.clipPath&&c.clipPath!=="none")bounded=false;
+      }
+      if(bounded){const directText=Array.from(node.childNodes).some(n=>n.nodeType===3&&n.textContent.trim());
+        if(directText){const clipped=v=>/^(?:hidden|clip|auto|scroll)$/.test(v||"");
+          // Range rectangles do not enclose every possible glyph/decoration.
+          // Require real block-level clipping in both axes instead.
+          if(!/^(?:block|inline-block|flow-root|flex|inline-flex|grid|inline-grid|list-item)$/.test(css.display)||!clipped(css.overflowX)||!clipped(css.overflowY))bounded=false;
+        }
+      }
+      error.nativeEdgeTrimProof=bounded;throw error;
     };
     for(const node of nodes){
       if(article.contains(node)||node.contains(article))continue;
@@ -439,6 +459,22 @@
       obstruction(node,css,r,behind,backgroundOnly,pseudo);
     }
   }
+  function nativeMicroEdgeTrim(capture,bounds,error){
+    if(!error?.nativeEdgeTrimProof||!error.nativeRawOverlap)return null;
+    const o=error.nativeRawOverlap,w=o.right-o.left,h=o.bottom-o.top,rect=capture.rect;
+    // Only an actual microscopic corner/edge intersection, not an entire
+    // thin overlay across the middle. One CSS pixel is the maximum; no trim
+    // of substantial content, and no second trim if a new guard fails.
+    if(w<=0||h<=0||w>1||h>1||rect.width<100||rect.height<100)return null;
+    const e=.015,choices=[];
+    if(o.left<=bounds.left+e&&o.right-bounds.left<=1+e)choices.push({edge:"left",loss:rect.height});
+    if(o.right>=bounds.right-e&&bounds.right-o.left<=1+e)choices.push({edge:"right",loss:rect.height});
+    if(o.top<=bounds.top+e&&o.bottom-bounds.top<=1+e)choices.push({edge:"top",loss:rect.width});
+    if(o.bottom>=bounds.bottom-e&&bounds.bottom-o.top<=1+e)choices.push({edge:"bottom",loss:rect.width});
+    choices.sort((a,b)=>a.loss-b.loss);const edge=choices[0]?.edge;if(!edge)return null;
+    const r={...rect};if(edge==="left"){r.x++;r.width--;}else if(edge==="right")r.width--;else if(edge==="top"){r.y++;r.height--;}else r.height--;
+    return {...capture,rect:r};
+  }
   function nativeGeometry(article){
     if(!article?.isConnected||document.querySelector(".eagle-panel-mask"))throw Error(actionText("请关闭设置/分类浮层后再截图","Close overlays before capture"));
     const card=article.getBoundingClientRect();
@@ -467,7 +503,8 @@
       if(/hidden|clip|scroll|auto/.test(css.overflowX)&&(card.left<r.left-.1||card.right>r.right+.1)||
         /hidden|clip|scroll|auto/.test(css.overflowY)&&(card.top<r.top-.1||card.bottom>r.bottom+.1))throw Error(actionText("帖子被内嵌滚动区域裁切","Post is clipped by an inner scrolling region"));
     }
-    const {rect}=capture,bounds=nativeCapturedBounds(capture),visibleStart=Math.max(bounds.top,card.top,0),visibleEnd=Math.min(bounds.bottom,card.bottom,doc.clientHeight);
+    const check=region=>{
+    const {rect}=region,bounds=nativeCapturedBounds(region),visibleStart=Math.max(bounds.top,card.top,0),visibleEnd=Math.min(bounds.bottom,card.bottom,doc.clientHeight);
     // Check only actual visible hit test points, but check outside paints
     // over the entire bounded native document rectangle below as well.
     for(const fx of [0.01,.25,.5,.75,.99])for(const fy of [0.01,.25,.5,.75,.99]){
@@ -481,7 +518,8 @@
     // has no such guarantee: inspect its actual painted descendants below.
     if(document.querySelector("dialog:modal"))throw nativeOcclusion("occluded-top-layer",actionText("请关闭页面模态窗口后再截图","Close the page modal dialog before capture"),document.querySelector("dialog:modal"),null,bounds);
     nativeExternalOverlay(article,bounds);
-    return capture;
+    };
+    try{check(capture);return capture;}catch(error){const trimmed=nativeMicroEdgeTrim(capture,nativeCapturedBounds(capture),error);if(!trimmed)throw error;check(trimmed);return trimmed;}
   }
   function nativeIdentityIssue(selection){
     if(!selection)return {code:"stale-selection",error:actionText("截图选取已变化：没有有效原帖，请重试","Post selection changed: no active selection")};
@@ -599,7 +637,7 @@
   }
   function nativePulseDetachedSnapshot(token,state){
     const record=nativeDetachedSnapshot;
-    if(state!=="receipt"||!record||record.token!==token||record.generation!==nativeVisualGeneration||nativeNoticeToken||
+    if(!["receipt","unconfirmed"].includes(state)||!record||record.token!==token||record.generation!==nativeVisualGeneration||nativeNoticeToken||
        nativeToastEl&&nativeToastEl!==record.node)return false;
     clearTimeout(nativeToastTimer);clearTimeout(record.expiry);nativeDetachedSnapshot=null;
     nativeToastEl=record.node;nativeNoticeToken=token;record.node.classList.remove("eagle-sp-away");record.node.classList.add("show");
@@ -608,7 +646,7 @@
   }
   function nativeTerminal(token,state,text,opts){
     const {folder="",detail="",source="",item,epoch}=opts||{};
-    if(token===nativeNoticeToken||nativePulseDetachedSnapshot(token,state))try{nativeToast(text,{token,failed:state!=="receipt",itemId:item?.id,epoch,duration:opts?.duration||6500});if(state!=="receipt"&&nativeToastEl?.isConnected)nativeShowDiagnostic(nativeToastEl);}catch{}
+    if(token===nativeNoticeToken||nativePulseDetachedSnapshot(token,state))try{nativeSnapshotArticle=null;nativeSnapshotPostId=null;nativeToast(text,{token,failed:state!=="receipt",itemId:item?.id,epoch,duration:opts?.duration||6500});if(state!=="receipt"&&nativeToastEl?.isConnected)nativeShowDiagnostic(nativeToastEl);}catch{}
     // Detailed receipt is visible only in the browser extension's private
     // toolbar title. Do not expose its library folder/name to the X DOM.
     const privateText=[text,folder,detail,source].filter(Boolean).join(" · ");
@@ -700,9 +738,23 @@
       if(message.kind==="native-settings"){openSettingsPanel(collectPostArticles()[0]||null);return Promise.resolve(true);}
       if(message.kind==="native-error"){
         const token=typeof message.token==="string"?message.token:null;
-        if(token&&nativeDismissedSnapshotTokens.has(token))return Promise.resolve(true);
+        if(token&&nativeDismissedSnapshotTokens.has(token)){
+          // Only an actual job's latest detached PNG preview may reappear
+          // for a concrete submission/receipt error; unrelated stale errors
+          // never replace a newer operation or resurrect an old prompt.
+          if(!["archive","baseline","submit","library-changed","snapshot-unverified"].includes(message.reason)||!nativePulseDetachedSnapshot(token,"unconfirmed"))return Promise.resolve(true);
+        }
         if(typeof nativeLastSelectionStatus!=="undefined"&&nativeLastSelectionStatus?.epoch===library.epoch&&!token&&message.reason!=="permission-granted")nativeSetScreenshotState(nativeLastSelectionStatus.status,"failed");
+        const permissionArticle=nativeSelection?.article||nativeInlineIntent?.article;
         nativeTransfer=null;nativeSelection=null;nativeInlineIntent=null;
+        if(message.reason==="permission"){
+          // No synthetic authorization popup, bottom preview or second
+          // "Allow" control. A brief ordinary camera tooltip points to the
+          // actual permission switch in private collection settings.
+          nativeClearToast();const camera=permissionArticle&&ownedWrap(permissionArticle)?.querySelector(".eagle-native-snapshot");
+          if(camera?.isConnected)flashButtonTip(camera,actionText("26 · 收藏设置 → 浏览收藏 → 允许单击截图","26 · Settings → Browsing → Allow one-click capture"),4200);
+          return Promise.resolve(true);
+        }
         // Background retains the precise reason in the toolbar. Only a
         // generic actionable description enters the X page (no folder paths).
         const safeReasons={
@@ -740,9 +792,7 @@
           changed:actionText("23 · 原帖状态变化，请重试。","23 · Post state changed. Retry."),
           "not-found":actionText("24 · 未找到原帖，请在正文内右键。","24 · Post not found. Right-click its content."),
           dialog:actionText("25 · 请关闭页面弹窗后截图。","25 · Close the page dialog."),
-          permission:actionText("26 · 截图权限未授予。\n原帖右键 → 保存原帖截图（当前页）\n扩展选项 → 启用单击截图（长期）","26 · Screenshot permission missing.\nRight-click post → Save screenshot (this tab).\nOptions → Enable one-click capture (persistent)."),
-          "permission-popup":actionText("26 · 请在扩展弹窗中点击授权，再确认浏览器许可。\n或右键原帖截图（当前页）。","26 · Select Allow in the extension popup, then confirm browser permission.\nOr right-click the post (this tab)."),
-          "permission-granted":actionText("已授权单击截图，请再次点击相机。","One-click permission granted. Click the camera again."),
+          permission:actionText("26 · 收藏设置 → 浏览收藏 → 允许单击截图","26 · Settings → Browsing → Allow one-click capture"),
           "mirror-capture":actionText("27 · 镜像页仅支持右键截图。","27 · Mirror page: right-click capture only."),
           "inline-capture":actionText("28 · 截图未完成，请查看扩展工具栏。","28 · Capture incomplete. See toolbar."),
           request:actionText("29 · 截图请求范围已变化，未提交。","29 · Capture request geometry changed."),
@@ -759,14 +809,15 @@
           const [x,y,w,h]=message.overlap;hint+="\n"+actionText("交叠 ","Overlap ")+w+"×"+h+" px · "+actionText("偏移 ","Offset ")+x+", "+y;
         }
         if(!nativeNoticeToken||token===nativeNoticeToken){
-          const permission=["permission","permission-popup","mirror-capture"].includes(message.reason);
-          nativeToast(hint,{failed:message.reason!=="permission-granted",token,permission,permissionAction:["permission","permission-popup"].includes(message.reason)});
+          const permission=message.reason==="mirror-capture";
+          nativeToast(hint,{failed:true,token,permission});
           // Every actual authorization failure presents the viable path,
           // not only the first failure in this document.
           if(nativeToastEl?.isConnected)nativeShowDiagnostic(nativeToastEl);
         }
         return Promise.resolve(true);
       }
+      if(message.kind==="native-bind-capture"){if(location.href!==message.expectedPage||!EaglePolicy.permittedPage(location.href)||typeof message.challenge!=="string")return Promise.resolve(false);return browser.runtime.sendMessage({kind:"native-bind-capture-ack",challenge:message.challenge,page:location.href}).catch(()=>false);}
       if(message.kind==="native-measure"){
         if(location.href!==message.expectedPage||!EaglePolicy.permittedPage(location.href))throw Error(actionText("页面已切换，请重新截图","Page changed; capture again"));
         return measureNative(message.selection).catch(error=>({error:String(error?.message||error),code:error?.nativeReason||"",overlap:error?.nativeOverlap||null}));

@@ -292,8 +292,8 @@ test("native screenshot rejects foreign pages before capture and a busy gesture 
   const vm=require("node:vm"),src=fs.readFileSync(path.join(ext,"background.js"),"utf8");
   const body=src.slice(src.indexOf("async function captureSnapshot("),src.indexOf("browser.runtime.onMessage.addListener(",src.indexOf("async function captureSnapshot(")));
   const events=[],listeners={addListener(){},removeListener(){}},ctx={EaglePolicy:P,captures:new Set([1]),notify:async(...args)=>events.push(["error",...args]),badge:async(...args)=>events.push(["badge",...args]),
-    browser:{runtime:{id:"collector"},permissions:{contains:async()=>true},tabs:{onActivated:listeners,onUpdated:listeners,onZoomChange:listeners},windows:{onFocusChanged:listeners}},
-    activeUnchanged:async()=>false,pendingReceipts:new Map()};
+    browser:{runtime:{id:"collector"},permissions:{contains:async()=>true},tabs:{onActivated:listeners,onUpdated:listeners,onZoomChange:listeners,sendMessage:async()=>({error:"标签页已变化"})},windows:{onFocusChanged:listeners}},
+    nativeLiveCaptureTab:async tab=>tab,nativeCaptureDocument:async()=>"doc",activeUnchanged:async()=>true,pendingReceipts:new Map()};
   vm.createContext(ctx);vm.runInContext(body+"\nthis.capture=captureSnapshot;this.sender=contentSender;",ctx);
   const foreign={id:1,windowId:2,url:"https://x.com.attacker.invalid/"};
   assert.match((await ctx.capture(foreign,{intent:"i"})).error,/不支持/);
@@ -322,7 +322,8 @@ test("native screenshot rejects foreign pages before capture and a busy gesture 
     assert.ok(ctx.captures.has(alias.id));
     assert.match((await ctx.capture(alias,{command:true})).error,/处理中/);
     assert.equal(events.at(-1)[0],"badge");
-    release(allowed);
+    for(let i=0;i<20&&!release;i++)await Promise.resolve();
+    assert.equal(typeof release,"function");release(allowed);
     assert.match((await first).error,allowed?/右键/:/标签页已变化/);
     assert.equal(events.at(-1)[0],"error");assert.equal(ctx.captures.has(alias.id),false);
   }
@@ -398,11 +399,11 @@ test("private one-shot category is bound to exact extension tab, closes or expir
 test("embedded private capability is one-shot, frame/document-bound, scoped and revoked",async()=>{
  const vm=require("node:vm"),source=fs.readFileSync(path.join(ext,"native-private-broker.js"),"utf8"),stored={},events=[];
  const event=()=>{const handlers=[];return {addListener(fn){handlers.push(fn)},fire(arg){return Promise.all(handlers.map(fn=>fn(arg)))}}};
- const own="moz-extension://unit/frame.html",sourceSender={id:"own",frameId:0,documentId:"top",url:"https://x.com/a",tab:{id:3}},frameSender={id:"own",frameId:7,documentId:"child",url:own,tab:{id:3}};
+ const own="moz-extension://unit/frame.html",sourceSender={id:"own",frameId:0,documentId:"top",url:"https://x.com/a",tab:{id:3,windowId:1}},frameSender={id:"own",frameId:7,documentId:"child",url:own,tab:{id:3}};
  const port=(sender)=>({sender,onMessage:event(),onDisconnect:event(),out:[],closed:false,postMessage(m){this.out.push(m);if(m.kind==="check")queueMicrotask(()=>this.onMessage.fire({kind:"checked",request:m.request,ok:true,frameId:7,documentId:"child"}));},disconnect(){if(this.closed)return;this.closed=true;this.onDisconnect.fire();}});
- const ctx={crypto:require("node:crypto").webcrypto,URL,EaglePolicy:P,EagleMigration:M,contentSender:s=>s.id==="own"&&s.frameId===0&&P.directCapturePage(s.url),activeUnchanged:async()=>true,setTimeout:()=>1,clearTimeout(){},badge:async()=>{},browser:{runtime:{id:"own",getURL:p=>"moz-extension://unit/"+p},tabs:{onRemoved:event(),onUpdated:event(),query:async()=>[{id:3}]},action:{getBadgeText:async()=>"",getTitle:async()=>"old",getPopup:async()=>"moz-extension://unit/private-confirm.html#"+events.find(x=>x.popup.startsWith("private-confirm.html#")).popup.split("#")[1],setPopup:async v=>events.push(v),openPopup:async()=>{}},storage:{local:{get:async keys=>Object.fromEntries(keys.filter(k=>Object.hasOwn(stored,k)).map(k=>[k,stored[k]])),set:async o=>Object.assign(stored,o)}}}};
+ const ctx={crypto:require("node:crypto").webcrypto,URL,EaglePolicy:P,EagleMigration:M,contentSender:s=>s.id==="own"&&s.frameId===0&&P.directCapturePage(s.url),sameCaptureOrigin:(a,b)=>new URL(a).origin===new URL(b).origin,activeUnchanged:async()=>true,setTimeout:()=>1,clearTimeout(){},badge:async()=>{},browser:{runtime:{id:"own",getURL:p=>"moz-extension://unit/"+p},tabs:{onRemoved:event(),onUpdated:event(),query:async()=>[{id:3}],get:async()=>({id:3,windowId:1,url:"https://x.com/a"})},action:{getBadgeText:async()=>"",getTitle:async()=>"old",getPopup:async()=>"moz-extension://unit/private-confirm.html#"+events.find(x=>x.popup.startsWith("private-confirm.html#")).popup.split("#")[1],setPopup:async v=>events.push(v),openPopup:async()=>{}},storage:{local:{get:async keys=>Object.fromEntries(keys.filter(k=>Object.hasOwn(stored,k)).map(k=>[k,stored[k]])),set:async o=>Object.assign(stored,o)}}}};
  vm.createContext(ctx);vm.runInContext(source+"\nthis.source=nativeFrameSourceAttach;this.frame=nativeFrameAttach;this.allowed=nativeAuthorizedFrame;this.changes=nativeFrameChanges;this.confirm=nativePrivateConfirmAttach;",ctx);
- const sourcePort=port(sourceSender);ctx.source(sourcePort);await sourcePort.onMessage.fire({kind:"open",mode:"settings",category:null});const nonce=sourcePort.out.find(m=>m.kind==="mount").nonce;
+ const sourcePort=port(sourceSender);ctx.source(sourcePort);await sourcePort.onMessage.fire({kind:"open",mode:"settings",category:null,page:"https://x.com/a"});const nonce=sourcePort.out.find(m=>m.kind==="mount").nonce;
  const hostile=port({...frameSender,frameId:8,documentId:"arbitrary"});ctx.frame(hostile);await hostile.onMessage.fire({kind:"claim",nonce:"forged",origin:"https://x.com"});assert.equal(hostile.closed,true);assert.equal(ctx.allowed(hostile.sender),false);
  stored.assetReceipts=["PRIVATE-RECEIPT"];const f=port(frameSender);ctx.frame(f);await f.onMessage.fire({kind:"claim",nonce,origin:"https://x.com"});assert.equal(ctx.allowed(frameSender),true);assert.equal(ctx.allowed({...frameSender,documentId:"reloaded"}),false);assert.equal(f.out.find(m=>m.kind==="grant").values.assetReceipts,undefined);
  const replay=port({...frameSender,frameId:9});ctx.frame(replay);await replay.onMessage.fire({kind:"claim",nonce,origin:"https://x.com"});assert.equal(replay.closed,true);
@@ -450,10 +451,10 @@ test("handle archive picks strict target groups and never reuses wrong-group/dir
  assert.deepEqual(created,[["root","0-9"],["new-0-9","_7new"]]);
 });
 
-test("every actual permission failure repeats two paths but ordinary failure and stale dismissal never trigger authorization",async()=>{
+test("missing permission uses only the ordinary camera tooltip and never a custom authorization popup",async()=>{
  const vm=require("node:vm"),source=fs.readFileSync(path.join(ext,"native-snapshot.js"),"utf8");
  const listenerSource=source.slice(source.indexOf('  browser.runtime.onMessage.addListener('));
- const toasts=[],hints=[],ctx={nativeDismissedSnapshotTokens:new Set(["dismissed"]),nativeSelection:"active",nativeTransfer:"active",nativeInlineIntent:"active",
+ const toasts=[],hints=[],tips=[],camera={isConnected:true},article={},ctx={nativeDismissedSnapshotTokens:new Set(["dismissed"]),nativeSelection:"active",nativeTransfer:"active",nativeInlineIntent:"active",nativeClearToast(){},ownedWrap:()=>({querySelector:()=>camera}),flashButtonTip:(btn,text)=>tips.push(text),
   nativeNoticeToken:null,nativeToastEl:{isConnected:true},actionText:(a)=>a,
   nativeToast:(text,opts)=>toasts.push({text,opts}),nativeShowDiagnostic:()=>hints.push("shown"),
   browser:{runtime:{id:"self",onMessage:{addListener:fn=>{ctx.listener=fn;}}}}};
@@ -461,11 +462,10 @@ test("every actual permission failure repeats two paths but ordinary failure and
  const sender={id:"self"};
  await ctx.listener({kind:"native-error",token:"dismissed",reason:"permission"},sender);
  assert.equal(ctx.nativeSelection,"active");assert.equal(toasts.length,0);
- for(let i=0;i<2;i++)await ctx.listener({kind:"native-error",token:"new"+i,reason:"permission"},sender);
- assert.equal(hints.length,2);assert.equal(toasts.length,2);
- for(const t of toasts){assert.equal(t.opts.permission,true);assert.match(t.text,/右键/);assert.match(t.text,/扩展选项/);assert.doesNotMatch(t.text,/Alt\+Shift\+S/);}
+ for(let i=0;i<2;i++){ctx.nativeSelection={article};await ctx.listener({kind:"native-error",token:"new"+i,reason:"permission"},sender);}
+ assert.equal(hints.length,0);assert.equal(toasts.length,0);assert.equal(tips.length,2);assert.ok(tips.every(t=>/收藏设置.*允许单击截图/.test(t)&&!/右键|Alt\+Shift\+S/.test(t)));
  for(const reason of ["archive","baseline","geometry","capture","submit"])await ctx.listener({kind:"native-error",token:null,reason},sender);
- assert.equal(hints.length,7);assert.ok(toasts.slice(2).every(t=>!t.opts.permission&&/^\d{2} · /.test(t.text)&&!/右键|扩展选项/.test(t.text)));
+ assert.equal(hints.length,5);assert.ok(toasts.every(t=>!t.opts.permission&&/^\d{2} · /.test(t.text)&&!/右键|扩展选项/.test(t.text)));
   const expected={"geometry-drift":"01","recycled":"03","identity-changed":"04","page-changed":"05","expired":"06","viewport":"07","occluded":"08","library-changed":"14"};for(const [reason,code] of Object.entries(expected)){await ctx.listener({kind:"native-error",token:null,reason},sender);assert.ok(toasts.at(-1).text.startsWith(code+" · "));}
   for(const [reason,code] of Object.entries({"occluded-hit":"08.01","occluded-paint":"08.02","occluded-fixed":"08.03","occluded-dialog":"08.04","occluded-top-layer":"08.05","occluded-behind":"08.06","occluded-pointer-none":"08.07","occluded-pseudo":"08.08","occluded-background":"08.09"})){await ctx.listener({kind:"native-error",token:null,reason,overlap:[1.1,2.2,8.3,9.4]},sender);assert.ok(toasts.at(-1).text.startsWith(code+" · "));assert.match(toasts.at(-1).text,/8.3×9.4 px/);}
   await ctx.listener({kind:"native-error",token:null,reason:"occluded-fixed",overlap:[1,2,"PRIVATE",4]},sender);assert.doesNotMatch(toasts.at(-1).text,/PRIVATE|交叠/);
