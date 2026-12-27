@@ -1,0 +1,343 @@
+/* Inserted inside shared collector's private closure, never page scope. */
+  let nativeSelection=null,nativeContext=null,nativeHover=null,nativeInlineIntent=null,nativeToastEl=null,nativeToastTimer=null;
+  const NATIVE_CAMERA='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 5.5h4l1.35-2h4.3l1.35 2h4A2.5 2.5 0 0 1 22 8v11a2.5 2.5 0 0 1-2.5 2.5h-15A2.5 2.5 0 0 1 2 19V8a2.5 2.5 0 0 1 2.5-2.5Zm0 2a.5.5 0 0 0-.5.5v11c0 .28.22.5.5.5h15a.5.5 0 0 0 .5-.5V8a.5.5 0 0 0-.5-.5h-5.07l-1.35-2h-2.16l-1.35 2H4.5ZM12 9a4.5 4.5 0 1 1 0 9 4.5 4.5 0 0 1 0-9Zm0 2a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5Z"/></svg>';
+  function nativeStatus(article){
+    if(!article?.isConnected)return null;
+    try{refreshQuoteScopes(article);const status=getStatusInfo(article);
+      return status?.id&&EaglePolicy.source(status.url)?status:null;}catch{return null;}
+  }
+  function nativeTopArticle(node){
+    const start=node?.nodeType===1?node:node?.parentElement;
+    if(!start?.closest)return null;
+    // A concrete article wins over generic role wrappers. Ascend actual
+    // nested quote articles to their single outer X card, never a feed.
+    let concrete=start.closest("article,[data-testid=tweet]");
+    if(concrete){
+      for(let p=concrete.parentElement;p;p=p.parentElement){
+        if(p.matches("article,[data-testid=tweet]"))concrete=p;
+      }
+      return concrete;
+    }
+    const roles=[];
+    for(let p=start;p;p=p.parentElement)if(p.getAttribute("role")==="article")roles.push(p);
+    for(const role of roles){
+      const nested=[...role.querySelectorAll("article,[data-testid=tweet]")].filter(a=>!a.parentElement?.closest("article,[data-testid=tweet]"));
+      if(nested.length>1)continue;
+      if(nested.length===1&&nested[0].contains(start))return nested[0];
+      if(!nested.length&&nativeStatus(role))return role;
+    }
+    return null;
+  }
+  function nativeRecord(article){
+    const status=nativeStatus(article);
+    return status?{article,id:status.id,url:status.url,page:location.href,at:Date.now()}:null;
+  }
+  function nativeStill(record,ttl=15000){
+    return !!record&&location.href===record.page&&Date.now()-record.at<=ttl&&record.article?.isConnected&&nativeStatus(record.article)?.id===record.id&&nativeStatus(record.article)?.url===record.url;
+  }
+  function nativeFromEvent(ev){
+    for(const node of ev.composedPath?.()||[ev.target]){
+      const article=nativeTopArticle(node);
+      if(article)return article;
+    }
+    return null;
+  }
+  function nativeClearToast(){
+    clearTimeout(nativeToastTimer);nativeToastEl?.remove();nativeToastEl=null;
+  }
+  function nativeToast(text,{failed=false,item=null,folder="",duration=6500,detail=""}={}){
+    nativeClearToast();
+    if(!document.body)return;
+    const node=el("div","eagle-native-toast");
+    node.setAttribute("role","status");node.setAttribute("aria-live","polite");
+    node.dataset.nativeState=failed?"error":item?"receipt":"pending";
+    if(failed)node.classList.add("eagle-native-toast-error");
+    const line=el("span","eagle-native-toast-line");line.textContent=text+(folder?" · "+folder:"");node.append(line);
+    if(detail){line.title=detail;}
+    if(item?.id){
+      const open=el("button","eagle-native-toast-open");
+      open.type="button";open.textContent=actionText("打开","Open");open.title=String(item.name||"");
+      open.addEventListener("click",ev=>{if(!ev.isTrusted)return;ev.preventDefault();ev.stopPropagation();openEagleItem(item.id);});
+      node.append(open);
+    }
+    document.body.append(node);nativeToastEl=node;
+    nativeToastTimer=setTimeout(()=>{if(nativeToastEl===node)nativeClearToast();},duration);
+  }
+  function nativeClearOwnOverlays(){
+    // Only our own temporary tooltips, previews and floating media controls.
+    // The selected X card, official X controls, media, and external content
+    // remain untouched. The previous transfer's receipt tracking is detached.
+    nativeClearToast();
+    try{hideButtonTip();hideCollageFab();hideQuoteFab();hideSavePreview(0);}catch{}
+  }
+  function nativeTrackSelection(){
+    document.addEventListener("contextmenu",ev=>{
+      if(!ev.isTrusted||ev.button!==2&&ev.button!==0)return;
+      nativeContext=nativeRecord(nativeFromEvent(ev));
+      if(nativeContext)nativeClearOwnOverlays();
+    },true);
+    document.addEventListener("pointerover",ev=>{
+      if(!ev.isTrusted)return;const article=nativeFromEvent(ev);if(article===nativeHover?.article&&nativeHover.page===location.href&&Date.now()-nativeHover.at<900){nativeHover.at=Date.now();return;}nativeHover=nativeRecord(article);
+    },true);
+    document.addEventListener("focusin",ev=>{
+      if(!ev.isTrusted)return;const next=nativeRecord(nativeFromEvent(ev));if(next)nativeHover=next;
+    },true);
+  }
+  function nativeSelectCommand(){
+    // Hover is explicit; on an individual status page allow exactly one
+    // matching card. No "first article" fallback for screenshot.
+    if(nativeStill(nativeHover,15000))return nativeHover.article;
+    const match=location.pathname.match(/^\/(?:[A-Za-z0-9_]+|i\/web)\/status\/(\d+)(?:\/|$)/);
+    if(!match)return null;
+    const candidates=collectPostArticles().filter(a=>nativeStatus(a)?.id===match[1]);
+    return candidates.length===1?candidates[0]:null;
+  }
+  function nativeSnapshotButton(article){
+    const button=el("button","eagle-bar-btn eagle-native-snapshot",NATIVE_CAMERA);
+    button.type="button";setButtonTip(button,actionText("保存原帖截图","Save post screenshot"));bindButtonTip(button);
+    button.addEventListener("click",ev=>{
+      if(!ev.isTrusted)return;
+      ev.preventDefault();ev.stopPropagation();
+      if(!button.isConnected||!article.contains(button))return;
+      requestNativeInline(article);
+    });
+    return button;
+  }
+  function nativeQuickActions(body,article,snapshotButton,close){
+    const row=el("div","eagle-native-quick");
+    row.style.cssText="display:flex;gap:6px;flex-wrap:wrap";
+    row.append(snapshotButton);
+    const save=el("button","eagle-btn ghost",actionText("保存本帖媒体","Save post media"));
+    save.type="button";
+    const original=article&&ownedWrap(article)?.querySelector(".eagle-bar-btn:not(.eagle-gear):not(.eagle-native-snapshot)");
+    save.disabled=!original;
+    save.addEventListener("click",ev=>{if(!ev.isTrusted||!original?.isConnected)return;close();handleClick(original,article);});
+    const collage=el("button","eagle-btn ghost",actionText("拼接本帖图片","Stitch post images"));
+    collage.type="button";collage.disabled=!(article&&collageModelsForArticle(article).length>=2);
+    collage.addEventListener("click",ev=>{if(!ev.isTrusted||!article?.isConnected)return;close();openCollagePreview(article);});
+    row.append(save,collage);body.append(row);
+  }
+  function requestNativeInline(article){
+    const record=nativeRecord(article);
+    if(!record){nativeToast(actionText("未找到这条原帖，请在帖子正文内右键截图","Post not found; right-click its content"),{failed:true});return;}
+    if(nativeInlineIntent&&Date.now()-nativeInlineIntent.at<2000)return;
+    const intent=crypto.randomUUID();
+    nativeInlineIntent={...record,intent};
+    nativeClearOwnOverlays();
+    browser.runtime.sendMessage({kind:"native-inline-request",intent}).catch(()=>nativeToast(actionText("浏览器截图入口暂不可用，请在原帖内右键截图","Browser capture unavailable; right-click the post"),{failed:true}));
+  }
+  function nativeTranslationOnly(css){
+    if(css.scale&&css.scale!=="none"&&!/^1(?: 1){0,2}$/.test(css.scale))return false;
+    if(css.rotate&&css.rotate!=="none"&&css.rotate!=="0deg")return false;
+    if(!css.transform||css.transform==="none")return true;
+    try{const m=new DOMMatrixReadOnly(css.transform);return m.is2D&&Math.abs(m.a-1)<.0001&&Math.abs(m.d-1)<.0001&&Math.abs(m.b)<.0001&&Math.abs(m.c)<.0001;}catch{return false;}
+  }
+  function nativeExternalOverlay(article,card){
+    const nodes=document.querySelectorAll("body *");
+    if(nodes.length>20000)throw Error(actionText("页面内容过多，请刷新后再截图","Page too complex; reload before capture"));
+    const nonTransparent=value=>value&&value!=="transparent"&&value!=="rgba(0, 0, 0, 0)"&&!/rgba\([^)]*,\s*0(?:\.0+)?\s*\)$/.test(value);
+    const overlap=r=>r.width>0&&r.height>0&&r.right>card.left&&r.left<card.right&&r.bottom>card.top&&r.top<card.bottom;
+    const border=css=>["Top","Right","Bottom","Left"].some(side=>parseFloat(css["border"+side+"Width"])>0&&nonTransparent(css["border"+side+"Color"]));
+    const paint=css=>border(css)||nonTransparent(css.backgroundColor)||(css.backgroundImage&&css.backgroundImage!=="none")||
+      (css.boxShadow&&css.boxShadow!=="none")||(css.outlineStyle&&css.outlineStyle!=="none"&&parseFloat(css.outlineWidth)>0)||
+      (css.backdropFilter&&css.backdropFilter!=="none");
+    for(const node of nodes){
+      if(article.contains(node)||node.contains(article))continue;
+      const r=node.getBoundingClientRect();if(!overlap(r))continue;
+      const css=getComputedStyle(node);
+      if(css.display==="none"||css.visibility!=="visible"||Number(css.opacity)<=0)continue;
+      let hidden=false;for(let p=node.parentElement;p&&p!==document.body;p=p.parentElement){const c=getComputedStyle(p);if(c.display==="none"||c.visibility==="hidden"||Number(c.opacity)<=0){hidden=true;break;}}
+      if(hidden)continue;
+      const hasText=Array.from(node.childNodes).some(n=>n.nodeType===3&&n.textContent.trim());
+      const pseudo=["::before","::after"].some(kind=>{const p=getComputedStyle(node,kind);return p.content&&p.content!=="none"&&p.content!=="normal"&&(p.content!=='""'||paint(p));});
+      const visual=hasText||pseudo||paint(css)||/^(?:IMG|VIDEO|CANVAS|IFRAME|SVG|INPUT|TEXTAREA|BUTTON|SELECT|OBJECT|EMBED)$/i.test(node.tagName);
+      // Transparent layout wrappers need not fail geometry; their actual
+      // painted descendants are checked separately, including pointer-none.
+      if(visual)throw Error(actionText("原帖有浮层遮挡，请移开后重试","A separate rendered element overlaps the post"));
+    }
+  }
+  function nativeGeometry(article){
+    if(!article?.isConnected||document.querySelector(".eagle-panel-mask"))throw Error(actionText("请关闭设置/分类浮层后再截图","Close overlays before capture"));
+    const card=article.getBoundingClientRect();
+    if(!nativeTranslationOnly(getComputedStyle(article)))throw Error(actionText("原帖旋转或变形，无法安全截图","Transformed post geometry cannot be verified"));
+    const doc=document.documentElement;
+    const capture=EaglePolicy.geometry({
+      left:card.left,top:card.top,right:card.right,bottom:card.bottom,
+      scrollX:window.scrollX,scrollY:window.scrollY,viewportWidth:doc.clientWidth,viewportHeight:doc.clientHeight,documentHeight:Math.max(doc.scrollHeight,document.body?.scrollHeight||0),allowBelow:true,
+      scale:devicePixelRatio,visualScale:visualViewport?.scale??1,visualX:visualViewport?.offsetLeft??0,visualY:visualViewport?.offsetTop??0
+    });
+    // A vertically long article may extend below the viewport, provided its
+    // full horizontal width and starting edge are visible, document bounds
+    // are valid, all outside paints and non-document ancestors are checked.
+    const clipped=snapshotClipBounds(article,article,false);
+    if(!clipped||clipped.left>card.left+.1||clipped.right<card.right-.1||clipped.top>card.top+.1||clipped.bottom<card.bottom-.1)throw Error(actionText("帖子内裁切，无法获取完整截图","Post is clipped"));
+    for(let p=article.parentElement;p;p=p.parentElement){
+      const css=getComputedStyle(p),r=p.getBoundingClientRect();
+      if(!nativeTranslationOnly(css)||css.display==="none"||css.visibility!=="visible"||Number(css.opacity)<=0||css.clipPath&&css.clipPath!=="none"||css.filter&&css.filter!=="none"||css.maskImage&&css.maskImage!=="none")
+        throw Error(actionText("原帖显示区域无法核实","Post visibility cannot be verified"));
+      // Browser-native rectangle capture can render the document's lower
+      // portion without scrolling. Nested scroll/clipping containers cannot.
+      if(p===doc||p===document.body)continue;
+      if(/hidden|clip|scroll|auto/.test(css.overflowX)&&(card.left<r.left-.1||card.right>r.right+.1)||
+        /hidden|clip|scroll|auto/.test(css.overflowY)&&(card.top<r.top-.1||card.bottom>r.bottom+.1))throw Error(actionText("帖子被内嵌滚动区域裁切","Post is clipped by an inner scrolling region"));
+    }
+    const {rect}=capture,visibleEnd=Math.min(card.bottom,doc.clientHeight);
+    // Check only actual visible hit test points, but check outside paints
+    // over the entire bounded native document rectangle below as well.
+    for(const fx of [0.01,.25,.5,.75,.99])for(const fy of [0.01,.25,.5,.75,.99]){
+      const hit=document.elementFromPoint(rect.x-scrollX+rect.width*fx,card.top+(visibleEnd-card.top)*fy);
+      if(!hit||!article.contains(hit))throw Error(actionText("原帖被其他页面元素遮挡，请移开浮层","Another element overlaps this post"));
+    }
+    for(const e of document.querySelectorAll('[role="dialog"],dialog[open],[aria-modal="true"],[role="tooltip"],.eagle-save-preview.show,.eagle-quote-save-fab.show,.eagle-collage-fab.show')){
+      if(article.contains(e)||e.contains(article))continue;
+      const r=e.getBoundingClientRect(),css=getComputedStyle(e);
+      if(r.width&&r.height&&css.visibility==="visible"&&css.display!=="none"&&Number(css.opacity)>0&&r.right>card.left&&r.left<card.right&&r.bottom>card.top&&r.top<card.bottom)
+        throw Error(actionText("原帖有浮层遮挡，请移开后再截图","Another overlay intersects the post"));
+    }
+    nativeExternalOverlay(article,card);
+    return capture;
+  }
+  function nativeMatch(selection,capture){
+    if(!selection||Date.now()>selection.expires||!selection.article.isConnected||location.href!==selection.page||
+       nativeStatus(selection.article)?.url!==selection.status.url)return false;
+    try{return JSON.stringify(nativeGeometry(selection.article))===JSON.stringify(capture)&&JSON.stringify(selection.capture)===JSON.stringify(capture);}catch{return false;}
+  }
+  async function measureNative(selection){
+    nativeSelection=null;
+    let article=null;
+    if(selection?.intent){
+      const stored=nativeInlineIntent;nativeInlineIntent=null;
+      if(!stored||stored.intent!==selection.intent||!nativeStill(stored,4000))throw Error(actionText("原帖已切换，请重新点击截图","Post changed; click screenshot again"));
+      article=stored.article;
+    }else if(selection?.command){
+      article=nativeSelectCommand();
+    }else{
+      let node;
+      try{if(Number.isInteger(selection?.targetElementId))node=browser.menus.getTargetElement(selection.targetElementId);}catch{}
+      const exact=nativeTopArticle(node),fallback=nativeStill(nativeContext,15000)?nativeContext.article:null;
+      if(exact&&fallback&&nativeStatus(exact)?.id!==nativeStatus(fallback)?.id)
+        throw Error(actionText("右键目标已变化，请重新在原帖内右键","Right-click target changed; try again"));
+      article=nativeStatus(exact)?exact:fallback;
+      nativeContext=null;
+    }
+    const status=nativeStatus(article);
+    if(!status&&location.pathname.match(/\/(?:photo|video)\/\d+$/))throw Error(actionText("请先关闭大图/视频查看器，在原帖正文内截图","Close the media viewer and capture the post card"));
+    if(!status)throw Error(actionText("找不到原帖：请在帖子正文、图片或操作栏内右键，或悬停后按 Alt+Shift+S","Post not found; right-click its content or hover and press Alt+Shift+S"));
+    if(snapshotPending.has(status.id)||snapshotJobs.has(status.id))throw Error(actionText("此原帖的截图已在处理，请稍后查看","Snapshot for this post is already processing"));
+    nativeClearOwnOverlays();
+    // Existing extension-owned hover treatment fades naturally, not a page
+    // mutation. A short bounded settle prevents a transient tooltip refusal.
+    await new Promise(resolve=>setTimeout(resolve,160));
+    if(!article.isConnected||nativeStatus(article)?.url!==status.url)throw Error(actionText("原帖已切换，请重新截图","Post changed; capture again"));
+    const capture=nativeGeometry(article),token=crypto.randomUUID(),capturedAt=new Date().toISOString();
+    const profile=authorProfileFor(article,status),published=publishedDateFor(article,status),clickEpoch=library.epoch;
+    nativeSelection={token,article,status:{...status},capture,page:location.href,expires:Date.now()+9000,capturedAt,profile:{...profile},published:{...published},clickEpoch,
+      options:{authorFolderEnabled:!!getCfg("authorFolderEnabled"),authorGroupEnabled:!!getCfg("authorGroupEnabled"),authorQuarterEnabled:!!getCfg("authorQuarterEnabled"),
+        authorRootId:String(getCfg("authorRootId")||""),authorTagEnabled:!!getCfg("authorTag"),notification:officialNotice(),autoOpen:!!getCfg("autoOpen"),rememberFolder:!!getCfg("rememberFolder"),lastFolderId:String(getCfg("lastFolderId")||"")}};
+    return {token,capture};
+  }
+  function nativeFolderPath(folders,id,prefix=[]){
+    for(const f of folders||[]){
+      if(!f)continue;const name=[...prefix,String(f.name||"未命名")];
+      if(String(f.id)===String(id))return name.join(" / ");
+      const child=nativeFolderPath(f.children,id,name);if(child)return child;
+    }
+    return "";
+  }
+  async function nativeDirectRoute(extra){
+    if(extra.authorFolderEnabled)return prepareSaveExtra({...extra,snapshot:true},null);
+    if(extra.rememberFolder&&extra.lastFolderId){
+      const path=nativeFolderPath(await getFolders(true),extra.lastFolderId);
+      if(!path)throw Error(actionText("上次目录不在当前 Eagle 库，请先在收藏设置中选择目录","Previous folder not in this Eagle library; choose folder in settings"));
+      return {...extra,folderId:extra.lastFolderId,folderPrepared:true};
+    }
+    return {...extra,folderPrepared:true};
+  }
+  function nativeRouteFailure(message,extra){
+    if(!extra?.folderPrepared||!extra.folderId)return String(message||"提交失败");
+    const path=nativeFolderPath(foldersCache||[],extra.folderId)||"ID "+String(extra.folderId);
+    return String(message||"提交失败")+actionText(" · 入库未确认，已确认目录保留："," · Import unconfirmed, folder retained: ")+path;
+  }
+  function nativeTerminal(token,state,text,opts){
+    nativeToast(text,opts);
+    browser.runtime.sendMessage({kind:"native-terminal",token,state,text:String(text).slice(0,160)}).catch(()=>{});
+  }
+  async function nativeReceipt(token,item,expectedFolder,expectedEpoch,status,autoOpen=false){
+    let record=item;
+    if(library.epoch!==expectedEpoch){nativeTerminal(token,"unconfirmed",actionText("Eagle 库已切换，原快照待确认","Eagle library changed; previous screenshot unconfirmed"),{failed:true});return;}
+    try{
+      const r=await apiGet("/api/item/info?id="+encodeURIComponent(item.id),1500);
+      if(r?.status==="success"&&String(r.data?.id)===String(item.id)&&!r.data.isDeleted&&statusIdOfUrl(r.data.url)===status.id&&String(r.data.ext||"").toLowerCase()==="png")record=r.data;
+    }catch{}
+    if(library.epoch!==expectedEpoch){nativeTerminal(token,"unconfirmed",actionText("Eagle 库已切换，原快照待确认","Eagle library changed; previous screenshot unconfirmed"),{failed:true});return;}
+    if(!record?.id||String(record.ext||"").toLowerCase()!=="png"||statusIdOfUrl(record.url)!==status.id||!isSnapshotItem(record)){
+      nativeTerminal(token,"unconfirmed",actionText("未确认快照入库，请到 Eagle 查看","Snapshot not confirmed; check Eagle"),{failed:true});return;
+    }
+    rememberSnapshotReceipt(record,status.id);
+    const ids=Array.isArray(record.folders)?record.folders:null;
+    let folder=ids?(ids.length?actionText("目录已确认","Folder confirmed"):actionText("未分类","Unfiled")):actionText("目录待核对","Folder not yet verified");
+    if(ids?.length){
+      const paths=await getFolders(true);
+      const names=ids.map(id=>nativeFolderPath(paths,id)||"ID "+String(id));
+      folder=names.join(" / ");
+    }
+    if(library.epoch!==expectedEpoch){nativeTerminal(token,"unconfirmed",actionText("Eagle 库已切换，原快照待确认","Eagle library changed; previous screenshot unconfirmed"),{failed:true});return;}
+    const mismatch=!!expectedFolder&&!!ids&&!ids.includes(expectedFolder)&&!ids.map(String).includes(String(expectedFolder));
+    nativeTerminal(token,"receipt",mismatch?actionText("快照已入库（目录与设置不同）","Snapshot saved (different folder)"):actionText("快照已入库","Snapshot saved"),{item:{id:record.id,name:record.name},folder,detail:record.name,duration:7500});
+    if(autoOpen)setTimeout(()=>openEagleItem(record.id),300);
+  }
+  async function submitNativeSnapshot(selection,target,name,extra){
+    const {token,status,article,clickEpoch}=selection,key=status.id;
+    snapshotPending.add(key);
+    const finish=()=>snapshotPending.delete(key);let route=null;
+    try{
+      await ensureCurrentLibrary();
+      if(library.epoch!==clickEpoch)throw Error(actionText("Eagle 库已切换，未提交","Eagle library changed; not submitted"));
+      const preflight=await snapshotReceiptKeys();
+      if(!preflight||library.epoch!==clickEpoch)throw Error(actionText("无法读取 Eagle 入库基线，未创建目录","Cannot verify Eagle baseline; no folder created"));
+      route=await nativeDirectRoute({...extra,snapshot:true});
+      if(library.epoch!==clickEpoch)throw Error(actionText("Eagle 库已切换，未提交","Eagle library changed; not submitted"));
+      const excluded=await snapshotReceiptKeys();
+      if(!excluded||library.epoch!==clickEpoch)throw Error(actionText("无法核对 Eagle 入库基线，未提交","Cannot verify Eagle receipt baseline; not submitted"));
+      const entry={type:"image",url:target.url,name,snapshot:true,item:null,error:null};
+      const result=await submitOne(target.url,name,{...route,snapshot:true},null);
+      if(!result.started)throw Error(result.error||actionText("Eagle 未接受截图","Eagle did not accept screenshot"));
+      nativeToast(actionText("快照入库中…","Screenshot importing…"),{duration:2000});
+      const resolved=items=>{finish();nativeReceipt(token,items[0]?.item,route.folderId||"",clickEpoch,status,!!route.autoOpen).catch(()=>nativeTerminal(token,"unconfirmed",actionText("快照入库待核实","Snapshot receipt unconfirmed"),{failed:true}));};
+      const timeout=()=>{finish();nativeTerminal(token,"unconfirmed",actionText("Eagle 已接收，入库尚未确认","Eagle accepted, receipt not confirmed"),{failed:true});};
+      const track=()=>trackPendingSaveEntries([entry],status,excluded,resolved,timeout);
+      confirmAll([entry],status,excluded).then(()=>{if(entry.item)resolved([entry]);else if(entry.error)timeout();else track();}).catch(track);
+      return {ok:true,state:"submitted"};
+    }catch(error){finish();return {ok:false,error:nativeRouteFailure(String(error?.message||error),route)};}
+  }
+  async function acceptNative(message){
+    const selection=nativeSelection;nativeSelection=null;
+    if(!selection||message.token!==selection.token||!nativeMatch(selection,message.capture))throw Error(actionText("原帖位置已变化，请重新截图","Post changed; capture again"));
+    EaglePolicy.checkImage(message.data,message.capture);
+    const {status,profile,published,capturedAt,clickEpoch,options}=selection,key=status.id;
+    if(snapshotJobs.has(key)||snapshotPending.has(key))throw Error(actionText("快照已在处理","Snapshot already active"));
+    const target={type:"image",url:message.data,sourceStatus:status};
+    const name=snapshotFileName((profile.handle?"@"+profile.handle:"X")+" "+key,capturedAt);
+    const extra={...options,mediaSource:status,authorProfile:profile,publishedAt:published.value,libraryEpoch:clickEpoch,
+      annotation:["原帖快照 / Native post screenshot","Captured: "+capturedAt,"Source: "+status.url,"Published: "+(published.value||"Unknown")].join("\n")};
+    snapshotJobs.add(key);
+    try{return await submitNativeSnapshot(selection,target,name,extra);}
+    finally{snapshotJobs.delete(key);}
+  }
+  function explainNativeSnapshot(){
+    nativeToast(actionText("右键原帖直接截图；或悬停后按 Alt+Shift+S","Right-click post or hover and press Alt+Shift+S"),{duration:5500});
+  }
+  browser.runtime.onMessage.addListener((message,sender)=>{
+    if(sender.id!==browser.runtime.id||sender.tab)return undefined;
+    try{
+      if(message.kind==="native-settings"){openSettingsPanel(collectPostArticles()[0]||null);return Promise.resolve(true);}
+      if(message.kind==="native-error"){nativeSelection=null;nativeInlineIntent=null;nativeToast(String(message.text||"截图失败"),{failed:true});return Promise.resolve(true);}
+      if(message.kind==="native-measure"){
+        if(location.href!==message.expectedPage||!EaglePolicy.permittedPage(location.href))throw Error(actionText("页面已切换，请重新截图","Page changed; capture again"));
+        return measureNative(message.selection).catch(error=>({error:String(error?.message||error)}));
+      }
+      if(message.kind==="native-verify")return Promise.resolve(nativeSelection?.token===message.token&&nativeMatch(nativeSelection,message.capture));
+      if(message.kind==="native-submit")return acceptNative(message).catch(error=>({ok:false,error:String(error?.message||error)}));
+    }catch(error){return Promise.resolve({error:String(error?.message||error)});}
+    return undefined;
+  });
