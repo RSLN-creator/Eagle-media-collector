@@ -2,6 +2,7 @@
 import base64,io,json,os,pathlib,re,shutil,sys,tempfile,threading,time,http.server,urllib.parse,math,hashlib
 from PIL import Image,ImageChops
 from playwright.sync_api import sync_playwright
+from profile_fixture import timeline_html,check_snapshot,instrument_collector
 ROOT=pathlib.Path(__file__).resolve().parent.parent
 EDGE=pathlib.Path(sys.argv[1])
 tmp=pathlib.Path(tempfile.mkdtemp(prefix="eagle-edge-fixture-",dir=ROOT.parent))
@@ -61,6 +62,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
   if p.path=="/original":
    i=int(q["i"][0]);post=q["post"][0]
    return self.respond(LARGE[i],"image/jpeg") if post=="109" else self.respond(PREV[i-1],"image/png")
+  if p.path=="/fixture":return self.respond(timeline_html().encode(),"text/html; charset=utf-8")
   if p.path in ("/api/v2/library/info","/api/library/info"):return self.obj({"path":"edge-fixture-only.library"})
   if p.path=="/api/item/list":
    limit=int(q.get("limit",["100"])[0]);offset=int(q.get("offset",["0"])[0]);return self.obj(rows[offset*limit:(offset+1)*limit])
@@ -108,6 +110,7 @@ for f in ("policy.js","collector.js"):
   code=code.replace("let CONFIRM_TIMEOUT_MS = 45000;","let CONFIRM_TIMEOUT_MS = 6000;")
   anchor="const available=it=>{const key=itemKeyOf(it,normalizeNameKey(it.name));return !excludedKeys.has(key)&&!nativeReceiptClaimed(key);};"
   code=code.replace(anchor,anchor+'document.documentElement.dataset.fixtureReceiptDebug=JSON.stringify({epoch:library.epoch,expectedEpoch,statusId,entry:entries.map(e=>({name:e.name,type:e.type,collage:e.collage})),recent:recent.map(it=>({id:it.id,name:it.name,url:it.url,ext:it.ext,available:available(it),match:itemMatchesSaveEntry(entries[0],it,statusId,false)}))});')
+ if f=="collector.js" and os.environ.get("EAGLE_EDGE_PROFILE_ONLY"):code=instrument_collector(code)
  path.write_text(code,encoding="utf8")
 bg=addon/"background.js";code=bg.read_text(encoding="utf8")
 # Fixture routing occurs only AFTER the real pbs policy validates the URL.
@@ -147,6 +150,27 @@ with sync_playwright() as playwright:
   def snapshot_state(s,timeout=20):
    page.wait_for_function("s=>document.querySelector('.eagle-native-toast')?.dataset.previewState===s",arg=s,timeout=timeout*1000)
   def click(sel):page.locator(sel).click(timeout=8000)
+  if os.environ.get("EAGLE_EDGE_PROFILE_ONLY"):
+   page.goto(origin+"/fixture");page.bring_to_front();page.wait_for_function("document.querySelectorAll('.eagle-native-snapshot').length>=12",timeout=15000)
+   def capture(id):
+    g=page.evaluate("""id=>{let a=document.querySelector('#post-'+id),r=a.getBoundingClientRect();window.scrollTo(0,Math.floor(r.top+scrollY-80));return {id,top:a.getBoundingClientRect().top,bottom:a.getBoundingClientRect().bottom,viewport:innerHeight,scrollY,dpr:devicePixelRatio}}""",id)
+    page.wait_for_timeout(250);old=len(sent);page.evaluate("delete document.documentElement.dataset.fixtureRemeasured");click("#post-"+str(id)+" .eagle-native-snapshot")
+    page.wait_for_function("document.querySelector('.eagle-native-toast')?.dataset.nativeState==='receipt'||document.querySelector('.eagle-native-toast')?.dataset.nativeState==='error'",timeout=15000)
+    trace=page.evaluate("({measure:document.documentElement.dataset.fixtureMeasured,verify:document.documentElement.dataset.fixtureVerified,remeasured:document.documentElement.dataset.fixtureRemeasured,error:document.querySelector('.eagle-native-toast .eagle-sp-cue')?.getAttribute('aria-label')})")
+    print("EDGE PROFILE",g,trace,flush=True)
+    if len(sent)>old:
+     assert len(sent)==old+1;print("PASS EDGE profile",id,check_snapshot(sent[-1],id),flush=True);page.wait_for_timeout(1500);return True
+    assert len(sent)==old;page.wait_for_timeout(2700);return False
+   assert capture(9110) and capture(9104)
+   page.evaluate("""let o=new MutationObserver(()=>{o.disconnect();document.querySelector('#row-9112').style.transform='translateY(3380px)'});o.observe(document.documentElement,{attributes:true,attributeFilter:['data-fixture-measured']})""")
+   assert capture(9112),"single same-post reflow must recapture"
+   page.evaluate("""let o=new MutationObserver(rs=>{for(const r of rs){if(r.attributeName==='data-fixture-measured')document.querySelector('#row-9106').style.transform='translateY(1692px)';if(r.attributeName==='data-fixture-remeasured'&&document.documentElement.dataset.fixtureRemeasured){o.disconnect();document.querySelector('#row-9106').style.transform='translateY(1695px)'}}});o.observe(document.documentElement,{attributes:true,attributeFilter:['data-fixture-measured','data-fixture-remeasured']})""")
+   assert not capture(9106)
+   page.evaluate("""let o=new MutationObserver(()=>{o.disconnect();document.querySelector('#post-9108 a[href*=status]').href='/fixture/status/9199'});o.observe(document.documentElement,{attributes:true,attributeFilter:['data-fixture-measured']})""")
+   assert not capture(9108)
+   page.evaluate("""let o=new MutationObserver(()=>{o.disconnect();let a=document.querySelector('#post-9114').getBoundingClientRect(),e=document.createElement('div');e.style.cssText='position:fixed;z-index:9999;pointer-events:none;background:#f0f;left:'+(a.left+60)+'px;top:'+(a.top+60)+'px;width:30px;height:30px';document.body.append(e)});o.observe(document.documentElement,{attributes:true,attributeFilter:['data-fixture-measured']})""")
+   assert not capture(9114)
+   print("PASS Edge profile multiple rows, reflow retry, continued movement/identity/occlusion refused zero writes",flush=True);raise SystemExit(0)
   if os.environ.get("EAGLE_EDGE_PRIVATE_ONLY"):
    nav("101")
    with ctx.expect_page() as opened:click("#card .eagle-gear")

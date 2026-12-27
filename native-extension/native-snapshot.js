@@ -444,19 +444,55 @@
     nativeExternalOverlay(article,card);
     return capture;
   }
-  function nativeVerificationError(selection,capture){
-    const changed=actionText("原帖位置或状态已变化，请重新截图","Post changed; capture again");
-    if(!selection||Date.now()>selection.expires||!selection.article.isConnected||location.href!==selection.page||
-       nativeStatus(selection.article)?.url!==selection.status.url)return changed;
+  function nativeIdentityIssue(selection){
+    if(!selection)return actionText("截图选取已变化：没有有效原帖，请重试","Post selection changed: no active selection");
+    if(Date.now()>selection.expires)return actionText("截图校验已超时，请重新截图","Post verification expired; capture again");
+    if(!selection.article.isConnected)return actionText("原帖节点已被页面列表回收，请重新截图","Post node changed: timeline recycled it");
+    if(location.href!==selection.page)return actionText("截图页面地址已变化，请重试","Post page changed; capture again");
+    if(nativeStatus(selection.article)?.url!==selection.status.url)return actionText("原帖身份已变化，请重试","Post identity changed; capture again");
+    if(library.epoch!==selection.clickEpoch)return actionText("Eagle 库已切换，未提交","Eagle library changed; not submitted");
+    return "";
+  }
+  function nativeVerificationIssue(selection,capture){
+    const identity=nativeIdentityIssue(selection);
+    if(identity)return {error:identity,code:"identity"};
+    if(JSON.stringify(selection.capture)!==JSON.stringify(capture))return {error:actionText("截图请求矩形已变化，未提交","Capture request geometry changed; not submitted"),code:"request"};
     try{
-      return JSON.stringify(nativeGeometry(selection.article))===JSON.stringify(capture)&&JSON.stringify(selection.capture)===JSON.stringify(capture)?"":changed;
+      const now=nativeGeometry(selection.article);
+      if(JSON.stringify(now)===JSON.stringify(capture))return null;
+      // Never retry zoom/device-scale or Chromium viewport/scroll drift. A
+      // one-time remeasurement is only for the very same DOM card whose
+      // document rectangle moved/resized (e.g. X timeline reflow). The old
+      // PNG is discarded; no tolerance or relaxed pixel/occlusion checks.
+      if(now.scale!==capture.scale||JSON.stringify(now.viewport)!==JSON.stringify(capture.viewport))return {error:actionText("截图期间的页面尺寸、缩放或滚动已变化，请重试","Capture viewport or scale changed; capture again"),code:"viewport"};
+      const fields=["x","y","width","height"].filter(k=>now.rect[k]!==capture.rect[k]);
+      const detail=fields.map(k=>k+":"+capture.rect[k]+"→"+now.rect[k]).join(" ");
+      return {error:actionText("原帖布局已变化，请重新截图","Post layout changed; capture again")+(detail?" ("+detail+")":""),code:"geometry-drift",retryable:fields.length>0&&!selection.remeasured};
     }catch(error){
-      // Report the exact existing geometry guard's bounded diagnostic,
-      // rather than silently collapsing it into a generic red cross.
-      return String(error?.message||changed).slice(0,240);
+      // Keep bounded, concrete visibility/occlusion diagnostics; those are
+      // not geometry-retry candidates.
+      return {error:String(error?.message||actionText("原帖校验失败，未提交","Post verification failed; not submitted")).slice(0,240),code:"guard"};
     }
   }
-  function nativeMatch(selection,capture){return !nativeVerificationError(selection,capture);}
+  async function nativeRemeasure(message){
+    const selection=nativeSelection;
+    if(!selection||selection.token!==message.token||!selection.retryReady||selection.remeasured||JSON.stringify(selection.capture)!==JSON.stringify(message.capture))
+      throw Error(actionText("原帖截图重测请求已变化，未提交","Post remeasurement request changed; not submitted"));
+    selection.retryReady=false;selection.remeasured=true;
+    const assertSame=()=>{
+      if(nativeSelection!==selection)throw Error(actionText("原帖截图选取已变化，未提交","Post selection changed; not submitted"));
+      const issue=nativeIdentityIssue(selection);if(issue)throw Error(issue);
+    };
+    assertSame();
+    // Give a single small layout update time to settle. This never awaits
+    // unbounded page activity, moves the page, or selects another article.
+    await new Promise(resolve=>setTimeout(resolve,100));
+    assertSame();
+    const capture=nativeGeometry(selection.article);
+    if(capture.scale!==selection.capture.scale||JSON.stringify(capture.viewport)!==JSON.stringify(selection.capture.viewport))throw Error(actionText("截图重测时页面尺寸、缩放或滚动已变化，未提交","Remeasurement viewport or scale changed; not submitted"));
+    selection.capture=capture;selection.capturedAt=new Date().toISOString();
+    return {token:selection.token,capture};
+  }
   let nativeTransfer=null;
   async function measureNative(selection){
     nativeTransfer=null;nativeSelection=null;
@@ -581,7 +617,8 @@
   }
   async function acceptNative(message){
     const selection=nativeSelection;nativeSelection=null;
-    if(!selection||message.token!==selection.token||!nativeMatch(selection,message.capture))throw Error(actionText("原帖位置已变化，请重新截图","Post changed; capture again"));
+    if(!selection||message.token!==selection.token)throw Error(actionText("截图选取已变化，未提交","Post selection changed; not submitted"));
+    const issue=nativeVerificationIssue(selection,message.capture);if(issue)throw Error(issue.error);
     EaglePolicy.checkImage(message.data,message.capture);
     const {status,profile,published,capturedAt,clickEpoch,options}=selection,key=status.id;
     if(snapshotJobs.has(key)||snapshotPending.has(key))throw Error(actionText("快照已在处理","Snapshot already active"));
@@ -653,13 +690,17 @@
         return measureNative(message.selection).catch(error=>({error:String(error?.message||error)}));
       }
       if(message.kind==="native-verify"){
-        if(nativeSelection?.token!==message.token)return Promise.resolve(false);
-        const error=nativeVerificationError(nativeSelection,message.capture);return Promise.resolve(error?{error}:true);
+        if(nativeSelection?.token!==message.token)return Promise.resolve({error:actionText("截图选取已变化，未提交","Post selection changed; not submitted"),code:"token"});
+        const issue=nativeVerificationIssue(nativeSelection,message.capture);
+        nativeSelection.retryReady=!!issue?.retryable;
+        return Promise.resolve(issue||true);
       }
+      if(message.kind==="native-remeasure")return nativeRemeasure(message).catch(error=>({error:String(error?.message||error)}));
       if(message.kind==="native-submit-start"){
         if(typeof EaglePlatform==="undefined"||!EaglePlatform.chromium||nativeTransfer||
-           nativeSelection?.token!==message.token||!nativeMatch(nativeSelection,message.capture)||
+           nativeSelection?.token!==message.token||
            !Number.isSafeInteger(message.length)||message.length<=8*1024*1024||message.length>EaglePolicy.REQUEST_LIMIT)return Promise.resolve({ok:false});
+        const issue=nativeVerificationIssue(nativeSelection,message.capture);if(issue)return Promise.resolve({ok:false,error:issue.error});
         const transfer={token:message.token,capture:message.capture,length:message.length,offset:0,parts:[]};
         nativeTransfer=transfer;
         setTimeout(()=>{if(nativeTransfer===transfer)nativeTransfer=null;},Math.max(0,nativeSelection.expires-Date.now()));

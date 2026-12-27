@@ -213,39 +213,53 @@ async function captureSnapshot(tab,selection){
     // The browser native menu/command/toolbar grants activeTab. A trusted
     // in-page button can reuse that grant or the user's explicit optional
     // capture authorization. Never request permissions from this path.
-    const measured=await send("native-measure",{selection,expectedPage:tab.url});
+    let measured=await send("native-measure",{selection,expectedPage:tab.url});
     if(!measured?.token||!measured.capture)throw Error(measured?.error||"找不到原帖，请在帖子正文内右键选择保存原帖截图");
     token=measured.token;
     if(!await current()||interrupted)throw Error("标签页已变化，未截图，请重试");
     const zoom=await browser.tabs.getZoom(tab.id);
     const edge=typeof EaglePlatform!=="undefined"&&EaglePlatform.chromium;
-    const captureOptions=edge?{format:"png"}:EaglePolicy.captureOptions(measured.capture,zoom);
-    if(!await current()||interrupted)throw Error("标签页或缩放已变化，未截图，请重试");
-    let data;stage="capture";
-    try{data=await browser.tabs.captureVisibleTab(tab.windowId,captureOptions);}
-    catch(error){
-      const raw=String(error?.message||"");
-      const missing=/permission|activeTab|not allowed|access denied|requires.*all_urls/i.test(raw);
-      if(missing){
-        const failure=Error("截图权限未授予：在原帖右键选择保存原帖截图（临时当前标签页）；或在扩展选项启用单击截图权限（持续授权）。");
-        failure.nativeReason=EaglePolicy.directCapturePage(tab.url)?"permission":"mirror-capture";throw failure;
+    let data;
+    for(let attempt=0;attempt<2;attempt++){
+      const captureOptions=edge?{format:"png"}:EaglePolicy.captureOptions(measured.capture,zoom);
+      if(!await current()||interrupted)throw Error("标签页或缩放已变化，未截图，请重试");
+      stage="capture";
+      try{data=await browser.tabs.captureVisibleTab(tab.windowId,captureOptions);}
+      catch(error){
+        const raw=String(error?.message||"");
+        const missing=/permission|activeTab|not allowed|access denied|requires.*all_urls/i.test(raw);
+        if(missing){
+          const failure=Error("截图权限未授予：在原帖右键选择保存原帖截图（临时当前标签页）；或在扩展选项启用单击截图权限（持续授权）。");
+          failure.nativeReason=EaglePolicy.directCapturePage(tab.url)?"permission":"mirror-capture";throw failure;
+        }
+        const failure=Error("浏览器原生截图失败，未保存；请检查原帖可见范围、缩放和扩展工具栏。");
+        failure.nativeReason="capture";throw failure;
       }
-      const failure=Error("浏览器原生截图失败，未保存；请检查原帖可见范围、缩放和扩展工具栏。");
-      failure.nativeReason="capture";throw failure;
+      stage="verification";
+      if(edge){
+        let full=data;data=null;
+        try{
+          if(!await current()||interrupted)throw Error("标签页已变化，未截图");
+          data=await edgeCropVisiblePNG(full,measured.capture);
+        }finally{full=null;}
+      }
+      EaglePolicy.checkImage(data,measured.capture);
+      if(Math.abs(await browser.tabs.getZoom(tab.id)-zoom)>.00001)throw Error("截图期间页面缩放已变化，未保存，请重试");
+      if(!await current()||interrupted)throw Error("标签页已变化，未截图，请重试");
+      const verified=await send("native-verify",{token,capture:measured.capture});
+      if(!await current()||interrupted)throw Error("截图期间标签页已变化，未提交");
+      if(verified===true)break;
+      if(attempt===0&&verified?.code==="geometry-drift"&&verified.retryable===true){
+        // The earlier PNG may contain a stale region. Dispose it before a
+        // fresh same-card measurement; never send it to Eagle or the page.
+        data=null;
+        const fresh=await send("native-remeasure",{token,capture:measured.capture});
+        if(fresh?.token!==token||!fresh.capture)throw Error(fresh?.error||"原帖重测失败，未提交截图");
+        if(!await current()||interrupted||Math.abs(await browser.tabs.getZoom(tab.id)-zoom)>.00001||interrupted)throw Error("截图重测期间标签页或缩放已变化，未提交");
+        measured=fresh;continue;
+      }
+      throw Error(verified?.error||"原帖位置已变化，请重新截图");
     }
-    stage="verification";
-    if(edge){
-      let full=data;data=null;
-      try{
-        if(!await current()||interrupted)throw Error("标签页已变化，未截图");
-        data=await edgeCropVisiblePNG(full,measured.capture);
-      }finally{full=null;}
-    }
-    EaglePolicy.checkImage(data,measured.capture);
-    if(Math.abs(await browser.tabs.getZoom(tab.id)-zoom)>.00001)throw Error("截图期间页面缩放已变化，未保存，请重试");
-    if(!await current()||interrupted)throw Error("标签页已变化，未截图，请重试");
-    const verified=await send("native-verify",{token,capture:measured.capture});
-    if(verified!==true||!await current()||interrupted)throw Error(verified?.error||"原帖位置已变化，请重新截图");
     if(edge){
       await edgeReceiptReady;
       for(const [key,value] of pendingReceipts)if(Date.now()-value.at>180000)pendingReceipts.delete(key);
@@ -268,7 +282,7 @@ async function captureSnapshot(tab,selection){
     let result;
     if(edge&&data.length>8*1024*1024){
       const initial=await send("native-submit-start",{token,capture:measured.capture,length:data.length});
-      if(!initial?.ok||initial.offset!==0)throw Error("Screenshot transfer refused");
+      if(!initial?.ok||initial.offset!==0)throw Error(initial?.error||"Screenshot transfer refused");
       for(let offset=0;offset<data.length;){
         if(!await current()||interrupted)throw Error("Screenshot transfer interrupted");
         const part=data.slice(offset,offset+EaglePolicy.BLOB_CHUNK_BYTES);

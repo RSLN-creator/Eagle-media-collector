@@ -1,5 +1,6 @@
 import os,json,socket,sys,time,tempfile,shutil,subprocess,pathlib,threading,http.server,urllib.parse,base64,struct,io
 # Isolated integration test. No real X or Eagle, no existing browser profile.
+from profile_fixture import timeline_html,check_snapshot,instrument_collector
 ROOT=pathlib.Path(__file__).resolve().parent.parent
 GECKO=pathlib.Path(sys.argv[1])
 tmp=pathlib.Path(tempfile.mkdtemp(prefix="eagle-native-fixture-",dir=ROOT.parent))
@@ -260,6 +261,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
    d.rectangle((0,0,w-1,edge-1),fill=(255,0,0));d.rectangle((0,h-edge,w-1,h-1),fill=(255,255,0))
    d.rectangle((0,edge,edge-1,h-edge-1),fill=(0,255,0));d.rectangle((w-edge,edge,w-1,h-edge-1),fill=(0,0,255))
    buf=io.BytesIO();im.save(buf,format="PNG");return self.respond(buf.getvalue(),"image/png")
+  if p.path=="/fixture":return self.respond(timeline_html().encode(),"text/html; charset=utf-8")
   if p.path in ("/api/v2/library/info","/api/library/info"):return self.obj({"path":"only-fixture.library"})
   if p.path=="/api/v2/item/get" and os.environ.get("EAGLE_TEST_V2_BENCH"):
    q=urllib.parse.parse_qs(p.query);limit=int(q.get("limit",["20"])[0]);exact=q.get("url",[None])[0];id=q.get("id",[None])[0]
@@ -383,6 +385,7 @@ if variant=="legacy":
 manifest=json.loads((addon/"manifest.json").read_text(encoding="utf8"))
 required_personal="<all_urls>" in manifest.get("host_permissions",[])
 manifest["host_permissions"]=["http://127.0.0.1/*","https://pbs.twimg.com/*"]+(["<all_urls>"] if required_personal else [])
+if os.environ.get("EAGLE_TEST_PROFILE_ONLY"):manifest["host_permissions"].append("<all_urls>");manifest.pop("optional_host_permissions",None)
 # Only the disposable test manifest: redirect four synthetic img requests to
 # local PNGs, retaining the actual DOM's requested CDN URL. Production does
 # not have webRequest or blocking permissions; proxy denies all other hosts.
@@ -392,6 +395,7 @@ for content in manifest["content_scripts"]:content["matches"]=["http://127.0.0.1
 policy=(addon/"policy.js").read_text(encoding="utf8").replace('const FIXTURE_ORIGIN = "";',f'const FIXTURE_ORIGIN = "{origin}";').replace('const API_ORIGIN = "http://localhost:41595";',f'const API_ORIGIN = "{origin}";')
 (addon/"policy.js").write_text(policy,encoding="utf8")
 collector=(addon/"collector.js").read_text(encoding="utf8").replace('const EAGLE_API = "http://localhost:41595";',f'const EAGLE_API = "{origin}";')
+if os.environ.get("EAGLE_TEST_PROFILE_ONLY"):collector=instrument_collector(collector)
 (addon/"collector.js").write_text(collector,encoding="utf8")
 assert "http://localhost:41595" not in collector
 # Only the fixture install receives these real extension storage settings.
@@ -457,6 +461,36 @@ try:
  def status_contains(text):
   return m.js("return document.querySelector('.eagle-native-toast')?.textContent||''").find(text)>=0
  direct="#card .eagle-bar-btn:not(.eagle-gear):not(.eagle-native-snapshot)"
+ if os.environ.get("EAGLE_TEST_PROFILE_ONLY"):
+  m.call("WebDriver:Navigate",{"url":origin+"/fixture"});poll(lambda:m.js("return document.querySelectorAll('.eagle-native-snapshot').length>=12"),15)
+  def place(id):
+   return m.js("let a=document.querySelector('#post-'+arguments[0]),r=a.getBoundingClientRect();window.scrollTo(0,Math.floor(r.top+scrollY-80));return {id:arguments[0],top:a.getBoundingClientRect().top,bottom:a.getBoundingClientRect().bottom,viewport:innerHeight,scrollY,dpr:devicePixelRatio}",[id])
+  def capture(id):
+   g=place(id);time.sleep(.25);old=len(sent);selector="#post-"+str(id)+" .eagle-native-snapshot";
+   m.js("delete document.documentElement.dataset.fixtureRemeasured");pointer(selector)
+   poll(lambda:len(sent)>old or m.js("return document.querySelector('.eagle-native-toast')?.dataset.nativeState==='error'"),15)
+   trace=m.js("return {measure:document.documentElement.dataset.fixtureMeasured,verify:document.documentElement.dataset.fixtureVerified,remeasured:document.documentElement.dataset.fixtureRemeasured,error:document.querySelector('.eagle-native-toast .eagle-sp-cue')?.getAttribute('aria-label')}")
+   print("PROFILE",g,trace,flush=True)
+   if len(sent)>old:
+    assert len(sent)==old+1;print("PASS profile",id,check_snapshot(sent[-1],id),flush=True);poll(lambda:m.js("return document.querySelector('.eagle-native-toast')?.dataset.nativeState==='receipt'"),12);time.sleep(1.5);return True
+   assert len(sent)==old;time.sleep(2.7);return False
+  assert capture(9110),"stable scrolled profile row failed"
+  assert capture(9104),"stable upward scroll profile row failed"
+  # deterministic, one-time real virtual-row offset after initial native measurement
+  m.js("""let obs=new MutationObserver(rs=>{if(rs.some(r=>r.attributeName==='data-fixture-measured')){obs.disconnect();let e=document.querySelector('#row-9112');e.style.transform='translateY(3380px)'}});obs.observe(document.documentElement,{attributes:true,attributeFilter:['data-fixture-measured']});""")
+  result=capture(9112);print("PROFILE dynamic result",result,flush=True)
+  assert result==bool(os.environ.get("EAGLE_PROFILE_EXPECT_FIXED")),result
+  if os.environ.get("EAGLE_PROFILE_EXPECT_FIXED"):
+   # Movement on both captures must fail, no third screenshot/write. Identity
+   # change and painted external overlay must also remain fail-closed.
+   m.js("""let o=new MutationObserver(rs=>{for(const r of rs){if(r.attributeName==='data-fixture-measured')document.querySelector('#row-9106').style.transform='translateY(1692px)';if(r.attributeName==='data-fixture-remeasured'&&document.documentElement.dataset.fixtureRemeasured){o.disconnect();document.querySelector('#row-9106').style.transform='translateY(1695px)'}}});o.observe(document.documentElement,{attributes:true,attributeFilter:['data-fixture-measured','data-fixture-remeasured']});""")
+   assert not capture(9106),"continually drifting row falsely saved"
+   m.js("""let o=new MutationObserver(rs=>{o.disconnect();document.querySelector('#post-9108 a[href*=status]').href='/fixture/status/9199'});o.observe(document.documentElement,{attributes:true,attributeFilter:['data-fixture-measured']});""")
+   assert not capture(9108),"recycled identity falsely saved"
+   m.js("""let o=new MutationObserver(rs=>{o.disconnect();let a=document.querySelector('#post-9114').getBoundingClientRect(),e=document.createElement('div');e.style.cssText='position:fixed;z-index:9999;pointer-events:none;background:#f0f;left:'+(a.left+60)+'px;top:'+(a.top+60)+'px;width:30px;height:30px';document.body.append(e)});o.observe(document.documentElement,{attributes:true,attributeFilter:['data-fixture-measured']});""")
+   assert not capture(9114),"new external overlay falsely saved"
+   print("PASS profile repeated reflow/identity/occlusion all zero writes",flush=True)
+  raise SystemExit(0)
  if os.environ.get("EAGLE_TEST_PRIVATE_ONLY"):
   def handles():
    h=m.call("WebDriver:GetWindowHandles")

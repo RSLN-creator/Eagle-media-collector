@@ -5,7 +5,7 @@ function get(url,extra={}){return P.request({method:"GET",url,...extra})}
 function post(path,payload){return P.request({method:"POST",url:"http://localhost:41595"+path,data:JSON.stringify(payload)})}
 test("native permission scope and request allowlist",()=>{
   const manifest=JSON.parse(fs.readFileSync(path.join(ext,"manifest.json"),"utf8"));
-  assert.equal(manifest.version,"4.0.13");
+  assert.equal(manifest.version,"4.0.14");
   assert.equal(manifest.manifest_version,3);
   assert.equal(manifest.browser_specific_settings.gecko.strict_min_version,"142.0");
   assert.ok(manifest.permissions.includes("activeTab"));
@@ -162,7 +162,7 @@ test("native snapshot direct dispatch confirms baseline and does not claim accep
   function scenario({accepted=true,epoch=1,baseline=true,receipt=false}={}){
     let submits=0,receipts=0,terminal=[];
     const selection={token:"t",article:{},status:{id:"101",url:"https://x.com/fixture/status/101"},profile:{handle:"fixture"},published:{value:"2026-01-02"},capturedAt:"2026-01-03T00:00:00Z",clickEpoch:1,options:{askCategory:true}};
-    const ctx={nativeSelection:selection,nativeMatch:()=>true,EaglePolicy:{checkImage(){}},snapshotJobs:new Set(),snapshotPending:new Set(),
+    const ctx={nativeSelection:selection,nativeVerificationIssue:()=>null,EaglePolicy:{checkImage(){}},snapshotJobs:new Set(),snapshotPending:new Set(),
       snapshotFileName:()=>"name",nativeDirectRoute:async()=>({folderId:"route"}),ensureCurrentLibrary:async()=>{},library:{epoch},actionText:(a)=>a,
       snapshotReceiptKeys:async()=>baseline?new Set():null,nativeToast(){},nativeNoticeToken:"t",nativeStartSnapshotNotice(){},nativeRouteFailure:(message)=>message,submitOne:async()=>{submits++;return {started:accepted,error:accepted?null:"fixture rejected"};},
       nativeReceipt:async()=>{receipts++},nativeTerminal:(...v)=>terminal.push(v),
@@ -305,16 +305,28 @@ test("native screenshot rejects foreign pages before capture and a busy gesture 
   }
 });
 
-test("native verification preserves precise existing guard refusal for toolbar diagnostics",()=>{
+test("native verification preserves precise guard refusal and only retries same-post rectangle drift",async()=>{
   const vm=require("node:vm"),src=fs.readFileSync(path.join(ext,"native-snapshot.js"),"utf8");
-  const body=src.slice(src.indexOf("  function nativeVerificationError("),src.indexOf("  async function measureNative("));
+  const body=src.slice(src.indexOf("  function nativeIdentityIssue("),src.indexOf("  async function measureNative("));
   const url="https://x.com/a/status/1",capture={rect:{x:1,y:2,width:100,height:100},scale:1};
-  const selection={article:{isConnected:true},page:url,status:{url},expires:Date.now()+10000,capture};
-  const ctx={location:{href:url},nativeStatus:()=>({url}),nativeGeometry:()=>{throw Error("原帖被裁切");},actionText:a=>a};
-  vm.createContext(ctx);vm.runInContext(body+"\nthis.verify=nativeVerificationError;this.match=nativeMatch;",ctx);
-  assert.equal(ctx.verify(selection,capture),"原帖被裁切");assert.equal(ctx.match(selection,capture),false);
-  ctx.nativeGeometry=()=>capture;assert.equal(ctx.verify(selection,capture),"");assert.equal(ctx.match(selection,capture),true);
-  assert.match(ctx.verify({...selection,expires:0},capture),/变化/);
+  const selection={token:"t",article:{isConnected:true},page:url,status:{url},expires:Date.now()+10000,capture,clickEpoch:1};
+  const ctx={nativeSelection:selection,library:{epoch:1},location:{href:url},nativeStatus:()=>({url}),nativeGeometry:()=>{throw Error("原帖被裁切");},actionText:a=>a,setTimeout:cb=>cb()};
+  vm.createContext(ctx);vm.runInContext(body+"\nthis.verify=nativeVerificationIssue;this.remeasure=nativeRemeasure;",ctx);
+  assert.equal(ctx.verify(selection,capture).error,"原帖被裁切");assert.equal(ctx.verify(selection,capture).retryable,undefined);
+  ctx.nativeGeometry=()=>capture;assert.equal(ctx.verify(selection,capture),null);
+  assert.equal(ctx.verify({...selection,expires:0},capture).code,"identity");
+  assert.equal(ctx.verify({...selection,article:{isConnected:false}},capture).code,"identity");
+  assert.equal(ctx.verify({...selection,clickEpoch:2},capture).code,"identity");
+  assert.equal(ctx.verify(selection,{...capture,scale:2}).code,"request");
+  ctx.nativeStatus=()=>({url:"https://x.com/a/status/2"});assert.equal(ctx.verify(selection,capture).code,"identity");ctx.nativeStatus=()=>({url});
+  ctx.nativeGeometry=()=>({...capture,scale:2});assert.equal(ctx.verify(selection,capture).code,"viewport");
+  ctx.nativeGeometry=()=>({...capture,viewport:{scrollY:4}});assert.equal(ctx.verify(selection,capture).code,"viewport");
+  const next={...capture,rect:{...capture.rect,y:5}};ctx.nativeGeometry=()=>next;
+  const issue=ctx.verify(selection,capture);assert.equal(issue.code,"geometry-drift");assert.equal(issue.retryable,true);assert.match(issue.error,/y:2→5/);
+  await assert.rejects(ctx.remeasure({token:"t",capture}),/重测请求/);
+  selection.retryReady=true;assert.equal((await ctx.remeasure({token:"t",capture})).capture.rect.y,5);
+  assert.equal(ctx.verify(selection,next),null);ctx.nativeGeometry=()=>capture;
+  assert.equal(ctx.verify(selection,next).retryable,false);await assert.rejects(ctx.remeasure({token:"t",capture:next}),/重测请求/);
 });
 
 test("preview ownership, retry details and expiry are isolated from the actual receipt job",()=>{
