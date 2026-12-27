@@ -35,6 +35,9 @@ const EagleAdapter = (() => {
   function request(details){
     let port,settled=false,nextSequence=0,length=0;
     const wantsBlob=details.responseType==="blob",parts=[];
+    const edge=typeof EaglePlatform!=="undefined"&&EaglePlatform.chromium;
+    const upload=edge&&details.method==="POST"&&typeof details.data==="string"&&details.data.length>8*1024*1024;
+    let uploadOffset=0,uploadDone=!upload;
     const finish=(kind,value)=>{
       if(settled)return;
       settled=true;parts.length=0;
@@ -45,7 +48,15 @@ const EagleAdapter = (() => {
       port=browser.runtime.connect({name:"eagle-api-v1"});
       port.onMessage.addListener(m=>{
         if(settled)return;
-        if(m.kind==="chunk"){
+        if(m.kind==="upload-ack"){
+          if(!upload||uploadDone||m.offset!==uploadOffset){finish("onerror",{code:"image-stream"});return;}
+          if(uploadOffset===details.data.length){uploadDone=true;return;}
+          try{
+            const chunk=details.data.slice(uploadOffset,uploadOffset+EaglePolicy.BLOB_CHUNK_BYTES);
+            const offset=uploadOffset;uploadOffset+=chunk.length;
+            port.postMessage({kind:"upload-chunk",offset,data:chunk});
+          }catch{finish("onerror",{code:"image-stream"});}
+        }else if(m.kind==="chunk"){
           const data=m.data;
           if(!wantsBlob||m.sequence!==nextSequence||m.offset!==length||!(data instanceof ArrayBuffer)||!data.byteLength||data.byteLength>EaglePolicy.BLOB_CHUNK_BYTES||length+data.byteLength>EaglePolicy.BLOB_RESPONSE_LIMIT){
             finish("onerror",{code:"image-stream"});return;
@@ -59,6 +70,7 @@ const EagleAdapter = (() => {
         }else if(m.kind==="progress"){
           if(!wantsBlob)details.onprogress?.({loaded:m.loaded});
         }else if(m.kind==="result"){
+          if(!uploadDone){finish("onerror",{code:"image-stream"});return;}
           if(wantsBlob){
             if(m.response?.length!==length||m.response?.response!==undefined){finish("onerror",{code:"image-stream"});return;}
             try{finish("onload",{status:m.response.status,responseHeaders:m.response.responseHeaders,response:new Blob(parts)});}
@@ -67,7 +79,9 @@ const EagleAdapter = (() => {
         }else finish(m.kind==="timeout"?"ontimeout":m.kind==="abort"?"onabort":"onerror",{code:m.code||null});
       });
       port.onDisconnect.addListener(()=>finish("onerror"));
-      port.postMessage({method:details.method,url:details.url,responseType:details.responseType,timeout:details.timeout,data:details.data});
+      const spec={method:details.method,url:details.url,responseType:details.responseType,timeout:details.timeout};
+      if(upload)port.postMessage({...spec,kind:"upload-start",length:details.data.length});
+      else port.postMessage({...spec,data:details.data});
     }catch{queueMicrotask(()=>finish("onerror"));}
     return {abort:()=>finish("onabort")};
   }

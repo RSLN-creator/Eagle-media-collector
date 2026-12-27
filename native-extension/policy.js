@@ -115,8 +115,27 @@ const EaglePolicy = (() => {
     if(prefix.slice(12,16)!=="IHDR")throw Error("浏览器返回的截图格式无效，未保存");
     return [n(16),n(20)];
   }
+  function edgeCrop(capture,width,height){
+    const v=capture?.viewport,r=capture?.rect,scale=capture?.scale;
+    if(!v||!r||![v.width,v.height,v.clientWidth,v.clientHeight,v.scrollX,v.scrollY,r.x,r.y,r.width,r.height,scale,width,height].every(Number.isFinite)||
+       !Number.isInteger(width)||!Number.isInteger(height)||width<=0||height<=0||width*height>32e6||Math.max(width,height)>8192||scale<.5||scale>4||
+       v.clientWidth>v.width||v.clientHeight>v.height||v.clientWidth<=0||v.clientHeight<=0||
+       Math.abs(width-v.width*scale)>1||Math.abs(height-v.height*scale)>1||
+       r.x<v.scrollX||r.y<v.scrollY||r.x+r.width>v.scrollX+v.clientWidth||r.y+r.height>v.scrollY+v.clientHeight)
+      throw Error("Edge 原帖超出当前可见屏幕或像素尺寸无法核实，请完整显示原帖后截图");
+    const x=Math.ceil((r.x-v.scrollX)*scale),y=Math.ceil((r.y-v.scrollY)*scale);
+    const right=Math.floor((r.x+r.width-v.scrollX)*scale),bottom=Math.floor((r.y+r.height-v.scrollY)*scale);
+    if(x<0||y<0||right>width||bottom>height||right<=x||bottom<=y||(right-x)*(bottom-y)>16e6)
+      throw Error("Edge 截图裁剪范围无法核实，未保存");
+    return {x,y,width:right-x,height:bottom-y};
+  }
   function checkImage(data,capture) {
     const [w,h]=pngDimensions(data);
+    if(capture.viewport){
+      const crop=edgeCrop(capture,Math.round(capture.viewport.width*capture.scale),Math.round(capture.viewport.height*capture.scale));
+      if(w!==crop.width||h!==crop.height)throw Error("Edge 原帖裁剪像素尺寸不匹配，未保存");
+      return true;
+    }
     const expectedW=capture.rect.width*capture.scale,expectedH=capture.rect.height*capture.scale;
     // One device pixel accommodates only the browser's integer raster rounding.
     // Never accept a different viewport, clipped card or changed zoom.
@@ -124,6 +143,6 @@ const EaglePolicy = (() => {
       throw Error("原帖截图尺寸不符（预期约 "+Math.round(expectedW)+"×"+Math.round(expectedH)+"，实际 "+w+"×"+h+"），未保存。请恢复浏览器缩放到 100% 后重试。");
     return true;
   }
-  return Object.freeze({PAGE_HOSTS,API_ORIGIN,FIXTURE_ORIGIN,permittedPage,directCapturePage,request,media,source,geometry,captureOptions,pngDimensions,checkImage,lockKey,RESPONSE_LIMIT,BLOB_RESPONSE_LIMIT,BLOB_CHUNK_BYTES});
+  return Object.freeze({PAGE_HOSTS,API_ORIGIN,FIXTURE_ORIGIN,permittedPage,directCapturePage,request,media,source,geometry,captureOptions,edgeCrop,pngDimensions,checkImage,lockKey,REQUEST_LIMIT,RESPONSE_LIMIT,BLOB_RESPONSE_LIMIT,BLOB_CHUNK_BYTES});
 })();
 if(typeof module!=="undefined")module.exports=EaglePolicy;

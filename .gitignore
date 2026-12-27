@@ -29,3 +29,5 @@ native-extension/dist/
 
 # Local native-extension test bytecode.
 native-extension/__pycache__/
+
+native-extension/dist-edge/

@@ -379,12 +379,15 @@
     if(!article?.isConnected||document.querySelector(".eagle-panel-mask"))throw Error(actionText("请关闭设置/分类浮层后再截图","Close overlays before capture"));
     const card=article.getBoundingClientRect();
     if(!nativeTranslationOnly(getComputedStyle(article)))throw Error(actionText("原帖旋转或变形，无法安全截图","Transformed post geometry cannot be verified"));
-    const doc=document.documentElement;
+    const doc=document.documentElement,edge=typeof EaglePlatform!=="undefined"&&EaglePlatform.chromium;
     const capture=EaglePolicy.geometry({
       left:card.left,top:card.top,right:card.right,bottom:card.bottom,
-      scrollX:window.scrollX,scrollY:window.scrollY,viewportWidth:doc.clientWidth,viewportHeight:doc.clientHeight,documentHeight:Math.max(doc.scrollHeight,document.body?.scrollHeight||0),allowBelow:true,
+      scrollX:window.scrollX,scrollY:window.scrollY,viewportWidth:doc.clientWidth,viewportHeight:doc.clientHeight,documentHeight:Math.max(doc.scrollHeight,document.body?.scrollHeight||0),allowBelow:!edge,
       scale:devicePixelRatio,visualScale:visualViewport?.scale??1,visualX:visualViewport?.offsetLeft??0,visualY:visualViewport?.offsetTop??0
     });
+    if(edge)capture.viewport={width:innerWidth,height:innerHeight,clientWidth:doc.clientWidth,clientHeight:doc.clientHeight,scrollX:window.scrollX,scrollY:window.scrollY};
+    // Firefox's vertically long article may extend below the viewport; Edge
+    // refuses it above, because its native API can capture only visible pixels.
     // A vertically long article may extend below the viewport, provided its
     // full horizontal width and starting edge are visible, document bounds
     // are valid, all outside paints and non-document ancestors are checked.
@@ -429,8 +432,9 @@
     }
   }
   function nativeMatch(selection,capture){return !nativeVerificationError(selection,capture);}
+  let nativeTransfer=null;
   async function measureNative(selection){
-    nativeSelection=null;
+    nativeTransfer=null;nativeSelection=null;
     let article=null;
     if(selection?.intent){
       const stored=nativeInlineIntent;nativeInlineIntent=null;
@@ -567,7 +571,7 @@
     try{
       if(message.kind==="native-settings"){openSettingsPanel(collectPostArticles()[0]||null);return Promise.resolve(true);}
       if(message.kind==="native-error"){
-        nativeSelection=null;nativeInlineIntent=null;
+        nativeTransfer=null;nativeSelection=null;nativeInlineIntent=null;
         const token=typeof message.token==="string"?message.token:null;
         // Background retains the precise reason in the toolbar. Only a
         // generic actionable description enters the X page (no folder paths).
@@ -616,6 +620,28 @@
       if(message.kind==="native-verify"){
         if(nativeSelection?.token!==message.token)return Promise.resolve(false);
         const error=nativeVerificationError(nativeSelection,message.capture);return Promise.resolve(error?{error}:true);
+      }
+      if(message.kind==="native-submit-start"){
+        if(typeof EaglePlatform==="undefined"||!EaglePlatform.chromium||nativeTransfer||
+           nativeSelection?.token!==message.token||!nativeMatch(nativeSelection,message.capture)||
+           !Number.isSafeInteger(message.length)||message.length<=8*1024*1024||message.length>EaglePolicy.REQUEST_LIMIT)return Promise.resolve({ok:false});
+        const transfer={token:message.token,capture:message.capture,length:message.length,offset:0,parts:[]};
+        nativeTransfer=transfer;
+        setTimeout(()=>{if(nativeTransfer===transfer)nativeTransfer=null;},Math.max(0,nativeSelection.expires-Date.now()));
+        return Promise.resolve({ok:true,offset:0});
+      }
+      if(message.kind==="native-submit-part"){
+        const t=nativeTransfer;
+        if(!t||t.token!==message.token||nativeSelection?.token!==t.token||Date.now()>nativeSelection.expires||
+           message.offset!==t.offset||typeof message.data!=="string"||!message.data.length||
+           message.data.length>EaglePolicy.BLOB_CHUNK_BYTES||t.offset+message.data.length>t.length){nativeTransfer=null;return Promise.resolve({ok:false});}
+        t.parts.push(message.data);t.offset+=message.data.length;
+        return Promise.resolve({ok:true,offset:t.offset});
+      }
+      if(message.kind==="native-submit-finish"){
+        const t=nativeTransfer;nativeTransfer=null;
+        if(!t||t.token!==message.token||t.offset!==t.length)return Promise.resolve({ok:false,error:"Incomplete native screenshot transfer"});
+        return acceptNative({token:t.token,capture:t.capture,data:t.parts.join("")}).catch(error=>({ok:false,error:String(error?.message||error)}));
       }
       if(message.kind==="native-submit")return acceptNative(message).catch(error=>({ok:false,error:String(error?.message||error)}));
     }catch(error){return Promise.resolve({error:String(error?.message||error)});}

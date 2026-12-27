@@ -1,8 +1,8 @@
 /* Extension-private cross-tab archive coordinator (no page Web Locks). */
 "use strict";
 class EagleArchiveLocks {
-  constructor(validate,{limit=64}={}){
-    this.validate=validate;this.limit=limit;this.count=0;this.entries=new Map();this.blocked=new Set();
+  constructor(validate,{limit=64,journal=null}={}){
+    this.validate=validate;this.limit=limit;this.journal=journal;this.count=0;this.entries=new Map();this.blocked=new Set();
   }
   attach(port){
     let job=null,closed=false;
@@ -35,12 +35,17 @@ class EagleArchiveLocks {
         if(!job)return;
         const entry=this.entries.get(job.key);
         if(!entry||entry.active!==job){fail("归档锁不属于此操作");return;}
-        const key=job.key;entry.active=null;job=null;this.count--;
-        post({kind:"released"});
-        // Error/disconnect may follow an accepted create with a lost receipt.
-        // Refuse queued/automatic retries rather than silently create duplicates.
-        if(message.success!==true){this.ambiguous(key,entry);return;}
-        this.advance(key,entry);
+        const current=job,key=job.key;
+        if(current.releasing)return;current.releasing=true;
+        const finish=success=>{
+          if(job!==current||entry.active!==current)return;
+          entry.active=null;job=null;this.count--;
+          if(success)post({kind:"released"});else if(message.success===true)fail("归档状态未确认，请核对 Eagle 目录");else post({kind:"released"});
+          if(!success){this.ambiguous(key,entry);return;}
+          this.advance(key,entry);
+        };
+        if(message.success===true&&this.journal)this.journal.release(key).then(()=>finish(true),()=>finish(false));
+        else finish(message.success===true);
       }
     });
   }
@@ -52,8 +57,16 @@ class EagleArchiveLocks {
   advance(key,entry){
     if(entry.active)return;
     if(!entry.queue.length){this.entries.delete(key);return;}
-    const job=entry.queue.shift();entry.active=job;
-    if(!job.post({kind:"granted"})){entry.active=null;this.count--;this.ambiguous(key,entry);}
+    const current=entry.active=entry.queue.shift();
+    const grant=()=>{
+      if(entry.active!==current)return;
+      if(!current.post({kind:"granted"})){entry.active=null;this.count--;this.ambiguous(key,entry);}
+    };
+    if(this.journal)this.journal.reserve(key).then(grant,()=>{
+      if(entry.active!==current)return;
+      current.post({kind:"error",error:"上一轮归档状态未确认，请核对 Eagle 目录后重新加载扩展"});
+      entry.active=null;this.count--;this.ambiguous(key,entry);
+    });else grant();
   }
 }
 if(typeof module!=="undefined")module.exports=EagleArchiveLocks;

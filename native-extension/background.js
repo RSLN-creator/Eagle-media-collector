@@ -35,7 +35,8 @@ async function streamOriginalBlob(res,sendChunk,signal){
   }finally{try{reader.releaseLock();}catch{}}
 }
 const menuIds = {snapshot:"eagle-native-snapshot"};
-const archiveLocks=new EagleArchiveLocks(EaglePolicy.lockKey);
+const edgePlatform=typeof EaglePlatform!=="undefined"&&EaglePlatform.chromium;
+const archiveLocks=new EagleArchiveLocks(EaglePolicy.lockKey,edgePlatform?{journal:new EagleEdgeArchiveJournal(browser.storage.session)}:{});
 const menuPatterns = [...EaglePolicy.PAGE_HOSTS].map(host=>"https://"+host+"/*");
 if(EaglePolicy.FIXTURE_ORIGIN)menuPatterns.push(EaglePolicy.FIXTURE_ORIGIN.replace(/:\d+$/,"")+"/*");
 async function initMenus(){
@@ -50,8 +51,10 @@ browser.runtime.onConnect.addListener(port=>{
   if(!contentSender(sender)){port.disconnect();return;}
   if(port.name==="eagle-archive-lock-v1"){archiveLocks.attach(port);return;}
   if(port.name!=="eagle-api-v1"){port.disconnect();return;}
-  let used=false,closed=false,controller=new AbortController();
-  port.onDisconnect.addListener(()=>{closed=true;controller.abort();});
+  let used=false,closed=false,controller=new AbortController(),upload=null,uploadTimer=null;
+  const edge=typeof EaglePlatform!=="undefined"&&EaglePlatform.chromium;
+  function clearUpload(){clearTimeout(uploadTimer);uploadTimer=null;upload=null;}
+  port.onDisconnect.addListener(()=>{closed=true;controller.abort();clearUpload();inFlight.delete(port);blobReads.delete(port);});
   const send=value=>{if(!closed)try{port.postMessage(value);}catch{}};
   let ack=null;
   function sendChunk(sequence,offset,data){
@@ -66,13 +69,33 @@ browser.runtime.onConnect.addListener(port=>{
       catch(error){cleanup();reject(error);}
     });
   }
+  const uploadError=()=>{
+    used=true;clearUpload();inFlight.delete(port);controller.abort();
+    send({kind:"error",code:"image-stream"});
+  };
   port.onMessage.addListener(async message=>{
     if(closed)return;
     if(used){if(ack&&message?.kind==="ack"&&message.sequence===ack.sequence&&message.received===ack.received)ack.complete();return;}
+    if(edge&&message?.kind==="upload-start"){
+      if(upload||message.method!=="POST"||message.url!==EaglePolicy.API_ORIGIN+"/api/item/addFromURL"||
+         !Number.isSafeInteger(message.length)||message.length<=8*1024*1024||message.length>EaglePolicy.REQUEST_LIMIT||inFlight.size>=16){uploadError();return;}
+      // Reserve a bounded slot before accepting any string parts. This is
+      // only transport: the full existing policy validates before any POST.
+      inFlight.add(port);upload={spec:{method:message.method,url:message.url,responseType:message.responseType,timeout:message.timeout},length:message.length,offset:0,parts:[]};
+      uploadTimer=setTimeout(uploadError,30000);send({kind:"upload-ack",offset:0});return;
+    }
+    if(upload){
+      if(message?.kind!=="upload-chunk"||message.offset!==upload.offset||typeof message.data!=="string"||
+         !message.data.length||message.data.length>EaglePolicy.BLOB_CHUNK_BYTES||upload.offset+message.data.length>upload.length){uploadError();return;}
+      upload.parts.push(message.data);upload.offset+=message.data.length;
+      send({kind:"upload-ack",offset:upload.offset});
+      if(upload.offset!==upload.length)return;
+      message={...upload.spec,data:upload.parts.join("")};clearUpload();
+    }
     used=true;let timer,timedOut=false;
     try{
       const req=EaglePolicy.request(message);
-      if(inFlight.size>=16)throw Error("Collector queue full");
+      if(!inFlight.has(port)&&inFlight.size>=16)throw Error("Collector queue full");
       if(req.blob){if(blobReads.size>=2)throw sizeError("image-busy");blobReads.add(port);}
       inFlight.add(port);
       timer=setTimeout(()=>{timedOut=true;controller.abort();},req.timeout);
@@ -105,10 +128,31 @@ browser.runtime.onConnect.addListener(port=>{
   });
 });
 const captures=new Set(),pendingReceipts=new Map(),latestByTab=new Map();
+// Persist only opaque tokens, tab IDs, timestamps and state, never pixels,
+// source, folder or name. A dormant MV3 worker can receive a late receipt.
+const edgeReceiptReady=edgePlatform?browser.storage.session.get("eaglePendingReceiptsV1").then(value=>{
+  const rows=value.eaglePendingReceiptsV1??[];
+  if(!Array.isArray(rows)||rows.length>64)throw Error("Invalid screenshot receipt journal");
+  for(const [token,record] of rows){
+    if(typeof token!=="string"||!Number.isInteger(record?.tabId)||!Number.isFinite(record.at)||
+       !["awaiting","submitted"].includes(record.state)||Date.now()-record.at>180000)continue;
+    pendingReceipts.set(token,record);
+    const older=pendingReceipts.get(latestByTab.get(record.tabId));
+    if(!older||record.at>=older.at)latestByTab.set(record.tabId,token);
+  }
+}):Promise.resolve();
+edgeReceiptReady.catch(()=>{});
+let receiptSaveTail=Promise.resolve();
+function persistEdgeReceipts(){
+  if(!edgePlatform)return Promise.resolve();
+  const write=receiptSaveTail.then(()=>edgeReceiptReady).then(()=>browser.storage.session.set({eaglePendingReceiptsV1:[...pendingReceipts.entries()]}));
+  receiptSaveTail=write.catch(()=>{});return write;
+}
 async function activeUnchanged(tab){
   const [current]=await browser.tabs.query({active:true,windowId:tab.windowId});
   const win=await browser.windows.get(tab.windowId);
-  return win.focused&&current?.id===tab.id&&(!current.url||current.url===tab.url);
+  const edge=typeof EaglePlatform!=="undefined"&&EaglePlatform.chromium;
+  return win.focused&&current?.id===tab.id&&(edge?current.url===tab.url&&EaglePolicy.permittedPage(current.url):(!current.url||current.url===tab.url));
 }
 async function badge(tabId,text,title){
   try{await browser.action.setBadgeText({tabId,text});await browser.action.setTitle({tabId,title});}catch{}
@@ -162,7 +206,7 @@ async function captureSnapshot(tab,selection){
     }
     const current=()=>!interrupted&&activeUnchanged(tab);
     if(!await current())throw Error("标签页已变化，未截图，请重试");
-    const send=(kind,extra={})=>browser.tabs.sendMessage(tab.id,{kind,...extra},{frameId:0});
+    const send=(kind,extra={})=>browser.tabs.sendMessage(tab.id,{kind,...extra},typeof EaglePlatform!=="undefined"&&EaglePlatform.chromium&&selection.documentId?{documentId:selection.documentId}:{frameId:0});
     // The browser native menu/command/toolbar grants activeTab. A trusted
     // in-page button can reuse that grant or the user's explicit optional
     // capture authorization. Never request permissions from this path.
@@ -171,7 +215,8 @@ async function captureSnapshot(tab,selection){
     token=measured.token;
     if(!await current()||interrupted)throw Error("标签页已变化，未截图，请重试");
     const zoom=await browser.tabs.getZoom(tab.id);
-    const captureOptions=EaglePolicy.captureOptions(measured.capture,zoom);
+    const edge=typeof EaglePlatform!=="undefined"&&EaglePlatform.chromium;
+    const captureOptions=edge?{format:"png"}:EaglePolicy.captureOptions(measured.capture,zoom);
     if(!await current()||interrupted)throw Error("标签页或缩放已变化，未截图，请重试");
     let data;stage="capture";
     try{data=await browser.tabs.captureVisibleTab(tab.windowId,captureOptions);}
@@ -184,31 +229,59 @@ async function captureSnapshot(tab,selection){
       }
       throw Error("浏览器原生截图失败，未保存；请关闭弹层或恢复 100% 缩放后重试。");
     }
-    stage="verification";EaglePolicy.checkImage(data,measured.capture);
+    stage="verification";
+    if(edge){
+      let full=data;data=null;
+      try{
+        if(!await current()||interrupted)throw Error("标签页已变化，未截图");
+        data=await edgeCropVisiblePNG(full,measured.capture);
+      }finally{full=null;}
+    }
+    EaglePolicy.checkImage(data,measured.capture);
     if(Math.abs(await browser.tabs.getZoom(tab.id)-zoom)>.00001)throw Error("截图期间页面缩放已变化，未保存，请重试");
     if(!await current()||interrupted)throw Error("标签页已变化，未截图，请重试");
     const verified=await send("native-verify",{token,capture:measured.capture});
     if(verified!==true||!await current()||interrupted)throw Error(verified?.error||"原帖位置已变化，请重新截图");
+    if(edge){
+      await edgeReceiptReady;
+      for(const [key,value] of pendingReceipts)if(Date.now()-value.at>180000)pendingReceipts.delete(key);
+      if(pendingReceipts.size>=64)throw Error("Screenshot receipt queue full");
+      if(!await current()||interrupted)throw Error("Tab changed before screenshot submission");
+    }
     const record={tabId:tab.id,at:Date.now(),state:"awaiting"};
     pendingReceipts.set(token,record);latestByTab.set(tab.id,token);
+    if(edge)await persistEdgeReceipts();
     setTimeout(()=>{
       if(pendingReceipts.get(token)!==record)return;
       pendingReceipts.delete(token);
+      if(edge)persistEdgeReceipts().catch(()=>{});
       if(latestByTab.get(tab.id)===token)badge(tab.id,"?","快照入库尚未确认，请到 Eagle 查看");
     },180000);
     stage="submit";
-    const result=await send("native-submit",{token,capture:measured.capture,data});
+    let result;
+    if(edge&&data.length>8*1024*1024){
+      const initial=await send("native-submit-start",{token,capture:measured.capture,length:data.length});
+      if(!initial?.ok||initial.offset!==0)throw Error("Screenshot transfer refused");
+      for(let offset=0;offset<data.length;){
+        if(!await current()||interrupted)throw Error("Screenshot transfer interrupted");
+        const part=data.slice(offset,offset+EaglePolicy.BLOB_CHUNK_BYTES);
+        const ack=await send("native-submit-part",{token,offset,data:part});
+        offset+=part.length;
+        if(!ack?.ok||ack.offset!==offset)throw Error("Incomplete screenshot transfer");
+      }
+      result=await send("native-submit-finish",{token});
+    }else result=await send("native-submit",{token,capture:measured.capture,data});
     if(!result?.ok){
       if(["baseline","archive","submit"].includes(result?.stage))stage=result.stage;
       throw Error(result?.error||"Eagle 未接受截图");
     }
     if(result.state!=="submitted")throw Error("快照状态未知，未确认入库");
     if(pendingReceipts.has(token)&&record.state==="awaiting"){
-      record.state="submitted";await badge(tab.id,"…","快照入库中，尚未确认");
+      record.state="submitted";if(edge)persistEdgeReceipts().catch(()=>{});await badge(tab.id,"…","快照入库中，尚未确认");
     }
     return {ok:true,state:"submitted"};
   }catch(error){
-    if(token)pendingReceipts.delete(token);
+    if(token){pendingReceipts.delete(token);if(typeof EaglePlatform!=="undefined"&&EaglePlatform.chromium)persistEdgeReceipts().catch(()=>{});}
     const text=String(error?.message||"原生截图失败，请重新尝试").slice(0,240);
     await notify(tab,text,token||null,error?.nativeReason||null,stage);return {error:text};
   }finally{
@@ -225,17 +298,21 @@ function contentSender(sender){
 browser.runtime.onMessage.addListener((message,sender)=>{
   if(!contentSender(sender))return undefined;
   if(message.kind==="native-inline-request"&&typeof message.intent==="string"&&/^[a-f0-9-]{36}$/i.test(message.intent)){
-    return captureSnapshot({...sender.tab,url:sender.url},{intent:message.intent});
+    return captureSnapshot({...sender.tab,url:sender.url},{intent:message.intent,documentId:sender.documentId});
   }
   if(message.kind==="native-terminal"&&["receipt","unconfirmed"].includes(message.state)&&typeof message.token==="string"){
+    return (async()=>{
+    if(edgePlatform){try{await edgeReceiptReady;}catch{return false;}}
     const record=pendingReceipts.get(message.token);
-    if(!record||record.tabId!==sender.tab.id)return undefined;
+    if(!record||record.tabId!==sender.tab.id||Date.now()-record.at>180000)return false;
     pendingReceipts.delete(message.token);record.state=message.state;
+    if(edgePlatform)persistEdgeReceipts().catch(()=>{});
     if(latestByTab.get(record.tabId)===message.token){
       badge(record.tabId,message.state==="receipt"?"✓":"?",String(message.text||"快照状态").slice(0,500));
       if(message.state==="receipt")setTimeout(()=>{if(latestByTab.get(record.tabId)===message.token){latestByTab.delete(record.tabId);browser.action.setBadgeText({tabId:record.tabId,text:""}).catch(()=>{});}},7000);
     }
-    return Promise.resolve(true);
+    return true;
+    })();
   }
   return undefined;
 });

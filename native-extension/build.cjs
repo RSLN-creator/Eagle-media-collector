@@ -3,7 +3,8 @@
  * canonical userscript. Fail if any expected source anchor has changed. */
 const fs=require("node:fs"),path=require("node:path");
 const root=path.resolve(__dirname,".."),src=path.join(root,"native-extension");
-const dist=path.join(src,"dist");
+const edge=process.argv.includes("--edge");
+const dist=path.join(src,edge?"dist-edge":"dist");
 fs.mkdirSync(dist,{recursive:true});
 const read=f=>fs.readFileSync(f,"utf8").replace(/\r\n/g,"\n");
 let code=read(path.join(root,"save-twitter-media-to-eagle.user.js"));
@@ -90,6 +91,9 @@ once('    if (status.classList.contains("show-error")) collageResultTimer = setT
 // A complete exact-source V2 baseline precedes the existing V1 write.
 // An unsupported read never changes the write path or existing receipt logic.
 once('    const routedBySource = new Map();','    await nativePrepareExactReceipt(plans,saveStatus,excludedKeys,expectedEpoch);\n    if(library.epoch!==expectedEpoch){btn.classList.remove("eagle-busy");preview.status("Eagle 已切换库，请重新选择后保存",3000,"failed");return;}\n    const routedBySource = new Map();');
+// A very large Edge import can be accepted without a verified receipt.
+// Never present acceptance as saved, and do not encourage a duplicate write.
+once('      const timedOut = () => done("拼图状态未确认，请到 Eagle 查看",true);','      const timedOut=()=>done(typeof EaglePlatform!=="undefined"&&EaglePlatform.chromium&&target.url.length>64*1024*1024?"超大拼图已受理，入库未确认；请先查看 Eagle，勿重复提交":"拼图状态未确认，请到 Eagle 查看",true);');
 // Native camera is independent from original-media saves.
 code=code.replaceAll('.eagle-bar-btn:not(.eagle-gear)', '.eagle-bar-btn:not(.eagle-gear):not(.eagle-native-snapshot)');
 once('    catchVideo: true,','    showNativeScreenshotIcon: true,\n    catchVideo: true,');
@@ -161,11 +165,25 @@ once("\n})();\n",'}).catch(()=>console.warn("[Eagle] native collector startup bl
 // is the manifest, not the separate stable userscript release.
 if((code.match(/EagleAdapter\.subscribe\(/g)||[]).length!==1||code.indexOf("EagleAdapter.subscribe(")<code.indexOf("let syncTimer = null;"))throw Error("Metadata subscription missing or too early");
 if(code.includes("nativeQuickActions(")||code.includes("const snapshotBtn="))throw Error("Settings quick actions unexpectedly retained");
-fs.writeFileSync(path.join(dist,"collector.js"),code);
-for(const f of ["manifest.json","policy.js","archive-lock.js","adapter.js","observer.js","background.js","options.html","options.js","migration.js"])
-  fs.writeFileSync(path.join(dist,f),read(path.join(src,f)));
+const edgeAPI=text=>edge?text.replace(/\bbrowser\./g,"EagleBrowser."):text;
+fs.writeFileSync(path.join(dist,"collector.js"),edgeAPI(code));
+for(const f of ["manifest.json","policy.js","archive-lock.js","adapter.js","observer.js","background.js","options.html","options.js","migration.js"]){
+  let text=read(path.join(src,f));
+  if(edge&&f==="manifest.json"){
+    const manifest=JSON.parse(text);delete manifest.browser_specific_settings;
+    manifest.name="Eagle X Collector – Edge Preview";manifest.description="Independent X media collector and native visible-post screenshots for Microsoft Edge.";
+    manifest.minimum_chrome_version="148";manifest.message_serialization="structured_clone";
+    manifest.permissions=manifest.permissions.map(p=>p==="menus"?"contextMenus":p);
+    manifest.background={service_worker:"edge-worker.js"};
+    manifest.content_scripts.find(x=>x.world==="ISOLATED").js.unshift("edge-platform.js");
+    text=JSON.stringify(manifest,null,2)+"\n";
+  }else if(edge&&f==="options.html")text=text.replace("Firefox/Zen","Edge").replace('<p id="capture-permission-status"','<p>Edge 原帖截图仅限当前完整可见的卡片，不滚动、不自绘；无法核实设备像素、遮挡或边界时不会保存。</p><p id="capture-permission-status"').replace('<script src="migration.js">','<script src="edge-platform.js"></script><script src="migration.js">');
+  else if(["adapter.js","background.js","options.js"].includes(f))text=edgeAPI(text);
+  fs.writeFileSync(path.join(dist,f),text);
+}
+if(edge)for(const f of ["edge-platform.js","edge-capture.js","edge-worker.js","edge-session.js"])fs.writeFileSync(path.join(dist,f),read(path.join(src,f)));
 fs.writeFileSync(path.join(dist,"LICENSE"),read(path.join(root,"LICENSE")));
 fs.writeFileSync(path.join(dist,"README.md"),read(path.join(src,"README.md")));
 fs.writeFileSync(path.join(dist,"PARITY.md"),read(path.join(src,"PARITY.md")));
 fs.writeFileSync(path.join(dist,"ATTRIBUTION.txt"),"Derived from Save Twitter/X Media to Eagle (Frostleaf0929), MIT; see LICENSE.\nRSLN-creator fork. Independent preview; not an Eagle or X official extension.\nNo official Eagle extension code is included.\n");
-console.log("Independent Firefox/Zen preview generated in "+dist);
+console.log("Independent "+(edge?"Edge MV3":"Firefox/Zen")+" preview generated in "+dist);
