@@ -1,0 +1,119 @@
+/* Native extension only: fixed center status, full cached thumbnails and four
+   restrained settings groups. Keep the stable userscript unmodified. */
+.eagle-save-preview,.eagle-native-toast,.eagle-collage-result.show-error{
+  left:50%;right:auto;top:auto;
+  transform:translateX(-50%);box-sizing:border-box;
+  bottom:calc(5vh + var(--eagle-notice-offset,0px));
+  bottom:calc(5dvh + var(--eagle-notice-offset,0px));
+}
+.eagle-save-preview{
+  width:max-content;max-width:min(300px,calc(100vw - 16px));padding:5px;
+  transform:translate(-50%,5px);
+  transition:opacity .16s ease,transform .16s ease,visibility 0s linear .16s;
+}
+.eagle-save-preview.show{transform:translate(-50%,0);transition-delay:0s;}
+@media (prefers-reduced-motion:reduce){.eagle-save-preview,.eagle-save-preview.show{transition:none;transform:translateX(-50%);}}
+.eagle-native-toast{min-width:40px;}
+.eagle-native-toast-open{
+  position:absolute;inset:0;pointer-events:auto;cursor:pointer;
+  border:0;background:transparent;border-radius:12px;padding:0;
+}
+.eagle-native-toast-open:focus-visible{outline:2px solid #1d9bf0;outline-offset:2px;}
+/* First-use help floats outside the fixed card; later failures remain a
+   single cross with a safe hover/focus diagnostic. */
+.eagle-native-permission-tip{
+  position:absolute;bottom:calc(100% + 4px);left:50%;transform:translateX(-50%);
+  width:max-content;max-width:min(234px,calc(100vw - 16px));
+  padding:5px 8px;border-radius:8px;color:#fff;background:#303030;font:12px/1.4 system-ui,sans-serif;text-align:center;white-space:normal;
+}
+.eagle-native-toast[data-preview-state="failed"] .eagle-sp-cue{pointer-events:auto;cursor:help;}
+.eagle-native-toast[data-preview-state="failed"] .eagle-sp-cue:focus-visible{outline:2px solid #1d9bf0;outline-offset:2px;border-radius:3px;}
+.eagle-native-generic-icon{display:grid;place-items:center;width:100%;height:100%;color:#9fb0bf;}
+.eagle-native-generic-icon svg{width:20px;height:20px;fill:currentColor;}
+.eagle-native-snapshot-pixels{display:block;width:100%;height:100%;overflow:hidden;}
+
+.eagle-sp-thumbs{gap:2px;flex-wrap:nowrap;min-height:0;padding:0;}
+.eagle-sp-thumb,.eagle-sp-thumb.single{
+  box-sizing:border-box;padding:0;flex:0 0 auto;min-width:0;width:58px;height:58px;
+  border-radius:0;overflow:visible;background:transparent;
+}
+.eagle-sp-thumb[data-placeholder="true"]{background:#1e2730;}
+/* Later images perch just over the previous tile. The amount is computed
+   from actual widths so narrow portrait slivers remain readable. Native
+   screenshot's single tile stays rectangular with full captured pixels. */
+.eagle-save-preview:not(.eagle-native-toast) .eagle-sp-thumb{border-radius:6px;overflow:hidden;z-index:1;}
+.eagle-save-preview:not(.eagle-native-toast) .eagle-sp-thumb + .eagle-sp-thumb{margin-left:0;box-shadow:-2px 0 5px rgba(0,0,0,.20);}
+
+.eagle-sp-thumb :is(img,canvas){width:100%;height:100%;object-fit:contain;}
+.eagle-sp-more{margin-left:0;flex:0 0 auto;}
+/* Exactly one centered cue: the loading dash and terminal icons share a
+   14px slot; neither the result nor long attribution can widen the card. */
+.eagle-sp-origin{max-inline-size:100%;margin-top:3px;}
+.eagle-sp-footer{position:relative;display:grid;place-items:center;min-width:14px;height:14px;margin-top:1px;}
+.eagle-sp-footer .eagle-sp-status:empty{grid-area:1/1;margin:0;}
+.eagle-sp-cue{grid-area:1/1;position:relative;display:block;width:14px;height:14px;visibility:hidden;}
+.eagle-sp-cue svg{position:absolute;inset:0;width:100%;height:100%;opacity:0;}
+.eagle-sp-announcement{
+  position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;
+}
+.eagle-save-preview:not([data-preview-state="pending"]) .eagle-sp-status{visibility:hidden;}
+.eagle-save-preview:not([data-preview-state="pending"]) .eagle-sp-status::after{animation:none;}
+.eagle-save-preview[data-preview-state="confirmed"] .eagle-sp-cue,
+.eagle-save-preview[data-preview-state="failed"] .eagle-sp-cue,
+.eagle-save-preview[data-preview-state="duplicate"] .eagle-sp-cue{visibility:visible;}
+.eagle-save-preview[data-preview-state="confirmed"] .eagle-sp-cue{color:#00ba7c;}
+.eagle-save-preview[data-preview-state="confirmed"] .eagle-sp-spin{animation:eagle-preview-spin-once .45s linear 1 both;}
+.eagle-save-preview[data-preview-state="confirmed"] .eagle-sp-check{animation:eagle-preview-check-in .15s ease .45s 1 both;}
+.eagle-save-preview[data-preview-state="failed"] .eagle-sp-cue{color:#f4212e;}
+.eagle-save-preview[data-preview-state="failed"] .eagle-sp-cross,
+.eagle-save-preview[data-preview-state="duplicate"] .eagle-sp-duplicate{opacity:1;}
+.eagle-save-preview[data-preview-state="duplicate"] .eagle-sp-cue{color:#b8c8d2;}
+@keyframes eagle-preview-spin-once{0%{transform:rotate(0deg);opacity:1;}90%{opacity:1;}100%{transform:rotate(360deg);opacity:0;}}
+@keyframes eagle-preview-check-in{from{opacity:0;transform:scale(.75);}to{opacity:1;transform:scale(1);}}
+@media (prefers-reduced-motion:reduce){
+  .eagle-save-preview[data-preview-state="confirmed"] .eagle-sp-spin{animation:none;opacity:0;}
+  .eagle-save-preview[data-preview-state="confirmed"] .eagle-sp-check{animation:none;opacity:1;}
+}
+.eagle-collage-result.show-error{width:32px;height:32px;padding:0;display:grid;place-items:center;}
+.eagle-collage-failure-mark{color:#f4212e;font:700 21px/1 system-ui,sans-serif;}
+.eagle-collage-stage{
+  box-sizing:border-box;min-height:min(220px,40vh);min-height:min(220px,40dvh);
+  max-height:none;overflow:visible;
+}
+.eagle-collage-stage canvas{
+  min-width:0;min-height:0;max-width:100%;
+  max-height:min(58vh,max(80px,calc(100vh - 180px)));
+  max-height:min(58dvh,max(80px,calc(100dvh - 180px)));
+  width:auto;height:auto;object-fit:contain;border-radius:0;
+}
+/* A mild tint is a group affordance, not a new decoration. Existing theme
+   tokens continue to determine text and interactive controls. */
+.eagle-settings .eagle-settings-group[data-section="capture"]{background:#f3f8fc;border-color:#dbe7f1;}
+.eagle-settings .eagle-settings-group[data-section="organize"]{background:#f3f8f4;border-color:#dae9e0;}
+.eagle-settings .eagle-settings-group[data-section="names"]{background:#f8f5fc;border-color:#e7dff1;}
+.eagle-settings .eagle-settings-group[data-section="notes"]{background:#fbf8f1;border-color:#eee4d4;}
+.eagle-panel.eagle-settings.eagle-theme-dark .eagle-settings-group[data-section="capture"]{background:#18242e;border-color:#354653;}
+.eagle-panel.eagle-settings.eagle-theme-dark .eagle-settings-group[data-section="organize"]{background:#18271f;border-color:#34493b;}
+.eagle-panel.eagle-settings.eagle-theme-dark .eagle-settings-group[data-section="names"]{background:#251f2d;border-color:#463c52;}
+.eagle-panel.eagle-settings.eagle-theme-dark .eagle-settings-group[data-section="notes"]{background:#29241b;border-color:#514631;}
+@media (forced-colors:active){
+   .eagle-panel.eagle-settings .eagle-settings-group[data-section],.eagle-panel.eagle-settings.eagle-theme-dark .eagle-settings-group[data-section]{background:Canvas;border-color:CanvasText;}
+}
+
+/* Native X uses the same restrained brand disk around its actions; state
+   foreground colors (saved, busy, failed) remain independent. */
+.eagle-bar-btn:hover::before,.eagle-bar-btn:focus-visible::before{
+  background-color:rgba(29,155,240,.10);
+  background-color:var(--eagle-native-hover-bg,color-mix(in srgb,var(--x-fg-brand,#1D9BF0) 10%,transparent));
+}
+
+/* A floating action leaves immediately on scroll or invalid hit; it is not
+   a sticky notification. Show may fade in, never linger while hidden. */
+.eagle-quote-fab:not(.show),.eagle-collage-fab:not(.show){
+  transition:none;opacity:0;visibility:hidden;pointer-events:none;
+}
+/* Four equally sized disclosure headers; content grows only when opened. */
+.eagle-settings .eagle-section-title{
+  box-sizing:border-box;min-block-size:44px;padding:12px 14px;text-wrap:balance;
+}
+.eagle-settings .eagle-section-content .txt{min-inline-size:0;overflow-wrap:break-word;}
