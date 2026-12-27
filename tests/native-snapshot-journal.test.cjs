@@ -17,3 +17,14 @@ test("native exact screenshot type and canonical bare URL; photo ordinal, collag
  for(const bad of [{...row,name:"ordinary PNG"},{...row,name:row.name.replace("原帖快照","可见内容快照")},{...row,name:row.name.replace("原帖快照","拼图")},{...row,url:row.url+"/photo/1"},{...row,url:row.url.replace("101","102")},{...row,isDeleted:true},{...row,ext:"jpg"},{...row,name:row.name.replace("101","102")}])assert.equal(ctx.marker(bad,{id:"101"}),false);
  assert.equal(ctx.marker({...row,name:"Renamed native screenshot",annotation:"原帖快照 / Native post screenshot\nSource: "+row.url},{id:"101"}),true);
 });
+
+test("real hard-delete V1 500 is absence only after complete same-library V2 exact-ID zero; failure and library switch remain unknown",async()=>{
+ const src=fs.readFileSync(path.join(__dirname,"../native-extension/native-snapshot-state.js"),"utf8"),start=src.indexOf("  function nativeNativeSnapshotSource("),end=src.indexOf("  async function nativeLookupScreenshot("),v2=fs.readFileSync(path.join(__dirname,"../native-extension/native-v2-receipts.js"),"utf8"),lib={identity:"fixture",epoch:4,identityMode:"v2"};
+ let response,swap=false,called=[];const ctx={library:lib,EaglePolicy:require("../native-extension/policy.js"),statusIdOfUrl:u=>u.match(/status\/(\d+)/)?.[1],ensureCurrentLibrary:async()=>{if(swap&&called.length>=2)lib.epoch=5;},apiGet:async url=>{called.push(url);if(url.startsWith("/api/item/info"))throw Error("HTTP 500");if(response instanceof Error)throw response;return response;}};vm.createContext(ctx);vm.runInContext(v2.slice(v2.indexOf("  function nativeV2Rows("),v2.indexOf("  function nativeV2LibraryMatches("))+src.slice(start,end)+"\nthis.verify=nativeVerifyScreenshotID;",ctx);
+ const query=rows=>({status:"success",data:{data:rows,total:rows.length}}),run=()=>ctx.verify("id",{id:"101"},4,"fixture",true);
+ response=query([]);assert.equal((await run()).state,"absent");assert.match(called[1],/id=id&fields=/);
+ response=Error("timeout");called=[];assert.equal((await run()).state,"unknown");
+ response={status:"success",data:{data:[],total:9}};called=[];assert.equal((await run()).state,"unknown");
+ response=query([{id:"id",name:"known native",url:"https://x.com/fixture/status/101",ext:"png",isDeleted:false}]);called=[];assert.equal((await run()).state,"saved");
+ response=query([]);swap=true;called=[];assert.equal((await run()).state,"unknown");
+});

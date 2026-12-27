@@ -302,8 +302,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
    return self.obj(tree)
   if p.path=="/api/tag/list":return self.obj(["LOCAL_TAG_ONLY_GECKO"] if os.environ.get("EAGLE_TEST_PRIVATE_ONLY") else [])
   if p.path=="/api/item/info":
-   id=urllib.parse.parse_qs(p.query).get("id",[""])[0]
-   return self.obj(next((r for r in rows if r["id"]==id),None))
+   id=urllib.parse.parse_qs(p.query).get("id",[""])[0];record=next((r for r in rows if r["id"]==id),None)
+   if record is None and os.environ.get("EAGLE_TEST_SNAPSHOT_STATUS_ONLY"):return self.send_error(500)
+   return self.obj(record)
   id=urllib.parse.parse_qs(p.query).get("post",["101"])[0]
   if p.path=="/i/api/graphql/fixture/TweetDetail" and id in ("701","702","703"):return self.obj(stress_metadata(id))
   if p.path=="/i/api/graphql/fixture/TweetDetail" and id in ("321","322","323"):return self.obj(delayed_video_metadata(id))
@@ -535,7 +536,7 @@ try:
   nav("101");time.sleep(1);assert not saved();pointer(cam);poll(receipt,20);poll(saved,12);assert len(sent)==old+1,(sent,rows)
   row=next(r for r in rows if r['id']=="fixture-"+str(len(sent)));assert row['url'].endswith('/101') and row['ext']=="png" and '原帖快照' in row['name']
   nav("101");poll(saved,12);old=len(sent);pointer(cam);poll(lambda:m.js("return document.querySelector('.eagle-native-toast')?.dataset.nativeState==='existing'"),10);assert len(sent)==old
-  row['isDeleted']=True;poll(lambda:not saved(),14);pointer(cam);poll(receipt,20);assert len(sent)==old+1;poll(saved,12)
+  rows.remove(row);poll(lambda:not saved(),14);pointer(cam);poll(receipt,20);assert len(sent)==old+1;poll(saved,12)
   # Exact library switch with same visible post: no cross-library green or duplicate.
   library_path="other-fixture.library";rows.clear();poll(lambda:not saved(),14);pointer(cam);poll(receipt,20);assert len(sent)==old+2
   print("PASS Zen actual camera old native / ordinary PNG / redraw / verified receipt / revisit / deletion / library switch",flush=True);raise SystemExit(0)

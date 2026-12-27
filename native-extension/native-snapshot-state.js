@@ -25,14 +25,31 @@
       annotation.split(/\r?\n/)[0]==="原帖快照 / Native post screenshot"&&annotation.split(/\r?\n/).some(line=>line==="Source: "+row.url);
   }
   async function nativeVerifyScreenshotID(itemId,status,epoch,identity,known=false){
-    try{
-      const r=await apiGet("/api/item/info?id="+encodeURIComponent(itemId),1500),row=r?.data;
-      await ensureCurrentLibrary();
-      if(library.epoch!==epoch||library.identity!==identity||r?.status!=="success")return {state:"unknown"};
-      if(row===null||row===undefined)return {state:"absent"};
-      if(typeof row.isDeleted!=="boolean"||typeof row.ext!=="string"||typeof row.url!=="string"||String(row.id)!==String(itemId))return {state:"unknown"};
+    const same=()=>library.epoch===epoch&&library.identity===identity;
+    const classify=row=>{
+      if(!row||typeof row.isDeleted!=="boolean"||typeof row.ext!=="string"||typeof row.url!=="string"||String(row.id)!==String(itemId))return {state:"unknown"};
       if(!nativeNativeSnapshotSource(row,status)||!known&&!nativeNativeSnapshotMarker(row,status))return {state:"absent"};
       return {state:"saved",item:row};
+    };
+    try{
+      const r=await apiGet("/api/item/info?id="+encodeURIComponent(itemId),1500),row=r?.data;
+      await ensureCurrentLibrary();if(!same())return {state:"unknown"};
+      if(r?.status==="success"){if(row===null)return {state:"absent"};return classify(row);}
+    }catch{}
+    // Installed Eagle returned V1 HTTP 500 for a nonexistent item, while
+    // the official V2 exact-ID query returned a complete total=0, data=[].
+    // A 500 alone proves nothing: only that bounded same-library read can
+    // invalidate a confirmed hard-deleted ID. No writes or retries here.
+    try{
+      await ensureCurrentLibrary();if(!same()||library.identityMode!=="v2")return {state:"unknown"};
+      const response=await apiGet("/api/v2/item/get?id="+encodeURIComponent(itemId)+"&fields=id%2Cname%2Curl%2Cext%2CisDeleted&limit=1&offset=0",1500),rows=nativeV2Rows(response,1);
+      await ensureCurrentLibrary();if(!same()||!rows)return {state:"unknown"};
+      if(!rows.length)return {state:"absent"};
+      // An existing exact row can still verify an established durable ID;
+      // an unrecognized historical marker is not deletion evidence because
+      // field projection may omit its annotation.
+      if(rows[0].id!==String(itemId))return {state:"unknown"};
+      const checked=classify(rows[0]);return checked.state==="absent"&&nativeNativeSnapshotSource(rows[0],status)?{state:"unknown"}:checked;
     }catch{return {state:"unknown"};}
   }
   async function nativeLookupScreenshot(status,{fresh=false}={}){

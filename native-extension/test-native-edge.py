@@ -81,7 +81,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
    target=q.get("url",[None])[0];id=q.get("id",[None])[0];limit=int(q.get("limit",["20"])[0])
    found=[r for r in rows if r["url"]==target or r["id"]==id];return self.obj({"data":found[:limit],"total":len(found),"offset":0,"limit":limit})
   if p.path=="/api/item/info":
-   id=q.get("id",[""])[0];return self.obj(next((r for r in rows if r["id"]==id),None))
+   id=q.get("id",[""])[0];record=next((r for r in rows if r["id"]==id),None)
+   if record is None and os.environ.get("EAGLE_EDGE_SNAPSHOT_STATUS_ONLY"):return self.send_error(500)
+   return self.obj(record)
   if p.path=="/api/folder/list":return self.obj(folderTree)
   if p.path=="/api/tag/list":return self.obj(["LOCAL_TAG_ONLY_E42"] if os.environ.get("EAGLE_EDGE_PRIVATE_ONLY") else [])
   return self.respond(page_html(q.get("post",["101"])[0]).encode(),"text/html; charset=utf-8")
@@ -196,7 +198,7 @@ with sync_playwright() as playwright:
    nav("101");page.wait_for_timeout(900);assert not page.locator(cam+".eagle-saved").count();click(cam);receipt();saved();assert len(sent)==old+1
    row=next(r for r in rows if r['id']=="edge-"+str(len(sent)));assert row['url'].endswith('/101') and row['ext']=="png" and '原帖快照' in row['name']
    nav("101");saved();old=len(sent);click(cam);existing();assert len(sent)==old
-   row['isDeleted']=True;page.locator(cam+".eagle-saved").wait_for(state='detached',timeout=15000);click(cam);receipt();assert len(sent)==old+1;saved()
+   rows.remove(row);page.locator(cam+".eagle-saved").wait_for(state='detached',timeout=15000);click(cam);receipt();assert len(sent)==old+1;saved()
    library_path="other-fixture.library";rows.clear();page.locator(cam+".eagle-saved").wait_for(state='detached',timeout=15000);click(cam);receipt();assert len(sent)==old+2
    print("PASS Edge actual camera old native / ordinary PNG / redraw / verified receipt / revisit / deletion / library switch",flush=True);raise SystemExit(0)
   if os.environ.get("EAGLE_EDGE_OCCLUSION_PRECISION_ONLY"):
