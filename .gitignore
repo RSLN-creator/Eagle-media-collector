@@ -8,6 +8,11 @@ zen-eagle-original-drag/
 eagle-original-drag-clean/
 eagle-original-drag-dev/
 eagle-ext-src/
+# Failed staging and temporary backup outputs also contain official code.
+eagle-original-drag-clean-staging/
+eagle-original-drag-clean-previous/
+zen-eagle-original-drag-staging/
+zen-eagle-original-drag-previous/
 
 # 打包产物
 *.xpi

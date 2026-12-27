@@ -30,7 +30,7 @@
 (function () {
   "use strict";
 
-  /* =========================== Constants & config =========================== */
+  /* =========================== 00. Runtime foundation & persisted configuration =========================== */
   const EAGLE_API = "http://localhost:41595";
   const COLLAGE_LINK_HASH = "#eagle-collage";
   const COLLAGE_TAG = "Eagle 拼图"; // Read legacy saves only; no automatic tag on new imports.
@@ -134,7 +134,7 @@
     } catch (e) {}
   })();
 
-  /* =========================== 1. Media URL collection =========================== */
+  /* =========================== 01. Network observation & original-media metadata =========================== */
 
   const mediaIdToUrl = new Map();
   const imageUrlSet = new Set();
@@ -552,7 +552,7 @@
     } catch (e) {}
   }
 
-  /* =========================== 2. Media -> owning post =========================== */
+  /* =========================== 02. Post ownership, provenance & media selection =========================== */
 
   function uniq(arr) { return Array.from(new Set(arr.filter(Boolean))); }
 
@@ -1276,7 +1276,7 @@
     } catch (e) { return "failed"; }
   }
 
-  /* =========================== 3. Eagle API =========================== */
+  /* =========================== 03. Eagle API, payloads & submission queue =========================== */
 
   let eaglePostBlockedUntil = 0;
   let eagleReadBlockedUntil = 0;
@@ -1398,7 +1398,7 @@
     return apiPost("/api/item/addFromURL", payload);
   }
 
-  /* =========================== 4. Naming templates =========================== */
+  /* =========================== 04. Naming templates & filenames =========================== */
 
   function sanitizeNamePart(s) {
     return String(s == null ? "" : s).replace(/\s+/g, " ").replace(/[\\/:*?"<>|]/g, "_").trim();
@@ -1515,7 +1515,7 @@
     return applySeq(safeBase.slice(0, MAX_NAME_LEN - suffixLength).trim(), index, total);
   }
 
-  /* =========================== 5. Dedupe & saving =========================== */
+  /* =========================== 05. Library identity, membership & asset receipts =========================== */
 
   const savedIds = new Set();
   let assetReceipts = null;
@@ -1963,7 +1963,7 @@
     return String(s == null ? "" : s).replace(/\s+/g, " ").trim().toLowerCase();
   }
 
-  /* =========================== 6. Styles =========================== */
+  /* =========================== 06. Scoped styles & native layout =========================== */
 
   const CSS = `
 .eagle-bar-wrap{ display:inline-flex; align-items:center; justify-content:flex-start; flex:0 0 auto; align-self:center; height:var(--eagle-slot-h,31px); width:auto; line-height:0; margin:0; padding:0; gap:0; overflow:visible; }
@@ -2408,7 +2408,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   }
 
-  /* =========================== 7. Buttons =========================== */
+  /* =========================== 07a. Native-like buttons & tooltips =========================== */
 
   const ICON_SVG = `
 <svg viewBox="0 0 24 24" fill="currentColor" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -2555,7 +2555,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     btn.addEventListener("blur", () => hideButtonTip(btn));
   }
 
-  /* =========================== 7b. Cached media previews =========================== */
+  /* =========================== 07b. Cached previews & current UI ownership =========================== */
 
   function previewModelForTarget(article, target) {
     const model = { type: target.type || "image", target: target, thumb: "", width: 0, height: 0, el: null };
@@ -3166,7 +3166,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     for (const art of collectPostArticles()) injectOneArticle(art);
   }
 
-  /* =========================== 8. Click flow =========================== */
+  /* =========================== 08. Original-media transactions & delayed receipts =========================== */
 
   async function handleClick(btn, article) {
     if (btn.classList.contains("eagle-busy")) return;
@@ -3551,7 +3551,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     // The next fresh poll can resolve these entries; never scan cached history here.
   }
 
-  /* =========================== 8b. Image collages =========================== */
+  /* =========================== 09. Original-image collage: geometry, rendering & transaction =========================== */
 
   const COLLAGE_MAX_SIDE = 4096;
   const COLLAGE_MAX_PIXELS = 16000000;
@@ -4494,7 +4494,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     }
   }
 
-  /* ====================== Visible post snapshot ====================== */
+  /* =========================== 10. Visible-post snapshot: privacy, rendering & transaction =========================== */
   // No browser capture permission, page screenshot, hidden-media load or
   // arbitrary cross-origin resource in this feature. Only the selected post.
   const SNAPSHOT_MEDIA_LIMIT=8, SNAPSHOT_BYTES_LIMIT=2*1024*1024;
@@ -4898,7 +4898,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     finally{snapshotJobs.delete(key);}
   }
 
-  /* =========================== 9. Settings panel =========================== */
+  /* =========================== 11. Settings & dialog lifecycle =========================== */
 
   const PLACEHOLDERS = [
     ["{user-name}", "显示名"],
@@ -5254,7 +5254,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     snapshotBtn.addEventListener("click",()=>{close();saveVisibleSnapshot(article).catch(e=>log("快照失败",e?.message));});
   }
 
-  /* =========================== 10. Category panel =========================== */
+  /* =========================== 12. Category panel, tags & author archive routing =========================== */
 
   let foldersCache = null;
   let tagsCache = null;
@@ -5876,7 +5876,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     });
   }
 
-  /* =========================== 11. Boot =========================== */
+  /* =========================== 13. Boot, incremental observation & test seam =========================== */
 
   let syncTimer = null;
   function scheduleSync() {
