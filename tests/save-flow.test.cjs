@@ -1,0 +1,168 @@
+// Run anywhere with Node: node --test tests/save-flow.test.cjs
+// Execute the shipped IIFE without booting a real tab. Stub only host edges;
+// handleClick -> doSaveAll -> submitOne -> confirmAll and the later library
+// refresh path are the production functions. No network or Eagle user data.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const path = require('node:path');
+const script = fs.readFileSync(process.env.EAGLE_TEST_SCRIPT || path.join(__dirname, '..', 'save-twitter-media-to-eagle.user.js'), 'utf8');
+const marker = '\n})();';
+const pos = script.lastIndexOf(marker);
+assert.notEqual(pos, -1);
+const testAdapter = [
+  'CONFIRM_TIMEOUT_MS = 0; library.loaded = true;',
+  'getCfg = k => k === "preventResave" ? h.prevent : false;',
+  'getStatusInfo = a => a.sid ? {id:a.sid, url:a.link} : null;',
+  'collectMedia = a => a.media; buildName = a => a.title;',
+  'fetchLibraryPage = async () => h.fetch();',
+  'saveToEagle = async (url, name, extra, article) => h.send({url,name,extra,article});',
+  'showSavePreview = (b,a,t,label) => { savePreviewSeq++; savePreviewOwner=b; h.paint.push([b.id,label]); };',
+  'updateSavePreview = label => h.paint.push([savePreviewOwner?.id,label]);',
+  'hideSavePreview = delay => h.paint.push([savePreviewOwner?.id,"hide:"+delay]);',
+  'flashButtonTip = () => {}; setButtonTip = () => {}; syncButton = () => {}; scheduleButtonSync = () => {};',
+  'firstOwnImageElement = a => a.anchor;',
+  'h.api = {click:handleClick, unsaved:unsavedTargets, index:indexItem, refresh:()=>refreshLibrary(100),',
+  'collage:submitCollage, confirmed:u=>savedIds.has(mediaKey(u)), pending:()=>pendingSaveGroups.size};',
+].join('\n');
+function fixture() {
+  const timers = [];
+  const h = { prevent:true, rows:[], sent:[], paint:[], timers,
+    fetch(){return this.rows.slice(0,100);},
+    async send(e){ this.sent.push(e); return {status:'success'}; }
+  };
+  const context={window:{},document:{readyState:'loading',addEventListener(){}},console,URL,h,
+    setTimeout(fn,ms) {
+      const t={fn,ms,cancelled:false}; timers.push(t);
+      if(ms===400 || ms===1500) queueMicrotask(()=>{if(!t.cancelled) fn();});
+      return t;
+    },clearTimeout(t){if(t) t.cancelled=true;}
+  };
+  vm.runInNewContext(script.slice(0,pos)+'\n'+testAdapter+script.slice(pos),context);
+  return h;
+}
+const photo = n => ({ type:'image',url:'https://pbs.twimg.com/media/A0123456789'+n+'.jpg' });
+const movie = n => ({ type:'video',url:'https://video.twimg.com/ext_tw_video/'+n+'/vid/clip.mp4' });
+const post = (sid, targets, title='title') => ({ sid,title,link:sid?'https://x.com/test/status/'+sid:'',media:{targets,pending:0} });
+const item = (id,name,ext,url='') => ({id,name,ext,url});
+function button(id='A'){
+  const s=new Set();
+  return {id,classList:{contains:x=>s.has(x),add:(...xs)=>xs.forEach(x=>s.add(x)),remove:(...xs)=>xs.forEach(x=>s.delete(x))}};
+}
+function deferred(){let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve};}
+
+test('stateless save: an unrelated recent JPG cannot acknowledge a post without a permalink',async()=>{
+  const h=fixture(), p=post(null,[photo(1)]);
+  h.rows=[item('old','unrelated','jpg')];
+  await h.api.click(button(),p);
+  assert.equal(h.sent.length,1);
+  assert.equal(h.api.confirmed(photo(1).url),false);
+  assert.equal(h.api.pending(),1);
+  h.rows.unshift(item('new','title','jpg'));
+  await h.api.refresh();
+  assert.equal(h.api.confirmed(photo(1).url),true);
+  assert.equal(h.api.pending(),0);
+});
+
+test('stateless same-name file already present before submit is never a fresh receipt',async()=>{
+  const h=fixture(), p=post(null,[photo(1)]);
+  h.rows=[item('old','title','jpg')]; // not yet indexed
+  await h.api.click(button(),p);
+  await h.api.refresh();
+  assert.equal(h.api.confirmed(photo(1).url),false);
+  assert.equal(h.api.pending(),1);
+});
+
+test('same-name JPG cannot confirm an MP4, including in the later poll',async()=>{
+  const h=fixture(), p=post('7',[movie(12345)]);
+  h.send=async e=>{h.sent.push(e);h.rows=[item('wrong','title','jpg',p.link)];return {status:'success'};};
+  await h.api.click(button(),p);
+  await h.api.refresh();
+  assert.equal(h.api.confirmed(movie(12345).url),false);
+  h.rows.unshift(item('right','title','mp4',p.link));
+  await h.api.refresh();
+  assert.equal(h.api.confirmed(movie(12345).url),true);
+});
+
+test('same extension and title on a different post cannot become a receipt',async()=>{
+  const h=fixture(), p=post('7',[photo(1)]);
+  h.send=async()=>{h.rows=[item('wrong','title','jpg','https://x.com/test/status/8')];return {status:'success'};};
+  await h.api.click(button(),p);
+  assert.equal(h.api.confirmed(photo(1).url),false);
+});
+
+test('renamed duplicates are not evidence every photo in a multi-photo post exists',()=>{
+  const h=fixture(), p=post('8',[photo(1),photo(2)]);
+  for(const [i,n] of ['old name','copy'].entries()) h.api.index(item('copy'+i,n,'jpg',p.link));
+  assert.equal(h.api.unsaved(p,p.media).length,2);
+  h.api.index(item('first','title-01','jpg',p.link));
+  assert.deepEqual([...h.api.unsaved(p,p.media)].map(t=>t.url),[photo(2).url]);
+  h.api.index(item('second','title-02','jpg',p.link));
+  assert.equal(h.api.unsaved(p,p.media).length,0);
+});
+
+test('legitimate single renamed drag save, typed old /home save and direct media URL stay usable',()=>{
+  const h=fixture(), p=post('9',[photo(1)]), q=post('10',[movie(5)],'old'), v=post('11',[photo(2)],'third');
+  h.api.index(item('a','renamed','png',p.link));
+  h.api.index(item('b','@old','mp4','https://x.com/home'));
+  h.api.index(item('c','external','jpg',photo(2).url));
+  for(const a of [p,q,v]) assert.equal(h.api.unsaved(a,a.media).length,0);
+});
+
+test('partial submit: failed + pending stays tracked; late receipt does not mark failed sibling saved',async()=>{
+  const h=fixture(), p=post('12',[photo(1),photo(2)]),b=button();
+  h.send=async e=>{h.sent.push(e);return {status:e.url===photo(1).url?'success':'error'};};
+  await h.api.click(b,p);
+  assert.equal(h.sent.length,2);
+  assert.equal(h.api.pending(),1);
+  assert.ok(b.classList.contains('eagle-pending'));
+  await h.api.click(b,p);
+  assert.equal(h.sent.length,2);
+  h.rows=[item('ok','title-01','jpg',p.link)];
+  await h.api.refresh();
+  assert.equal(h.api.pending(),0);
+  assert.equal(b.classList.contains('eagle-pending'),false);
+  assert.equal(h.api.confirmed(photo(1).url),true);
+  assert.equal(h.api.confirmed(photo(2).url),false);
+  assert.equal(h.api.unsaved(p,p.media).length,1);
+  assert.ok(h.paint.some(([,msg])=>msg.includes('部分已保存')));
+});
+
+test('A finishing after B has taken the panel cannot overwrite or dismiss B’s preview',async()=>{
+  const h=fixture(),p=post('13',[photo(1)],'one'),q=post('14',[photo(2)],'two');
+  const started=deferred(),unblock=deferred();
+  h.send=async e=>{
+    h.sent.push(e); if(e.article===p){started.resolve();await unblock.promise;}
+    h.rows.unshift(item(e.article.sid,e.name,'jpg',e.article.link));return {status:'success'};
+  };
+  const a=h.api.click(button('A'),p);await started.promise;
+  await h.api.click(button('B'),q);
+  const n=h.paint.length;
+  unblock.resolve();await a;
+  assert.equal(h.api.confirmed(photo(1).url),true);
+  assert.equal(h.api.confirmed(photo(2).url),true);
+  assert.deepEqual(h.paint.slice(n),[]);
+});
+
+test('cannot invent a receipt after losing the pre-submit baseline; timeout releases button',async()=>{
+  const h=fixture(),p=post('15',[photo(1)]),b=button();h.prevent=false;
+  let first=true;h.fetch=()=>{if(first){first=false;throw Error('offline');}return [item('existing','title','jpg',p.link)];};
+  await h.api.click(b,p);await h.api.refresh();
+  assert.equal(h.api.confirmed(photo(1).url),false);
+  const timer=h.timers.find(t=>t.ms===120000&&!t.cancelled);
+  assert.ok(timer);timer.fn();
+  assert.equal(h.api.pending(),0);assert.equal(b.classList.contains('eagle-pending'),false);
+});
+
+test('collage submission failing after a new preview cannot close the new preview',async()=>{
+  const h=fixture(),p=post('16',[photo(1)]),q=post('17',[photo(2)],'two');
+  p.anchor=button('collage');
+  const started=deferred(),unblock=deferred();
+  h.send=async e=>{if(e.extra?.collage){started.resolve();await unblock.promise;return {status:'error'};}
+    h.rows.unshift(item('ok',e.name,'jpg',q.link));return {status:'success'};};
+  const a=h.api.collage(p,photo(1),'combined',{});await started.promise;
+  await h.api.click(button('B'),q);const n=h.paint.length;
+  unblock.resolve();assert.equal((await a).ok,false);
+  assert.deepEqual(h.paint.slice(n),[]);
+});
