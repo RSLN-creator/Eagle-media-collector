@@ -290,7 +290,8 @@
     if (!source) return null;
     try {
       const m = new URL(href, "https://x.com/").pathname.match(/\/(photo|video)\/(\d+)(?:\/|$)/);
-      return m ? { ...source, mediaKind: m[1], mediaIndex: Number(m[2]) } : null;
+      const index = Number(m?.[2]);
+      return m && Number.isSafeInteger(index) && index > 0 ? { ...source, mediaKind: m[1], mediaIndex: index } : null;
     }
     catch (e) { return null; }
   }
@@ -1320,7 +1321,7 @@
     const art = article || null;
     extra = await prepareSaveExtra(extra, art);
     const status = extra?.mediaSource || (art ? getStatusInfo(art) : null);
-    const website = status?.url || "";
+    const website = mediaWebsite(status, extra?.mediaTarget, extra?.collage);
     // Keep Eagle's native download notification; the in-page preview is only an
     // immediate cached cue and must not replace the user's native feedback.
     const payload = { url: url, name: name, notification: officialNotice() };
@@ -1477,7 +1478,7 @@
     const sid = entry.sourceStatusId || fallbackStatus;
     if (!key || !sid || statusIdOfUrl(it.url) !== sid || itemMediaType(it) !== entry.type) return;
     const map = receiptMap();
-    map.delete(key); map.set(key, { itemId: String(it.id), sourceStatusId: sid, type: entry.type, libraryIdentity: library.identity || null, sessionEpoch: library.identity ? null : library.receiptEpoch });
+    map.delete(key); map.set(key, { itemId: String(it.id), sourceStatusId: sid, type: entry.type, bindingVersion: 2, libraryIdentity: library.identity || null, sessionEpoch: library.identity ? null : library.receiptEpoch });
     while (map.size > MAX_ASSET_RECEIPTS) map.delete(map.keys().next().value);
     setCfg("assetReceipts", Array.from(map.entries()));
   }
@@ -1490,9 +1491,17 @@
   function targetOrdinal(target, sid) {
     const kind = target.sourceStatus?.mediaKind || target.sourceMediaKind || target.mediaKind;
     const index = target.sourceStatus?.mediaIndex || target.sourceMediaIndex || target.mediaIndex;
-    if (kind && index) return { kind, index };
+    if (["photo", "video"].includes(kind) && Number.isSafeInteger(index) && index > 0) return { kind, index };
     const own = (postMediaById.get(sid) || []).find((entry) => entry.url && mediaKey(entry.url) === mediaKey(target.url));
-    return own?.mediaKind && own.mediaIndex ? { kind: own.mediaKind, index: own.mediaIndex } : null;
+    return ["photo", "video"].includes(own?.mediaKind) && Number.isSafeInteger(own.mediaIndex) && own.mediaIndex > 0 ? { kind: own.mediaKind, index: own.mediaIndex } : null;
+  }
+  // The Eagle source link opens the exact original asset, not just its tweet.
+  // Keep the canonical post URL separately for author/annotation and collage.
+  function mediaWebsite(status, target, collage) {
+    const base = status?.url || "";
+    if (!base || !target || collage) return base;
+    const ordinal = targetOrdinal(target, status.id);
+    return ordinal ? base + "/" + ordinal.kind + "/" + ordinal.index : base;
   }
   function ordinalCompatible(target, item, sid) {
     const ref = mediaPermalink(item.url);
@@ -1511,7 +1520,7 @@
     if (!sid) return null;
     const record = receiptMap().get(key);
     const sameLibrary = library.identity ? record?.libraryIdentity === library.identity : record?.sessionEpoch === library.receiptEpoch;
-    const verified = sameLibrary && record?.sourceStatusId === sid && record.type === target.type && library.items.get(record.itemId);
+    const verified = sameLibrary && record?.bindingVersion === 2 && record.sourceStatusId === sid && record.type === target.type && library.items.get(record.itemId);
     if (verified && statusIdOfUrl(verified.url) === sid && itemMediaType(verified) === target.type && !isCollageItem(verified) && ordinalCompatible(target, verified, sid)) return verified;
     const { kind: mediaKind, index: mediaIndex } = targetOrdinal(target, sid) || {};
     if (mediaKind && mediaIndex) {
@@ -1816,8 +1825,8 @@
     const key = mediaKey(target.url), direct = key && library.mediaItems.get(key);
     if (direct && !isCollageItem(direct) && (!direct.ext || itemMediaType(direct) === target.type)) return direct;
     const name = normalizeNameKey(targetFileNameFor(article, target, index, media.targets.length));
-    const item = name && Array.from(library.status.get(sid)?.values() || []).find((it) => !isCollageItem(it) && normalizeNameKey(it.name) === name && itemMediaType(it) === target.type && ordinalCompatible(target, it, sid));
-    if (item) return item;
+    // A bare post URL plus matching name may be another photo of that post.
+    // Exact asset receipt above handles ordinals and proven singletons.
     const legacy = name && library.nameItems.get(name);
     if (legacy && /^https?:\/\/(?:www\.)?(?:twitter|x)\.com\/home(?:[/?#]|$)/i.test(legacy.url) && itemMediaType(legacy) === target.type) return legacy;
     return null;
@@ -3304,7 +3313,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
         const sourceKey = plan.sourceStatusId || saveStatus?.id || "current";
         if (!routedBySource.has(sourceKey)) routedBySource.set(sourceKey, prepareSaveExtra({ ...extra, mediaSource: plan.sourceStatus }, article));
         const routed = await routedBySource.get(sourceKey);
-        const result = await submitOne(plan.url, plan.name, { ...routed, libraryEpoch: expectedEpoch }, article);
+        const result = await submitOne(plan.url, plan.name, { ...routed, mediaSource: plan.sourceStatus, mediaTarget: plan, libraryEpoch: expectedEpoch }, article);
         const duplicateReply = !result.started && exactExisting && /duplicate|already\s+exists|已存在|重复/i.test(String(result.error || ""));
         results.push(duplicateReply ? { ...plan, item: exactExisting, existing: true, error: null } :
           { ...plan, item: null, existingCandidate: exactExisting, error: result.started ? null : result.error || "提交失败" });
@@ -3489,6 +3498,9 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     if (statusId && !ordinalCompatible(entry, it, statusId)) return false;
     const ref = mediaPermalink(it.url), ordinal = targetOrdinal(entry, statusId);
     if (ref && ordinal && ref.id === statusId && ref.mediaKind === ordinal.kind && ref.mediaIndex === ordinal.index && type === entry.type) return true;
+    // Bare status URLs do not prove the identity of an individual album asset.
+    // Even a same-name fresh row can be an earlier delayed import of a sibling.
+    if (statusId && !entry.collage && !entry.sourceUnique && !sourceHasUniqueAsset(entry, statusId)) return false;
     const itemName = normalizeNameKey(it.name);
     const name = normalizeNameKey(entry.name);
     const sanitized = normalizeNameKey(String(entry.name || "").replace(/%/g, ""));

@@ -6,11 +6,11 @@
 <output id="result">RUNNING</output>
 <article id="a"><a href="https://x.com/fixture/status/101"><time datetime="2026-01-02">now</time></a>
 <div data-testid="tweetText">Fixture Alpha</div>
-<img src="https://pbs.twimg.com/media/A01234567891.jpg"><img src="https://pbs.twimg.com/media/A01234567892.jpg">
+<a href="/fixture/status/101/photo/1"><img src="https://pbs.twimg.com/media/A01234567891.jpg"></a><a href="/fixture/status/101/photo/2"><img src="https://pbs.twimg.com/media/A01234567892.jpg"></a>
 <div role="group"><button data-engagement-action="reply">Reply</button></div></article>
 <article id="b"><a href="https://x.com/fixture/status/102"><time datetime="2026-01-02">now</time></a>
 <div data-testid="tweetText">Fixture Bravo</div>
-<img src="https://pbs.twimg.com/media/B01234567893.jpg">
+<a href="/fixture/status/102/photo/1"><img src="https://pbs.twimg.com/media/B01234567893.jpg"></a>
 <div role="group"><button data-engagement-action="reply">Reply</button></div></article>
 <script>
 const rows=[], sent=[];
@@ -53,7 +53,7 @@ addEventListener('load',async()=>{
     check(btn('a').classList.contains('eagle-fail'),'A failure not surfaced');
     check(caption()===bCaption,'A overwrote the newer preview');
     check(sent.length===3,'unexpected submissions');
-    check(sent.every(x=>x.notification && /\/status\/10[12]$/.test(x.website)),'missing native notification or source link');
+    check(sent.every(x=>x.notification && /\/status\/10[12]\/photo\/[12]$/.test(x.website)),'missing native notification or source link');
     btn('a').click();check(sent.length===3,'pending click resubmitted');
     accept(sent[0]);await window.__eagleMedia.refreshLibrary();
     check(!btn('a').classList.contains('eagle-pending'),'A remained pending after receipt');

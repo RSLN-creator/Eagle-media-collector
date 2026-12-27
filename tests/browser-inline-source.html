@@ -10,22 +10,24 @@ const realSource=`https://x.com/YuhXDD/status/${sourceId}`,multiSource='https://
 const rows=[{id:'old-original',name:'renamed original',url:realSource,ext:'jpg'}, {id:'old-multi',name:'unidentified album photo',url:multiSource,ext:'jpg'}];
 window.addEventListener('error',e=>result.textContent='FAIL: '+e.message);
 window.GM_getValue=(k,otherwise)=>Object.hasOwn(cfg,k)?cfg[k]:otherwise;window.GM_setValue=(k,v)=>cfg[k]=v;
-function post(id,handle,source,asset,extra=false){
+function post(id,handle,source,asset,extra=false,ordinal=1){
   const art=document.createElement('article');art.id='p'+id;
-  art.innerHTML=`<div data-testid="User-Name"><a href="/${handle}">${handle}</a></div><a href="/${handle}/status/${id}"><time datetime="2026-01-01">now</time></a><div data-testid="tweetText">Referencing context ${handle}</div><div class="media"><a href="${source}/photo/1"><img width="80" height="60" src="${pbs+asset}.jpg?name=small"></a><div>From <a href="/${source.split('/')[3]}">@${source.split('/')[3]}</a></div></div>${extra?`<img width="80" height="60" src="${pbs+'OwnPhotoMixedAAA'}.jpg">`:''}<div role="group"><button data-engagement-action="reply">Reply</button></div>`;
+  art.innerHTML=`<div data-testid="User-Name"><a href="/${handle}">${handle}</a></div><a href="/${handle}/status/${id}"><time datetime="2026-01-01">now</time></a><div data-testid="tweetText">Referencing context ${handle}</div><div class="media"><a href="${source}/photo/${ordinal}"><img width="80" height="60" src="${pbs+asset}.jpg?name=small"></a><div>From <a href="/${source.split('/')[3]}">@${source.split('/')[3]}</a></div></div>${extra?`<img width="80" height="60" src="${pbs+'OwnPhotoMixedAAA'}.jpg">`:''}<div role="group"><button data-engagement-action="reply">Reply</button></div>`;
   document.querySelector('#posts').appendChild(art);return art;
 }
 const mixed=post(refId,'linguanus',realSource,realAsset,true),duplicate=post('400','other',realSource,realAsset);
 const newAsset='MultiOriginalAssetA',multi=post('401','refmulti',multiSource,newAsset),multiAgain=post('402','othermulti',multiSource,newAsset);
+const delayedSource='https://x.com/source/status/5000',delayedA=post('5001','refa',delayedSource,'DelayedAlbumAA'),delayedB=post('5002','refb',delayedSource,'DelayedAlbumBB',false,2);
 const media=(id,asset,src)=>({id_str:id,type:'photo',media_url_https:pbs+asset+'.jpg',expanded_url:src+'/photo/1'});
 const record=(id,handle,name,text,entries)=>({rest_id:id,core:{user_results:{result:{legacy:{screen_name:handle,name}}}},legacy:{id_str:id,full_text:text,extended_entities:{media:entries}}});
 const one=media(assetId,realAsset,realSource);const from={...one,source_status_id_str:sourceId};
 const imageA=media('90001',newAsset,multiSource),imageB={...media('90002','MultiOriginalAssetB',multiSource),expanded_url:multiSource+'/photo/2'};
-const data={original:record(sourceId,'YuhXDD','Yuh','Original synthetic note',[one]),ref:record(refId,'linguanus','Linguan','Reference synthetic note',[from,media('90003','OwnPhotoMixedAAA','https://x.com/linguanus/status/'+refId)]),ref2:record('400','other','Other','Other reference',[from]),originalMulti:record('555','multi','Multi Artist','Album text',[imageA,imageB]),multi:record('401','refmulti','Reference','Album reference',[{...imageA,source_status_id_str:'555'}]),multiAgain:record('402','othermulti','Another','Another album reference',[{...imageA,source_status_id_str:'555'}])};
+const laterA=media('99001','DelayedAlbumAA',delayedSource),laterB={...media('99002','DelayedAlbumBB',delayedSource),expanded_url:delayedSource+'/photo/2'};
+const data={delayedOriginal:record('5000','source','Source','same original title',[laterA,laterB]),delayedReferenceA:record('5001','refa','Ref A','same title',[{...laterA,source_status_id_str:'5000'}]),delayedReferenceB:record('5002','refb','Ref B','same title',[{...laterB,source_status_id_str:'5000'}]),original:record(sourceId,'YuhXDD','Yuh','Original synthetic note',[one]),ref:record(refId,'linguanus','Linguan','Reference synthetic note',[from,media('90003','OwnPhotoMixedAAA','https://x.com/linguanus/status/'+refId)]),ref2:record('400','other','Other','Other reference',[from]),originalMulti:record('555','multi','Multi Artist','Album text',[imageA,imageB]),multi:record('401','refmulti','Reference','Album reference',[{...imageA,source_status_id_str:'555'}]),multiAgain:record('402','othermulti','Another','Another album reference',[{...imageA,source_status_id_str:'555'}])};
 window.fetch=async()=>new Response(JSON.stringify({data}),{headers:{'content-type':'application/json'}});
 window.GM_xmlhttpRequest=({method,url,data,onload,onerror})=>{
   const p=new URL(url).pathname;if(method==='GET'&&p==='/api/item/list')return onload({status:200,responseText:JSON.stringify({status:'success',data:rows})});
-  if(method==='POST'&&p==='/api/item/addFromURL'){const item=JSON.parse(data);sent.push(item);rows.unshift({id:'new-'+sent.length,name:item.name,url:item.website,ext:'jpg',tags:item.tags});return onload({status:200,responseText:'{"status":"success"}'});}onerror();
+  if(method==='POST'&&p==='/api/item/addFromURL'){const item=JSON.parse(data);sent.push(item);if(item.website===delayedSource+'/photo/2')rows.unshift({id:'bare-delayed-first',name:item.name,url:delayedSource,ext:'jpg'});else if(item.website!==delayedSource+'/photo/1')rows.unshift({id:'new-'+sent.length,name:item.name,url:item.website,ext:'jpg',tags:item.tags});return onload({status:200,responseText:'{"status":"success"}'});}onerror();
 };
 </script>
 <script src="../save-twitter-media-to-eagle.user.js"></script>
@@ -40,15 +42,22 @@ addEventListener('load',async()=>{try{
   await fetch('https://x.com/i/api/graphql/fixture/TweetDetail');await until(()=>btn(duplicate).classList.contains('eagle-saved'),'same original asset with verified singleton source not recognized');
   check(!btn(multi).classList.contains('eagle-saved'),'unidentified multi-image source falsely merged');
   btn(mixed).click();await until(()=>sent.length===1,'mixed own media not submitted');await settle(mixed);
-  check(sent[0].url.includes('OwnPhotoMixedAAA')&&sent[0].website==='https://x.com/linguanus/status/'+refId,'existing inline asset submitted or own photo was lost');
+  check(sent[0].url.includes('OwnPhotoMixedAAA')&&sent[0].website==='https://x.com/linguanus/status/'+refId+'/photo/1','existing inline asset submitted or own photo was lost');
   btn(duplicate).click();await sleep(100);check(sent.length===1&&!btn(duplicate).classList.contains('eagle-pending'),'verified duplicate was submitted or entered stale pending');
   btn(multi).click();await until(()=>sent.length===2,'unidentified multi-source asset skipped incorrectly');await settle(multi);
   const notice=document.querySelector('.eagle-save-preview.show');
   check(notice?.querySelector('.eagle-sp-origin')?.textContent.includes('@multi')&&notice?.querySelector('.eagle-sp-status')?.textContent.includes('已保存'),'origin label was replaced by the changing status');
-  check(sent[1].url.includes(newAsset)&&sent[1].website===multiSource&&sent[1].name.includes('multi')&&sent[1].tags.includes('@multi')&&sent[1].annotation.includes('Multi Artist (@multi)')&&sent[1].annotation.includes('引用此素材的帖子')&&sent[1].annotation.includes('https://x.com/refmulti/status/401'),'source metadata not attributed to actual owner');
+  check(sent[1].url.includes(newAsset)&&sent[1].website===multiSource+'/photo/1'&&sent[1].name.includes('multi')&&sent[1].tags.includes('@multi')&&sent[1].annotation.includes('Multi Artist (@multi)')&&sent[1].annotation.includes('引用此素材的帖子')&&sent[1].annotation.includes('https://x.com/refmulti/status/401'),'source metadata not attributed to actual owner');
   check(Array.isArray(cfg.assetReceipts)&&cfg.assetReceipts.some(([k,r])=>k.includes(newAsset)&&r.sourceStatusId==='555'),'exact observed source asset receipt not persisted');
   await until(()=>btn(multiAgain).classList.contains('eagle-saved'),'same exact asset in another reference not resolved');btn(multiAgain).click();await sleep(100);
   check(sent.length===2&&!btn(multiAgain).classList.contains('eagle-pending'),'repeat exact original got stuck pending');
-  result.textContent='PASS: real inline IDs / canonical source, old verified original skipped, unrelated album photo not treated as duplicate, new exact receipt reused across references, mixed own media intact.';
+  btn(delayedA).click();await until(()=>sent.length===3&&btn(delayedA).classList.contains('eagle-pending'),'first delayed album asset not pending');
+  btn(delayedB).click();await until(()=>sent.length===4&&btn(delayedB).classList.contains('eagle-pending'),'second delayed album asset falsely confirmed by bare URL');
+  check(btn(delayedA).classList.contains('eagle-pending')&&sent[2].website===delayedSource+'/photo/1'&&sent[3].website===delayedSource+'/photo/2','exact per-reference permalinks or first pending lost');
+  const link=document.createElement('a');link.href=sent[3].website;check(link.protocol==='https:'&&link.hostname==='x.com'&&link.pathname==='/source/status/5000/photo/2','exact website not a valid HTTPS source link');
+  rows.unshift({id:'delayed-second-exact',name:sent[3].name,url:sent[3].website,ext:'jpg'});await window.__eagleMedia.refreshLibrary();await settle(delayedB);
+  check(btn(delayedA).classList.contains('eagle-pending'),'photo 2 receipt confirmed photo 1');
+  rows.unshift({id:'delayed-first-exact',name:sent[2].name,url:sent[2].website,ext:'jpg'});await window.__eagleMedia.refreshLibrary();await settle(delayedA);
+  result.textContent='PASS: exact inline source; duplicate reuse; independent same-source delayed album receipts and valid media permalinks.';
 }catch(e){result.textContent='FAIL: '+e.message;}});
 </script>

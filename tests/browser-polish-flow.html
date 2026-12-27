@@ -11,7 +11,7 @@ window.GM_getValue=(k,otherwise)=>Object.hasOwn(cfg,k)?cfg[k]:otherwise;
 window.GM_setValue=(k,v)=>cfg[k]=v;
 function post(id,text,promoted=false){
   const cell=document.createElement('div');cell.dataset.testid='cellInnerDiv';
-  cell.innerHTML=`<article id="p${id}"><div data-testid="User-Name"><a href="/owner">Owner</a></div><a href="https://x.com/owner/status/${id}"><time datetime="2026-01-02">now</time></a><div data-testid="tweetText"></div><div class="media" style="width:320px;height:120px"><img width="120" height="90" src="https://pbs.twimg.com/media/FixturePhoto${id}A.jpg"><img width="120" height="90" src="https://pbs.twimg.com/media/FixturePhoto${id}B.jpg"></div><div role="group"><button data-engagement-action="reply">Reply</button></div></article>`;
+  cell.innerHTML=`<article id="p${id}"><div data-testid="User-Name"><a href="/owner">Owner</a></div><a href="https://x.com/owner/status/${id}"><time datetime="2026-01-02">now</time></a><div data-testid="tweetText"></div><div class="media" style="width:320px;height:120px"><a href="/owner/status/${id}/photo/1"><img width="120" height="90" src="https://pbs.twimg.com/media/FixturePhoto${id}A.jpg"></a><a href="/owner/status/${id}/photo/2"><img width="120" height="90" src="https://pbs.twimg.com/media/FixturePhoto${id}B.jpg"></a></div><div role="group"><button data-engagement-action="reply">Reply</button></div></article>`;
   const art=cell.querySelector('article');art.querySelector('[data-testid=tweetText]').textContent=text;
   if(promoted){const badge=document.createElement('span');badge.dataset.testid='promotedIndicator';badge.textContent='Ad';art.prepend(badge);}
   document.querySelector('#feed').appendChild(cell);return art;
