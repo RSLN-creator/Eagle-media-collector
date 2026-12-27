@@ -1,0 +1,123 @@
+<!doctype html>
+<meta charset="utf-8">
+<!-- Actual browser Canvas, DOM, panel and PNG export; synthetic source images and GM transport only. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'self' file:; style-src 'unsafe-inline'; img-src data:; connect-src 'none'">
+<title>Eagle seamless collage browser regression</title>
+<output id="result">RUNNING</output>
+<main id="posts"></main>
+<script>
+const result=document.querySelector('#result'), source=new Map(), rows=[], sent=[], gets=[];
+window.addEventListener('error',ev=>{result.textContent='FAIL '+ev.message;});
+const palette=[[220,15,25],[8,155,40],[17,53,225],[250,155,21],[140,22,160],[12,170,170],[130,100,22]];
+function imageBytes(data){const raw=atob(data.split(',')[1]); const bytes=new Uint8Array(raw.length);for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i);return bytes.buffer;}
+function tileData(w,h,c,black){
+  const canvas=document.createElement('canvas');canvas.width=w;canvas.height=h;const ctx=canvas.getContext('2d');
+  ctx.fillStyle=`rgb(${c.join(',')})`;ctx.fillRect(0,0,w,h);
+  // Same opaque horizontal stripe crosses all tiles at the same source y.
+  ctx.fillStyle='#f8f8f8';ctx.fillRect(0,Math.floor(h/2),w,Math.max(8,Math.floor(h/30)));
+  if(black){ctx.fillStyle='#000';ctx.fillRect(Math.floor(w*.3),0,Math.floor(w*.08),h);}
+  const data=canvas.toDataURL('image/png');canvas.width=canvas.height=0;return data;
+}
+function createPost(id,sizes,withBlack=false){
+  const art=document.createElement('article');art.id='p'+id;
+  art.innerHTML=`<a href="https://x.com/fixture/status/${id}"><time datetime="2026-01-02">now</time></a><div data-testid="tweetText">Synthetic artwork ${id}</div><div class="fixtures"></div><div role="group"><button data-engagement-action="reply">Reply</button></div>`;
+  const container=art.querySelector('.fixtures');
+  for(const [i,[w,h]] of sizes.entries()){
+    const data=tileData(w,h,palette[i],withBlack&&i===1);
+    const url=`https://pbs.twimg.com/media/Fixture${id}Tile${i}.png?name=small`;
+    const origin=url.replace('name=small','name=orig'); source.set(origin,imageBytes(data));
+    const img=document.createElement('img'); img.width=40;img.height=40;img.srcset=data+' 1x';img.src=url;
+    // The fixture substitutes image bytes at the browser boundary. The user
+    // script still sees the same X CDN source identity and actual intrinsic
+    // HTMLImageElement dimensions; CSP prevents any network access.
+    Object.defineProperty(img,'currentSrc',{get:()=>url});
+    container.appendChild(img);
+  }
+  document.querySelector('#posts').appendChild(art);return art;
+}
+const artA=createPost(101,[[652,2048],[801,2048],[1229,2048],[862,2048],[535,2048]]);
+const artB=createPost(102,Array.from({length:7},()=>[1024,512]),true);
+window.GM_getValue=(key,otherwise)=>otherwise;
+window.GM_xmlhttpRequest=({method,url,data,onload,onerror})=>{
+  if(method==='GET'&&source.has(url)){
+    gets.push(url);
+    return setTimeout(()=>onload({status:200,response:source.get(url)}),40);
+  }
+  const path=new URL(url).pathname;
+  if(method==='GET'&&path==='/api/item/list')return onload({status:200,responseText:JSON.stringify({status:'success',data:rows})});
+  if(method==='POST'&&path==='/api/item/addFromURL'){
+    const p=JSON.parse(data);sent.push(p);
+    rows.unshift({id:'fixture-'+sent.length,name:p.name,ext:'png',url:p.website});
+    return onload({status:200,responseText:'{"status":"success"}'});
+  }
+  onerror();
+};
+</script>
+<script src="../save-twitter-media-to-eagle.user.js"></script>
+<script>
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+async function until(f,label){for(let i=0;i<800;i++){if(f())return;await sleep(10);}throw Error(label);}
+function check(v,label){if(!v)throw Error(label);}
+function canvas(){return document.querySelector('#eagle-collage-mask canvas');}
+function controls(){return document.querySelector('#eagle-collage-mask');}
+function pixel(c,x,y){return Array.from(c.getContext('2d').getImageData(x,y,1,1).data);}
+function assertColor(c,x,y,color,label){const a=pixel(c,x,y);check(a[3]===255&&color.every((v,i)=>Math.abs(a[i]-v)<=2),label+' got '+a);}
+function opaqueRow(c,y,label){const row=c.getContext('2d').getImageData(0,y,c.width,1).data;for(let x=0;x<c.width;x++)check(row[x*4+3]===255,label+' transparent at '+x);}
+function assertTiles(c,widths,colors,label){
+  const sum=widths.reduce((a,b)=>a+b,0);let accum=0;
+  for(const [i,width] of widths.entries()){
+    const l=Math.round(accum*c.width/sum),r=Math.round((accum+width)*c.width/sum);
+    check(r>l,label+' collapsed tile');
+    // Source colour on both sides of every exact cumulative seam.
+    assertColor(c,l,1,colors[i],label+' tile '+i+' first pixel');
+    assertColor(c,r-1,1,colors[i],label+' tile '+i+' last pixel');
+    accum+=width;
+  }
+  opaqueRow(c,1,label);opaqueRow(c,c.height-2,label);
+}
+async function decodePng(url){const img=new Image();img.src=url;await img.decode();const c=document.createElement('canvas');c.width=img.naturalWidth;c.height=img.naturalHeight;c.getContext('2d').drawImage(img,0,0);return c;}
+async function run(art,widths,colors,expectedW,expectedH,black=false){
+  await until(()=>Array.from(art.querySelectorAll('img')).every(i=>i.complete&&i.naturalWidth>0),'source image data unavailable');
+  const n=sent.length, previousGets=gets.length;
+  check(window.__eagleMedia.openCollage(art),'collage panel unavailable');
+  await until(()=>canvas()?.width>0 && canvas().style.display!=='none','preview absent');
+  check(canvas().width===900,'preview limit not applied');
+  assertTiles(canvas(),widths,colors,'preview');
+  const dims=[canvas().width,canvas().height];
+  const reverse=controls().querySelector('.eagle-collage-reverse');reverse.click();
+  check(canvas().width===dims[0]&&canvas().height===dims[1],'reverse changed preview dimensions');
+  assertTiles(canvas(),widths.slice().reverse(),colors.slice().reverse(),'reverse preview');reverse.click();
+  const reference=controls().querySelector('.eagle-collage-hint').textContent;
+  check(reference.includes(`${expectedW} × ${expectedH}`),'size hint differs from original-sized fixture');
+  const progressEl=controls().querySelector('.eagle-panel-foot .hint'), progress=[];
+  check(progressEl.getAttribute('aria-live')==='polite','progress is not announced');
+  const observer=new MutationObserver(()=>progress.push(progressEl.textContent));
+  observer.observe(progressEl,{childList:true,subtree:true,characterData:true});
+  const before=performance.now();controls().querySelector('.eagle-btn.primary').click();
+  try{await until(()=>sent.length===n+1,'PNG not submitted');}catch(e){throw Error(e.message+'; GETs '+(gets.length-previousGets)+'; status '+progressEl.textContent);}finally{observer.disconnect();}
+  const elapsed=performance.now()-before;
+  check(progress.some(x=>x.includes(`读取原图 0 / ${widths.length}`))&&progress.some(x=>x.includes(`合成图片 ${widths.length} / ${widths.length}`))&&progress.some(x=>x.includes('导出 PNG'))&&progress.some(x=>x.includes('正在提交到 Eagle')),'real progress phases missing: '+progress.join('|'));
+  check(gets.length===previousGets+widths.length,'original requested more than once');
+  check(sent[n].website.endsWith('#eagle-collage')&&sent[n].notification===true,'collage source or native notification lost');
+  const out=await decodePng(sent[n].url);
+  check(out.width===expectedW&&out.height===expectedH,`PNG dimensions ${out.width}x${out.height}`);
+  assertTiles(out,widths,colors,'PNG');
+  if(black){
+    const x=Math.round((widths[0]+widths[1]*.34)*out.width/widths.reduce((a,b)=>a+b,0));
+    assertColor(out,x,1,[0,0,0],'source-embedded black remains opaque, not a seam');
+  } else {
+    const y=Math.floor(out.height/2)+5;for(let x=0;x<out.width;x+=17)assertColor(out,x,y,[248,248,248],'continuous artwork stripe');
+  }
+  out.width=out.height=0;
+  await until(()=>!controls(),'collage panel did not close after successful submission');
+  return Math.round(elapsed);
+}
+addEventListener('load',async()=>{
+  try{
+    window.__eagleMedia.setConfirmTimeout(15,5);
+    const a=await run(artA,[652,801,1229,862,535],palette.slice(0,5),4079,2048);
+    const b=await run(artB,Array(7).fill(1024),palette,4096,292,true);
+    result.textContent=`PASS: 4079x2048 native stitch and 4096x292 equal-size scaled stitch; preview/reverse/PNG pixel edges, continuous stripe, opaque source black bar; 12 original GETs, 2 submissions; simulated 40ms GET delays: ${a}ms/${b}ms.`;
+  }catch(e){result.textContent='FAIL: '+e.message;}
+});
+</script>

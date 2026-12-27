@@ -2,7 +2,7 @@
 // @name         Save Twitter/X Media to Eagle
 // @name:zh-CN   Twitter/X 媒体收藏到 Eagle
 // @namespace    https://github.com/Frostleaf0929/Eagle-media-collector
-// @version      3.6.9.7
+// @version      3.6.9.8
 // @description  Add an Eagle button to the tweet action bar: one click saves the original video/images into Eagle. Visual settings panel, custom filename template with sequence numbers, optional categorize dialog, jump-to-Eagle links.
 // @description:zh-CN  在推文操作栏加 Eagle 按钮，一键把原视频/原图存进 Eagle；可视化设置面板、自定义文件名与序号、可选分类面板、可跳转 Eagle
 // @author       Frostleaf0929
@@ -1768,6 +1768,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
   background:#0f1419; display:flex; align-items:center; justify-content:center;
 }
 .eagle-collage-stage canvas{ display:block; max-width:100%; max-height:58vh; width:auto; height:auto; border-radius:4px; box-shadow:0 8px 26px rgba(0,0,0,.28); }
+.eagle-collage-placeholder{ color:#cbd5e1; font-size:13px; text-align:center; line-height:1.5; }
 .eagle-collage-tools{ display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding:12px 2px 0; }
 .eagle-collage-modes{ display:inline-flex; gap:2px; padding:3px; border-radius:10px; background:var(--x-bg-tertiary,#f7f9f9); }
 .eagle-collage-mode,.eagle-collage-reverse{
@@ -2944,6 +2945,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
 
   const COLLAGE_MAX_SIDE = 4096;
   const COLLAGE_MAX_PIXELS = 16000000;
+  const COLLAGE_MAX_BLOB_BYTES = 128 * 1024 * 1024;
   const COLLAGE_SVG = `<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
     <rect x="3" y="3" width="8" height="8" rx="1.5" fill="currentColor"/><rect x="13" y="3" width="8" height="8" rx="1.5" fill="currentColor"/>
     <rect x="3" y="13" width="8" height="8" rx="1.5" fill="currentColor"/><rect x="13" y="13" width="8" height="8" rx="1.5" fill="currentColor"/>
@@ -2991,47 +2993,84 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     return { cols: count, rows: 1 };
   }
 
-  function collageDimensions(cellW, cellH, cols, rows, maxSide, maxPixels) {
-    const totalW = Math.max(1, cellW) * cols;
-    const totalH = Math.max(1, cellH) * rows;
+  // One geometry model for preview, size hint and export. A single row uses a
+  // common height, a column a common width. Equal-axis slices retain their
+  // original pixel scale; mixed sizes fit without cropping or upscaling.
+  // A multi-row grid is intentionally a montage, with any needed transparent
+  // padding outside the full image, never a guessed reconstruction of artwork.
+  function planCollageLayout(sizes, mode, customCols, maxSide, maxPixels) {
+    if (!sizes.length || sizes.some(({ width, height }) =>
+      !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0)) return null;
+    const grid = collageGrid(sizes.length, mode, customCols);
+    let totalW = 0, totalH = 0, rects;
+    if (grid.rows === 1) {
+      totalH = Math.min(...sizes.map((s) => s.height));
+      const widths = sizes.map(({ width, height }) => width * (totalH / height));
+      totalW = widths.slice().sort((a, b) => a - b).reduce((sum, w) => sum + w, 0);
+      let x = 0;
+      rects = widths.map((w) => {
+        const rect = { x, y: 0, width: w, height: totalH };
+        x += w;
+        return rect;
+      });
+    } else if (grid.cols === 1) {
+      totalW = Math.min(...sizes.map((s) => s.width));
+      const heights = sizes.map(({ width, height }) => height * (totalW / width));
+      totalH = heights.slice().sort((a, b) => a - b).reduce((sum, h) => sum + h, 0);
+      let y = 0;
+      rects = heights.map((h) => {
+        const rect = { x: 0, y, width: totalW, height: h };
+        y += h;
+        return rect;
+      });
+    } else {
+      const cellW = Math.max(...sizes.map((s) => s.width));
+      const cellH = Math.max(...sizes.map((s) => s.height));
+      totalW = cellW * grid.cols;
+      totalH = cellH * grid.rows;
+      rects = sizes.map(({ width, height }, i) => ({
+        x: (i % grid.cols) * cellW + (cellW - width) / 2,
+        y: Math.floor(i / grid.cols) * cellH + (cellH - height) / 2,
+        width, height,
+      }));
+    }
     const scale = Math.min(1, maxSide / totalW, maxSide / totalH, Math.sqrt(maxPixels / (totalW * totalH)));
-    return {
-      width: Math.max(1, Math.round(totalW * scale)),
-      height: Math.max(1, Math.round(totalH * scale)),
-    };
+    const width = Math.max(1, Math.floor(totalW * scale));
+    const height = Math.max(1, Math.floor(totalH * scale));
+    // Round shared boundaries rather than accumulating individually rounded
+    // widths. Adjacent tiles then touch at precisely the same integer pixel.
+    const px = (x) => Math.round(x * width / totalW);
+    const py = (y) => Math.round(y * height / totalH);
+    const tiles = rects.map((r) => {
+      const x = px(r.x), y = py(r.y);
+      return { x, y, width: px(r.x + r.width) - x, height: py(r.y + r.height) - y };
+    });
+    if (tiles.some((r) => r.width < 1 || r.height < 1)) return null;
+    return { width, height, tiles };
   }
 
-  // Preserve each tile's full content inside its cell; equal-ratio slices fill it.
-  function drawContainedImage(ctx, img, dx, dy, dw, dh) {
-    const sw = img.naturalWidth || img.width || 0;
-    const sh = img.naturalHeight || img.height || 0;
-    if (!sw || !sh || dw <= 0 || dh <= 0) return false;
-    const scale = Math.min(dw / sw, dh / sh);
-    const w = sw * scale;
-    const h = sh * scale;
-    ctx.drawImage(img, dx + (dw - w) / 2, dy + (dh - h) / 2, w, h);
-    return true;
+  function collagePreviewSizes(models) {
+    return models.map(({ el: img }) => ({
+      width: img && img.complete ? img.naturalWidth : 0,
+      height: img && img.complete ? img.naturalHeight : 0,
+    }));
   }
 
-  function drawCollagePreview(canvas, models, mode, customCols) {
-    if (!canvas || !models.length) return;
-    const grid = collageGrid(models.length, mode, customCols);
-    const first = models[0];
-    const dims = collageDimensions(first.width || (first.el && first.el.naturalWidth) || 1,
-      first.height || (first.el && first.el.naturalHeight) || 1, grid.cols, grid.rows, 900, 810000);
-    canvas.width = dims.width;
-    canvas.height = dims.height;
+  function drawCollageTile(ctx, image, tile) {
+    ctx.drawImage(image, tile.x, tile.y, tile.width, tile.height);
+  }
+
+  function drawCollagePreview(canvas, models, mode, customCols, sizes) {
+    const plan = planCollageLayout(sizes, mode, customCols, 900, 810000);
+    if (!plan) return null;
+    canvas.width = plan.width;
+    canvas.height = plan.height;
     const ctx = canvas.getContext("2d");
-    if (!ctx) return;
+    if (!ctx) return null;
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = "high";
-    const cellW = canvas.width / grid.cols;
-    const cellH = canvas.height / grid.rows;
-    for (let i = 0; i < models.length; i++) {
-      const img = models[i].el;
-      if (!img || !img.complete || !img.naturalWidth) continue;
-      drawContainedImage(ctx, img, (i % grid.cols) * cellW, Math.floor(i / grid.cols) * cellH, cellW, cellH);
-    }
+    for (let i = 0; i < models.length; i++) drawCollageTile(ctx, models[i].el, plan.tiles[i]);
+    return plan;
   }
 
   function isEditPictureControl(el) {
@@ -3184,48 +3223,68 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     }
   }
 
-  async function composeCollage(models, mode, customCols) {
+  async function composeCollage(models, mode, customCols, onProgress = () => {}) {
     if (!models || models.length < 2) throw new Error("至少需要两张图片");
-    const grid = collageGrid(models.length, mode, customCols);
+    const blobs = [], sizes = [];
+    let compressedBytes = 0;
     let canvas = null;
-    let ctx = null;
-    let finished = false;
     try {
-      // Decode and release one original at a time so large multi-image posts stay bounded.
+      // All original dimensions are needed before allocating the final canvas.
+      // Fetch each image once and retain only compressed blobs; decode and
+      // release each bitmap as soon as its dimensions are known.
+      onProgress("read", 0, models.length);
       for (let i = 0; i < models.length; i++) {
         let item = null;
         try {
           const blob = await loadImageBlob(models[i].target.url);
+          compressedBytes += blob.size;
+          if (compressedBytes > COLLAGE_MAX_BLOB_BYTES) throw new Error("原图总大小超过 128 MiB，请减少拼图数量");
           item = await decodeImageBlob(blob);
           if (!item.width || !item.height) throw new Error("原图尺寸无效");
-          if (!canvas) {
-            const dims = collageDimensions(item.width, item.height, grid.cols, grid.rows, COLLAGE_MAX_SIDE, COLLAGE_MAX_PIXELS);
-            canvas = document.createElement("canvas");
-            canvas.width = dims.width;
-            canvas.height = dims.height;
-            ctx = canvas.getContext("2d");
-            if (!ctx) throw new Error("浏览器无法创建画布");
-            ctx.imageSmoothingEnabled = true;
-            ctx.imageSmoothingQuality = "high";
-          }
-          const cellW = canvas.width / grid.cols;
-          const cellH = canvas.height / grid.rows;
-          drawContainedImage(ctx, item.source, (i % grid.cols) * cellW, Math.floor(i / grid.cols) * cellH, cellW, cellH);
+          sizes.push({ width: item.width, height: item.height });
+          blobs.push(blob);
+          onProgress("read", i + 1, models.length);
         } catch (e) {
           throw new Error("第 " + (i + 1) + " 张原图：" + (e && e.message ? e.message : "无法读取"));
         } finally {
           if (item) { try { item.release(); } catch (e) {} }
         }
       }
+      const plan = planCollageLayout(sizes, mode, customCols, COLLAGE_MAX_SIDE, COLLAGE_MAX_PIXELS);
+      if (!plan) throw new Error("原图比例差异过大，无法在画布限制内完整拼接");
+      canvas = document.createElement("canvas");
+      canvas.width = plan.width;
+      canvas.height = plan.height;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) throw new Error("浏览器无法创建画布");
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = "high";
+      // The second pass decodes cached bytes, never makes another network
+      // request, and keeps only one decoded original alive at a time.
+      onProgress("draw", 0, blobs.length);
+      for (let i = 0; i < blobs.length; i++) {
+        let item = null;
+        try {
+          item = await decodeImageBlob(blobs[i]);
+          if (item.width !== sizes[i].width || item.height !== sizes[i].height) throw new Error("原图尺寸发生变化");
+          drawCollageTile(ctx, item.source, plan.tiles[i]);
+          onProgress("draw", i + 1, blobs.length);
+        } catch (e) {
+          throw new Error("第 " + (i + 1) + " 张原图：" + (e && e.message ? e.message : "无法合成"));
+        } finally {
+          if (item) { try { item.release(); } catch (e) {} }
+          blobs[i] = null;
+        }
+      }
+      onProgress("encode", blobs.length, blobs.length);
+      // Yield before synchronous PNG encoding so the phase can be painted.
+      await new Promise((resolve) => setTimeout(resolve, 0));
       const dataUrl = canvas.toDataURL("image/png");
       if (!/^data:image\/png;base64,/.test(dataUrl)) throw new Error("PNG 导出失败");
-      const result = { dataUrl: dataUrl, width: canvas.width, height: canvas.height };
-      finished = true;
-      canvas.width = 0;
-      canvas.height = 0;
-      return result;
+      return { dataUrl: dataUrl, width: canvas.width, height: canvas.height };
     } finally {
-      if (canvas && !finished) { canvas.width = 0; canvas.height = 0; }
+      if (canvas) { canvas.width = 0; canvas.height = 0; }
+      blobs.length = 0;
     }
   }
 
@@ -3442,6 +3501,9 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     canvas.setAttribute("role", "img");
     canvas.setAttribute("aria-label", "拼接后的图片预览");
     stage.appendChild(canvas);
+    const previewNotice = el("div", "eagle-collage-placeholder", "正在等待帖子小图加载…");
+    previewNotice.setAttribute("role", "status");
+    stage.appendChild(previewNotice);
     body.appendChild(stage);
 
     const tools = el("div", "eagle-collage-tools");
@@ -3496,6 +3558,9 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
 
     const foot = el("div", "eagle-panel-foot");
     const status = el("div", "hint", "选择布局后保存；Esc 取消");
+    status.setAttribute("role", "status");
+    status.setAttribute("aria-live", "polite");
+    status.setAttribute("aria-atomic", "true");
     foot.appendChild(status);
     const right = el("div", null, "");
     right.style.display = "flex";
@@ -3519,7 +3584,19 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     }
 
     function redraw() {
-      drawCollagePreview(canvas, orderedModels(), mode, customCols);
+      const ordered = orderedModels();
+      const sizes = collagePreviewSizes(ordered);
+      const plan = drawCollagePreview(canvas, ordered, mode, customCols, sizes);
+      canvas.style.display = plan ? "" : "none";
+      previewNotice.hidden = !!plan;
+      if (!plan) {
+        const missing = sizes.some(({ width, height }) => !width || !height);
+        previewNotice.textContent = missing ? "帖子小图尚未全部可用" : "当前画布限制下无法完整显示预览";
+        hint.textContent = "可以直接保存；届时将读取全部原图后计算实际拼接尺寸。";
+        return;
+      }
+      const dims = planCollageLayout(sizes, mode, customCols, COLLAGE_MAX_SIDE, COLLAGE_MAX_PIXELS);
+      hint.textContent = "小图几何参考 " + dims.width + " × " + dims.height + " px；保存时读取全部原图，实际尺寸可能不同。";
     }
 
     function updateControls() {
@@ -3527,19 +3604,21 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
       reverseBtn.setAttribute("aria-pressed", reversed ? "true" : "false");
       const grid = collageGrid(models.length, mode, customCols);
       if (mode !== "custom") perRowInput.value = String(grid.cols);
-      const first = models[0];
-      const dims = collageDimensions(first.width || (first.el && first.el.naturalWidth) || 1,
-        first.height || (first.el && first.el.naturalHeight) || 1, grid.cols, grid.rows, COLLAGE_MAX_SIDE, COLLAGE_MAX_PIXELS);
-      hint.textContent = "预览只使用帖子已加载的小图；保存时获取原图并合成 PNG（按当前比例预计约 " + dims.width + " × " + dims.height + " px）。";
       redraw();
     }
 
-    for (const model of models) {
-      if (model.el && !model.el.complete) model.el.addEventListener("load", redraw, { once: true });
+    const previewImages = models.map((model) => model.el).filter(Boolean);
+    for (const img of previewImages) {
+      img.addEventListener("load", redraw);
+      img.addEventListener("error", redraw);
     }
 
     function close() {
       if (busy) return;
+      for (const img of previewImages) {
+        img.removeEventListener("load", redraw);
+        img.removeEventListener("error", redraw);
+      }
       mask.remove();
       document.removeEventListener("keydown", onKey, true);
       try { if (mask._prevFocus && mask._prevFocus.isConnected) mask._prevFocus.focus({ preventScroll: true }); } catch (e) {}
@@ -3564,7 +3643,11 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
       status.textContent = "正在获取原图并合成 PNG…";
       try {
         const ordered = orderedModels();
-        const result = await composeCollage(ordered, mode, customCols);
+        const result = await composeCollage(ordered, mode, customCols, (phase, done, total) => {
+          if (phase === "read") status.textContent = "读取原图 " + done + " / " + total;
+          else if (phase === "draw") status.textContent = "合成图片 " + done + " / " + total;
+          else status.textContent = "合成图片 " + total + " / " + total + " · 正在导出 PNG…";
+        });
         const target = { type: "image", url: result.dataUrl };
         const collageName = targetFileName(buildName(article, models[0].target.url) + " 拼图", 0, 1);
         if (getCfg("askCategory")) {
@@ -3576,7 +3659,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
           return;
         }
         saveBtn.textContent = "正在保存…";
-        status.textContent = "拼图已生成，正在提交到 Eagle…";
+        status.textContent = "拼图已生成（" + result.width + " × " + result.height + " px），正在提交到 Eagle…";
         const sent = await submitCollage(article, target, collageName, null);
         if (!sent.ok) {
           busy = false;
@@ -4515,7 +4598,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
   }
 
   function boot() {
-    log("脚本已加载 v3.6.9.7");
+    log("脚本已加载 v3.6.9.8");
     injectCSS();
     loadLibraryIndex();
     runMediaScan();
