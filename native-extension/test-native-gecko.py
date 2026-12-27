@@ -401,6 +401,12 @@ if os.environ.get("EAGLE_TEST_PROFILE_ONLY"):collector=instrument_collector(coll
 assert "http://localhost:41595" not in collector
 # Only the fixture install receives these real extension storage settings.
 bg=addon/"background.js"
+if os.environ.get("EAGLE_TEST_EMBEDDED_ONLY"):
+ source=bg.read_text(encoding="utf8");a='try{await browser.action.openPopup({windowId:record.source.sender.tab.windowId});}catch{/* User can open the actual action popup manually. Never commit automatically. */}'
+ b='try{await browser.action.openPopup({windowId:record.source.sender.tab.windowId});fetch("'+origin+'/fixtureTrace?popup=opened").catch(()=>{});}catch(error){fetch("'+origin+'/fixtureTrace?popup="+encodeURIComponent(String(error.message))).catch(()=>{});}'
+ assert a in source;source=source.replace(a,b,1)
+ a='  function nativePrivateConfirmAttach(port){';source=source.replace(a,a+'fetch("'+origin+'/fixtureTrace?confirm="+encodeURIComponent(JSON.stringify({url:port.sender?.url,tab:!!port.sender?.tab}))).catch(()=>{});',1);bg.write_text(source,encoding="utf8")
+ popup=addon/"native-private-confirm.js";source=popup.read_text(encoding="utf8");anchor='    approve.disabled=false;';assert anchor in source;source=source.replace(anchor,anchor+'setTimeout(()=>{let r=approve.getBoundingClientRect();fetch("'+origin+'/fixtureTrace?approve="+encodeURIComponent(JSON.stringify({x:r.x,y:r.y,w:r.width,h:r.height,viewport:innerHeight,heading:document.getElementById("heading").textContent}))).catch(()=>{});},100);',1);popup.write_text(source,encoding="utf8")
 if not (os.environ.get("EAGLE_TEST_EMBEDDED_ONLY") or os.environ.get("EAGLE_TEST_PRIVATE_ONLY") or os.environ.get("EAGLE_TEST_DEFAULTS_ONLY") or os.environ.get("EAGLE_TEST_TIMING_ONLY") or os.environ.get("EAGLE_TEST_GIF_ONLY") or os.environ.get("EAGLE_TEST_RECEIPT_WAKE_ONLY") or os.environ.get("EAGLE_TEST_LARGE_BLOB_ONLY") or os.environ.get("EAGLE_TEST_STRESS_ONLY") or os.environ.get("EAGLE_TEST_DECODE_STRESS_ONLY")):bg.write_text(bg.read_text(encoding="utf8")+'\n browser.runtime.onInstalled.addListener(()=>browser.storage.local.set({authorFolderEnabled:true,authorGroupEnabled:true,authorQuarterEnabled:true,authorRootId:"root",askCategory:false,rememberFolder:true,notificationMode:"both",showSavePostIcon:false}));\n',encoding="utf8")
 bg.write_text(bg.read_text(encoding="utf8")+'\n browser.webRequest.onBeforeRequest.addListener(d=>{const m=d.url.match(/FixturePreview00([1-7])\\.jpg$/);if(m)return {redirectUrl:"'+origin+'/fixture-png?i="+m[1]};return {};},{urls:["https://pbs.twimg.com/media/FixturePreview00*.jpg"],types:["image"]},["blocking"]);\n',encoding="utf8")
 if os.environ.get("EAGLE_TEST_STRESS_ONLY"):
@@ -466,14 +472,18 @@ try:
   from PIL import Image
   def run(kind,expected):
    m.call('WebDriver:Navigate',{'url':origin+'/?post=101'});poll(lambda:m.js("return !!document.querySelector('#card .eagle-native-snapshot')"),8)
-   g=m.js("""let kind=arguments[0],a=document.querySelector('#card');a.style.marginTop='100.390625px';const r=a.getBoundingClientRect(),e=document.createElement('div');e.id='tiny-obstruction';e.style.cssText='position:fixed;z-index:9999;pointer-events:none;background:rgb(255,0,255);left:'+(r.left+50)+'px;top:50px;width:200px;height:'+(kind==='outside'?50.640625:105)+'px';if(kind==='empty')e.style.clipPath='inset(0 100% 0 0)';document.body.append(e);return {card:a.getBoundingClientRect().toJSON(),overlay:e.getBoundingClientRect().toJSON(),dpr:devicePixelRatio};""",[kind]);old=len(sent);pointer('#card .eagle-native-snapshot')
+   g=m.js("""let kind=arguments[0],a=document.querySelector('#card');a.style.marginTop=kind==='touch'?'100.9375px':'100.390625px';const r=a.getBoundingClientRect(),e=document.createElement('div');e.id='tiny-obstruction';e.style.cssText='position:fixed;z-index:9999;pointer-events:none;background:rgb(255,0,255);left:'+(r.left+50)+'px;top:50px;width:200px;height:'+(kind==='touch'?r.top-50:kind==='outside'?50.640625:105)+'px';if(kind==='empty')e.style.clipPath='inset(0 100% 0 0)';if(kind==='composer'){a.style.marginTop='0';e.style.cssText='height:100.9375px;width:352px;margin:0 20px;background:rgb(255,0,255)';a.before(e)}else if(kind==='toplayer'){e.style.clipPath='inset(0 100% 0 0)';let child=document.createElement('div');child.setAttribute('popover','manual');child.style.cssText='position:fixed;inset:auto;left:'+ (r.left+60)+'px;top:'+(r.top+40)+'px;width:40px;height:30px;background:#f0f;pointer-events:none';e.append(child);document.body.append(e);child.showPopover()}else document.body.append(e);return {card:a.getBoundingClientRect().toJSON(),overlay:e.getBoundingClientRect().toJSON(),dpr:devicePixelRatio};""",[kind]);old=len(sent);pointer('#card .eagle-native-snapshot')
    if expected:
-    poll(lambda:m.js("return document.querySelector('.eagle-native-toast')?.dataset.nativeState==='receipt'"),15);assert len(sent)==old+1;im=Image.open(io.BytesIO(base64.b64decode(sent[-1]['url'].split(',',1)[1]))).convert('RGB');assert (255,0,255) not in {c for _,c in im.getcolors(im.width*im.height)}
+    poll(lambda:m.js("return document.querySelector('.eagle-native-toast')?.dataset.nativeState==='receipt'"),15);assert len(sent)==old+1;im=Image.open(io.BytesIO(base64.b64decode(sent[-1]['url'].split(',',1)[1]))).convert('RGB');assert (255,0,255) not in {c for _,c in im.getcolors(im.width*im.height)};assert not any(abs(r-b)<=8 and g<min(r,b)-8 for r,g,b in im.crop((0,0,im.width,4)).getdata()),'header antialias leaked into first rows'
    else:
     poll(lambda:m.js("return document.querySelector('.eagle-native-toast')?.dataset.nativeState==='error'"),10);assert len(sent)==old;assert '08' in m.js("return document.querySelector('.eagle-native-diagnostic').textContent")
    print('ZEN precision overlay',kind,expected,g,flush=True)
-  run('outside',True);run('empty',True);run('overlap',False);raise SystemExit(0)
+  run('outside',True);run('empty',True);run('overlap',False);run('toplayer',False)
+  run('touch',True);run('composer',True)
+  raise SystemExit(0)
  if os.environ.get("EAGLE_TEST_EMBEDDED_ONLY"):
+  # Disposable Zen developer-mode onboarding callout blocks any native action popup. Dismiss only this fixture chrome panel.
+  m.context("chrome");m.js("document.getElementById('feature-callout')?.hidePopup()");m.context("content")
   m.call("WebDriver:Navigate",{"url":origin+"/?post=601"});poll(lambda:m.js("return !!document.querySelector('#card .eagle-gear')"),8)
   p0=m.js("return location.href");handles=m.call("WebDriver:GetWindowHandles");pointer('#card .eagle-gear')
   print("EMBED top",poll(lambda:m.js("return document.querySelector('.eagle-private-host')&&{url:location.href,frames:frames.length,rect:document.querySelector('.eagle-private-host').getBoundingClientRect().toJSON()}"),5),flush=True)
@@ -487,7 +497,23 @@ try:
   # Actual native keyboard selection, not synthetic change, to test normal UI.
   el=m.call("WebDriver:FindElement",{"using":"css selector","value":"[data-eagle-setting=authorRootId]"});m.call("WebDriver:ElementSendKeys",{"id":list(el["value"].values())[0],"text":"\ue015\ue007"});
   poll(lambda:m.js("return document.querySelector('[data-eagle-setting=authorRootId]').value==='root'"),4)
-  pointer('[data-eagle-setting=askCategory]');pointer('.eagle-panel-foot .eagle-btn.primary');m.call("WebDriver:SwitchToFrame",{"id":None});poll(lambda:m.js("return !document.querySelector('.eagle-private-host')"),6)
+  def confirm_browser():
+   # Only actual browser-owned popup; no fake acknowledgement or injected event.
+   time.sleep(.8);print('ZEN actual popup trace',[h for h in hits if 'fixtureTrace?' in h[1]],flush=True);m.context('chrome');print('ZEN chrome panel state',m.js("""return {title:document.title,panels:[...document.querySelectorAll('panel')].filter(p=>p.state==='open'||p.state==='showing').map(p=>({id:p.id,state:p.state,children:p.innerHTML.slice(0,400)})),browsers:[...document.querySelectorAll('browser')].map(e=>({id:e.id,src:e.getAttribute('src'),uri:e.currentURI?.spec}))}"""),flush=True)
+   info=poll(lambda:m.js("""let e=[...document.querySelectorAll('browser')].find(e=>(e.currentURI?.spec||e.getAttribute('src')||'').split('#')[0].endsWith('/private-confirm.html'));if(e){e.setAttribute('fixture-popup','1');let r=e.getBoundingClientRect();return {url:e.currentURI?.spec||e.getAttribute('src'),rect:r.toJSON(),remote:e.isRemoteBrowser}}return null;"""),8);print('ZEN BROWSER POPUP',info,flush=True)
+   # Marionette cannot switch into a remote XUL browser popup; click its
+   # actual browser-chrome coordinates with native input instead. The popup
+   # fixture reports only its measured actual button box (synthetic data).
+   button=poll(lambda:next((json.loads(urllib.parse.parse_qs(urllib.parse.urlparse(h[1]).query)['approve'][0]) for h in reversed(hits) if 'fixtureTrace?approve=' in h[1]),None),8)
+   x=info['rect']['x']+button['x']+button['w']/2;y=info['rect']['y']+button['y']+button['h']/2;print('ZEN native popup button',button,[x,y],flush=True)
+   try:m.click(x,y)
+   except RuntimeError:
+    # Native Gecko chrome-window input, not DOM .click() or an approval message.
+    m.js("window.windowUtils.sendMouseEvent('mousedown',arguments[0],arguments[1],0,1,0);window.windowUtils.sendMouseEvent('mouseup',arguments[0],arguments[1],0,1,0);",[x,y])
+   m.context('content');m.call('WebDriver:SwitchToFrame',{'id':None});poll(lambda:m.js("return !document.querySelector('.eagle-private-host')"),8)
+  def dismiss_fixture_callout():
+   m.context('chrome');info=m.js("""let p=document.getElementById('feature-callout');if(!p||p.state!=='open')return null;let list=[...p.querySelectorAll('button')];let result=list.map(b=>({text:b.textContent,aria:b.getAttribute('aria-label'),class:b.className}));let b=list.find(b=>/dismiss|close|got it|understand|okay/i.test((b.textContent||'')+' '+(b.getAttribute('aria-label')||'')+' '+b.className));if(b)b.click();else p.hidePopup();return result;""");print('dismissed disposable developer callout',info,flush=True);time.sleep(.25);m.context('content')
+  pointer('[data-eagle-setting=askCategory]');dismiss_fixture_callout();pointer('.eagle-panel-foot .eagle-btn.primary');confirm_browser()
   assert m.js("return location.href")==p0 and m.call("WebDriver:GetWindowHandles")==handles
   print("PASS Zen Done returns same original tab, no private DOM",flush=True)
   frameurl=None;m.context('chrome');frameurl=m.js("return WebExtensionPolicy.getByID(arguments[0]).getURL('frame.html')",[manifest['browser_specific_settings']['gecko']['id']]);m.context('content')
@@ -500,7 +526,7 @@ try:
   print("PASS Zen hostile shell denied reads, synthetic gear ignored, frame removal revoked draft",flush=True)
   pointer(direct);poll(lambda:m.js("return !!document.querySelector('.eagle-private-host')"),6);time.sleep(.3);m.call("WebDriver:SwitchToFrame",{"id":0});poll(lambda:m.js("return !!document.querySelector('#eagle-cat-mask')"),8)
   pointer('.eagle-select-btn');poll(lambda:m.js("let f=[...document.querySelectorAll('.eagle-select-option')].find(x=>x.textContent==='LOCAL_FOLDER_ONLY_GECKO');if(!f)return false;f.dataset.fixtureChoice='1';return true"),8);pointer('[data-fixture-choice]')
-  pointer('.eagle-tag-input-field');keys=list('LOCAL_MANUAL_TAG_GECKO')+['\ue007'];m.call('WebDriver:PerformActions',{'actions':[{'type':'key','id':'private-kbd','actions':[{'type':a,'value':c} for c in keys for a in ('keyDown','keyUp')]}]});pointer('.eagle-panel-foot .eagle-btn.primary');m.call('WebDriver:SwitchToFrame',{'id':None})
+  pointer('.eagle-tag-input-field');keys=list('LOCAL_MANUAL_TAG_GECKO')+['\ue007'];m.call('WebDriver:PerformActions',{'actions':[{'type':'key','id':'private-kbd','actions':[{'type':a,'value':c} for c in keys for a in ('keyDown','keyUp')]}]});dismiss_fixture_callout();pointer('.eagle-panel-foot .eagle-btn.primary');confirm_browser()
   poll(lambda:len(sent)==old+1,12);poll(lambda:m.js("return document.querySelector('.eagle-save-preview.show:not(.eagle-native-toast)')?.dataset.previewState==='confirmed'"),15)
   assert sent[-1]['folderId']=='root' and 'LOCAL_MANUAL_TAG_GECKO' in sent[-1]['tags'] and m.js("return !document.documentElement.outerHTML.includes('LOCAL_MANUAL_TAG_GECKO')&&!document.documentElement.outerHTML.includes('LOCAL_FOLDER_ONLY_GECKO')")
   assert m.js("return location.href")==p0 and m.call('WebDriver:GetWindowHandles')==handles

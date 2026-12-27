@@ -157,7 +157,7 @@ with sync_playwright() as playwright:
   def click(sel):page.locator(sel).click(timeout=8000)
   if os.environ.get("EAGLE_EDGE_OCCLUSION_PRECISION_ONLY"):
    def run(kind,expected):
-    nav('101');page.evaluate("""kind=>{const a=document.querySelector('#card');a.style.marginTop='100.390625px';const r=a.getBoundingClientRect(),e=document.createElement('div');e.id='tiny-obstruction';e.style.cssText='position:fixed;z-index:9999;pointer-events:none;background:rgb(255,0,255);left:'+(r.left+50)+'px;top:50px;width:200px;height:'+(kind==='outside'?50.640625:105)+'px';if(kind==='empty')e.style.clipPath='inset(0 100% 0 0)';document.body.append(e)}""",kind)
+    nav('101');page.evaluate("""kind=>{const a=document.querySelector('#card');a.style.marginTop=kind==='touch'?'100.9375px':'100.390625px';const r=a.getBoundingClientRect(),e=document.createElement('div');e.id='tiny-obstruction';e.style.cssText='position:fixed;z-index:9999;pointer-events:none;background:rgb(255,0,255);left:'+(r.left+50)+'px;top:50px;width:200px;height:'+(kind==='touch'?r.top-50:kind==='outside'?50.640625:105)+'px';if(kind==='empty')e.style.clipPath='inset(0 100% 0 0)';if(kind==='composer'){a.style.marginTop='0';e.style.cssText='height:100.9375px;width:352px;margin:0 20px;background:rgb(255,0,255)';a.before(e)}else if(kind==='toplayer'){e.style.clipPath='inset(0 100% 0 0)';let child=document.createElement('div');child.setAttribute('popover','manual');child.style.cssText='position:fixed;inset:auto;left:'+(r.left+60)+'px;top:'+(r.top+40)+'px;width:40px;height:30px;background:#f0f;pointer-events:none';e.append(child);document.body.append(e);child.showPopover()}else document.body.append(e)}""",kind)
     g=page.evaluate("({card:document.querySelector('#card').getBoundingClientRect().toJSON(),overlay:document.querySelector('#tiny-obstruction').getBoundingClientRect().toJSON(),dpr:devicePixelRatio})");old=len(sent);click('#card .eagle-native-snapshot')
     if expected:
      page.wait_for_function("document.querySelector('.eagle-native-toast')?.dataset.nativeState==='receipt'",timeout=15000);assert len(sent)==old+1
@@ -165,10 +165,10 @@ with sync_playwright() as playwright:
     else:
      page.wait_for_function("document.querySelector('.eagle-native-toast')?.dataset.nativeState==='error'",timeout=15000);assert len(sent)==old;msg=page.locator('.eagle-native-diagnostic').text_content();assert '08' in msg,msg
     print('EDGE precision overlay',kind,expected,g,flush=True)
-   run('outside',True);run('empty',True);run('overlap',False);raise SystemExit(0)
+   run('outside',True);run('empty',True);run('overlap',False);run('toplayer',False);run('touch',True);run('composer',True);raise SystemExit(0)
   if os.environ.get("EAGLE_EDGE_EMBEDDED_ONLY"):
    nav("101");same=page.url;before=len(ctx.pages);click("#card .eagle-gear")
-   page.locator('.eagle-private-host').wait_for(timeout=5000)
+   page.locator('.eagle-private-host').wait_for(state='attached',timeout=5000)
    frame=next((f for f in page.frames if f.url.endswith('/frame.html')),None)
    if not frame:page.wait_for_timeout(500);frame=next((f for f in page.frames if f.url.endswith('/frame.html')),None)
    assert frame,[(f.url) for f in page.frames]
@@ -179,8 +179,28 @@ with sync_playwright() as playwright:
    frame.locator('[data-section="organize"] summary').click();frame.locator('[data-eagle-setting="authorFolderEnabled"]').locator('xpath=..').click()
    frame.locator('.eagle-root-requirement').wait_for();frame.locator('.eagle-panel-foot .eagle-btn.primary').click();assert frame.locator('.eagle-settings').count()
    frame.locator('[data-eagle-setting=authorRootId] option',has_text='LOCAL_FOLDER_ONLY_E42').wait_for(state='attached');frame.locator('[data-eagle-setting=authorRootId]').select_option('root')
+   def confirm_browser():
+    page.wait_for_timeout(800)
+    print('BROWSER POPUP pages',[(p.url) for p in ctx.pages],flush=True)
+    cdp=ctx.browser.new_browser_cdp_session();targets=cdp.send('Target.getTargets')['targetInfos'];target=next((t for t in targets if t['url'].split('#',1)[0].endswith('/private-confirm.html')),None);print('BROWSER POPUP targets',[(t['type'],t['url']) for t in targets if 'private-confirm' in t['url']],flush=True);assert target
+    messages={};cdp.on('Target.receivedMessageFromTarget',lambda e:messages.update({json.loads(e['message']).get('id'):json.loads(e['message'])}));sid=cdp.send('Target.attachToTarget',{'targetId':target['targetId'],'flatten':False})['sessionId'];seq=0
+    def rpc(method,params):
+     nonlocal seq;seq+=1;id=seq;cdp.send('Target.sendMessageToTarget',{'sessionId':sid,'message':json.dumps({'id':id,'method':method,'params':params})})
+     for _ in range(60):
+      if id in messages:break
+      page.wait_for_timeout(50)
+     out=messages.pop(id,None);assert out and 'error' not in out,(method,out);return out.get('result',{})
+    point=None
+    for _ in range(20):
+     r=rpc('Runtime.evaluate',{'expression':"(()=>{const e=document.querySelector('#approve');if(!e||e.disabled)return null;e.scrollIntoView({block:'center'});const r=e.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2,document.querySelector('#heading').textContent,innerWidth,innerHeight,document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)?.id]})()",'returnByValue':True});point=r.get('result',{}).get('value');
+     if point:break
+     page.wait_for_timeout(150)
+    assert point, 'actual browser popup did not receive a valid pending proposal'
+    print('BROWSER POPUP actual review',point,flush=True);assert point[5]=='approve',point
+    rpc('Input.dispatchMouseEvent',{'type':'mouseMoved','x':point[0],'y':point[1]});rpc('Input.dispatchMouseEvent',{'type':'mousePressed','x':point[0],'y':point[1],'button':'left','clickCount':1});rpc('Input.dispatchMouseEvent',{'type':'mouseReleased','x':point[0],'y':point[1],'button':'left','clickCount':1})
+    cdp.detach();page.locator('.eagle-private-host').wait_for(state='detached',timeout=7000)
    frame.locator('[data-eagle-setting="askCategory"]').locator('xpath=..').click()
-   frame.locator('.eagle-panel-foot .eagle-btn.primary').click();page.locator('.eagle-private-host').wait_for(state='detached',timeout=7000)
+   frame.locator('.eagle-panel-foot .eagle-btn.primary').click();confirm_browser()
    assert page.url==same and len(ctx.pages)==before
    result=worker.evaluate("chrome.storage.local.get(['authorFolderEnabled','authorRootId','askCategory'])");print("FRAME TRACE",worker.evaluate("globalThis.fixturePrivateTrace"),flush=True);assert result=={'authorFolderEnabled':True,'authorRootId':'root','askCategory':True},result
    print("PASS actual Edge same page settings root and Done committed, no private DOM",result,flush=True)
@@ -193,15 +213,15 @@ with sync_playwright() as playwright:
    assert not any(path in ('/api/folder/list','/api/tag/list') for path,q in hits[old_hits:]) and len(sent)==old
    page.evaluate("document.querySelector('#hostile').remove()")
    # The private draft must not commit when a host removes/changes the modal.
-   click('#card .eagle-gear');page.locator('.eagle-private-host').wait_for();page.wait_for_timeout(250);frame=next(f for f in page.frames if f.url==frameurl);frame.locator('.eagle-settings').wait_for()
+   click('#card .eagle-gear');page.locator('.eagle-private-host').wait_for(state='attached');page.wait_for_timeout(250);frame=next(f for f in page.frames if f.url==frameurl);frame.locator('.eagle-settings').wait_for()
    frame.locator('[data-section="organize"] summary').click();frame.locator('[data-eagle-setting="authorFolderEnabled"]').locator('xpath=..').click()
    page.evaluate("document.querySelector('.eagle-private-host').remove()");page.wait_for_timeout(400)
    assert worker.evaluate("chrome.storage.local.get(['authorFolderEnabled'])")=={'authorFolderEnabled':True}
    print("PASS Edge hostile shell denied read, synthetic gear ignored, host removal revokes draft",flush=True)
    # Actual category on same X tab with real mock receipt; no local names or tags in host DOM.
-   click(direct);page.locator('.eagle-private-host').wait_for();page.wait_for_timeout(250);cat=next(f for f in page.frames if f.url==frameurl);cat.locator('#eagle-cat-mask').wait_for(timeout=8000)
+   click(direct);page.locator('.eagle-private-host').wait_for(state='attached');page.wait_for_timeout(250);cat=next(f for f in page.frames if f.url==frameurl);cat.locator('#eagle-cat-mask').wait_for(timeout=8000)
    cat.locator('.eagle-select-btn').click();cat.get_by_text('LOCAL_FOLDER_ONLY_E42',exact=True).click();cat.locator('.eagle-tag-input-field').fill('LOCAL_MANUAL_TAG_E42');cat.locator('.eagle-tag-input-field').press('Enter')
-   cat.locator('.eagle-panel-foot .eagle-btn.primary').click();page.locator('.eagle-private-host').wait_for(state='detached',timeout=7000);state('confirmed',20)
+   cat.locator('.eagle-panel-foot .eagle-btn.primary').click();confirm_browser();state('confirmed',20)
    assert len(sent)==old+1 and sent[-1]['folderId']=='root' and 'LOCAL_MANUAL_TAG_E42' in sent[-1]['tags']
    assert page.url==same and len(ctx.pages)==before and not any(k in page.content() for k in ('LOCAL_FOLDER_ONLY_E42','LOCAL_MANUAL_TAG_E42','eagle-private-frame-bootstrap'))
    print("PASS Edge same-tab category exact mock receipt and private folder/tag excluded from host",flush=True);raise SystemExit(0)

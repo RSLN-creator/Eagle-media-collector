@@ -377,14 +377,17 @@ test("embedded private capability is one-shot, frame/document-bound, scoped and 
  const event=()=>{const handlers=[];return {addListener(fn){handlers.push(fn)},fire(arg){return Promise.all(handlers.map(fn=>fn(arg)))}}};
  const own="moz-extension://unit/frame.html",sourceSender={id:"own",frameId:0,documentId:"top",url:"https://x.com/a",tab:{id:3}},frameSender={id:"own",frameId:7,documentId:"child",url:own,tab:{id:3}};
  const port=(sender)=>({sender,onMessage:event(),onDisconnect:event(),out:[],closed:false,postMessage(m){this.out.push(m);if(m.kind==="check")queueMicrotask(()=>this.onMessage.fire({kind:"checked",request:m.request,ok:true,frameId:7,documentId:"child"}));},disconnect(){if(this.closed)return;this.closed=true;this.onDisconnect.fire();}});
- const ctx={crypto:require("node:crypto").webcrypto,URL,EaglePolicy:P,EagleMigration:M,contentSender:s=>s.id==="own"&&s.frameId===0&&P.directCapturePage(s.url),activeUnchanged:async()=>true,setTimeout:()=>1,clearTimeout(){},browser:{runtime:{id:"own",getURL:p=>"moz-extension://unit/"+p},tabs:{onRemoved:event(),onUpdated:event()},storage:{local:{get:async keys=>Object.fromEntries(keys.filter(k=>Object.hasOwn(stored,k)).map(k=>[k,stored[k]])),set:async o=>Object.assign(stored,o)}}}};
- vm.createContext(ctx);vm.runInContext(source+"\nthis.source=nativeFrameSourceAttach;this.frame=nativeFrameAttach;this.allowed=nativeAuthorizedFrame;this.changes=nativeFrameChanges;",ctx);
+ const ctx={crypto:require("node:crypto").webcrypto,URL,EaglePolicy:P,EagleMigration:M,contentSender:s=>s.id==="own"&&s.frameId===0&&P.directCapturePage(s.url),activeUnchanged:async()=>true,setTimeout:()=>1,clearTimeout(){},badge:async()=>{},browser:{runtime:{id:"own",getURL:p=>"moz-extension://unit/"+p},tabs:{onRemoved:event(),onUpdated:event(),query:async()=>[{id:3}]},action:{getBadgeText:async()=>"",getTitle:async()=>"old",setPopup:async v=>events.push(v),openPopup:async()=>{}},storage:{local:{get:async keys=>Object.fromEntries(keys.filter(k=>Object.hasOwn(stored,k)).map(k=>[k,stored[k]])),set:async o=>Object.assign(stored,o)}}}};
+ vm.createContext(ctx);vm.runInContext(source+"\nthis.source=nativeFrameSourceAttach;this.frame=nativeFrameAttach;this.allowed=nativeAuthorizedFrame;this.changes=nativeFrameChanges;this.confirm=nativePrivateConfirmAttach;",ctx);
  const sourcePort=port(sourceSender);ctx.source(sourcePort);await sourcePort.onMessage.fire({kind:"open",mode:"settings",category:null});const nonce=sourcePort.out.find(m=>m.kind==="mount").nonce;
  const hostile=port({...frameSender,frameId:8,documentId:"arbitrary"});ctx.frame(hostile);await hostile.onMessage.fire({kind:"claim",nonce:"forged",origin:"https://x.com"});assert.equal(hostile.closed,true);assert.equal(ctx.allowed(hostile.sender),false);
  stored.assetReceipts=["PRIVATE-RECEIPT"];const f=port(frameSender);ctx.frame(f);await f.onMessage.fire({kind:"claim",nonce,origin:"https://x.com"});assert.equal(ctx.allowed(frameSender),true);assert.equal(ctx.allowed({...frameSender,documentId:"reloaded"}),false);assert.equal(f.out.find(m=>m.kind==="grant").values.assetReceipts,undefined);
  const replay=port({...frameSender,frameId:9});ctx.frame(replay);await replay.onMessage.fire({kind:"claim",nonce,origin:"https://x.com"});assert.equal(replay.closed,true);
  assert.equal(ctx.changes("settings",{assetReceipts:[]}),null);assert.equal(ctx.changes("category",{authorFolderEnabled:false}),null);
- await f.onMessage.fire({kind:"complete",choice:null,changes:{authorFolderEnabled:true,authorRootId:"root"}});assert.equal(stored.authorRootId,"root");assert.equal(ctx.allowed(frameSender),false);
+ await f.onMessage.fire({kind:"complete",choice:null,changes:{authorFolderEnabled:true,authorRootId:"root"}});assert.equal(stored.authorRootId,undefined,"embedded frame cannot commit sensitive draft");assert.equal(ctx.allowed(frameSender),true);
+ const fake=port({...frameSender,url:"moz-extension://unit/private-confirm.html"});ctx.confirm(fake);assert.equal(fake.closed,true);
+ const popupURL="moz-extension://unit/"+events.find(x=>x.popup.startsWith("private-confirm.html#")).popup;const chromePopup=port({id:"own",url:popupURL});ctx.confirm(chromePopup);await new Promise(r=>setImmediate(r));assert.equal(chromePopup.out.find(m=>m.kind==="review").changes.authorRootId,"root");
+ await chromePopup.onMessage.fire({kind:"approve"});assert.equal(stored.authorRootId,"root");assert.equal(ctx.allowed(frameSender),false);
  await f.onMessage.fire({kind:"complete",choice:null,changes:{authorRootId:"other"}});assert.equal(stored.authorRootId,"root");
 });
 
@@ -443,11 +446,11 @@ test("every actual permission failure repeats two paths but ordinary failure and
   const expected={"geometry-drift":"01","recycled":"03","identity-changed":"04","page-changed":"05","expired":"06","viewport":"07","occluded":"08","library-changed":"14"};for(const [reason,code] of Object.entries(expected)){await ctx.listener({kind:"native-error",token:null,reason},sender);assert.ok(toasts.at(-1).text.startsWith(code+" · "));}
 });
 
-test("capture overlay region uses real inward Edge pixels, conservative Gecko device-pixel bounds and provably empty inset only",()=>{
+test("capture overlay region uses real inward Edge pixels, exact Gecko CSS capture bounds and provably empty inset only",()=>{
  const vm=require("node:vm"),source=fs.readFileSync(path.join(ext,"native-snapshot.js"),"utf8"),a=source.indexOf("  function nativeCapturedBounds("),b=source.indexOf("  function nativeExternalOverlay(",a);const ctx={scrollX:0,scrollY:0};vm.createContext(ctx);vm.runInContext(source.slice(a,b)+"\nthis.bounds=nativeCapturedBounds;this.zero=nativeZeroClip;",ctx);
  assert.deepEqual({...ctx.bounds({rect:{x:21,y:101,width:100,height:100},scale:1})},{left:21,top:101,right:121,bottom:201});
  assert.equal(ctx.bounds({rect:{x:21,y:101,width:100,height:100},scale:1.25,viewport:{scrollX:0,scrollY:0}}).top,101.6);
- assert.equal(ctx.bounds({rect:{x:21,y:101,width:100,height:100},scale:1.25}).top,100.8);
+ assert.equal(ctx.bounds({rect:{x:21,y:101,width:100,height:100},scale:1.25}).top,101);
  assert.equal(ctx.zero({clipPath:"inset(0px 100% 0px 0px)",filter:"none"}),true);
  for(const clipPath of ["inset(0px 99% 0px 0px)","inset(0px 100% 0px 0px round 2px)","polygon(0 0, 0 0, 0 0)","inset(0px 100px 0px 0px)"]){assert.equal(ctx.zero({clipPath}),false);}
  assert.equal(ctx.zero({clipPath:"inset(0px 100% 0px 0px)",filter:"blur(4px)"}),false);

@@ -3,6 +3,7 @@
 const EagleAdapter = (() => {
   const storage = Object.create(null), menu = new Map(),draft=Object.create(null);
   const framed=typeof EagleFrame!=="undefined"&&EagleFrame.active();
+  const staged=framed||location.href.split("#")[0]===browser.runtime.getURL("private.html");
   const pending = [];
   let pendingSize=0, consume=null, started=false;
   window.addEventListener("message",e=>{
@@ -17,7 +18,7 @@ const EagleAdapter = (() => {
   });
   const ready = (framed?Promise.resolve(EagleFrame.values()):browser.storage.local.get(null)).then(values => {for(const [key,value] of Object.entries(values))storage[key]=value;started=true;});
   browser.storage.onChanged.addListener((changes,area)=>{
-    if(framed||area!=="local")return;
+    if(staged||area!=="local")return;
     for(const [key,change] of Object.entries(changes)){
       if(change.newValue===undefined)delete storage[key];else storage[key]=change.newValue;
     }
@@ -26,7 +27,7 @@ const EagleAdapter = (() => {
   function set(key,value) {
     if(!started)throw Error("Collector storage not ready");
     storage[key]=value;
-    if(framed){draft[key]=value;return;}
+    if(staged){draft[key]=value;return;}
     browser.storage.local.set({[key]:value}).catch(()=>console.warn("[Eagle] settings write failed"));
   }
   function subscribe(fn){

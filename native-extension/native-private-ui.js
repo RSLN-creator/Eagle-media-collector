@@ -7,31 +7,38 @@
   function nativeOpenEmbeddedPrivate(mode,category=null){
     if(nativeFrameSource||!EaglePolicy.directCapturePage(location.href))return Promise.resolve({unavailable:true});
     return new Promise(resolve=>{
-      let port,dialog,frame,observer,interval,timer,loaded=false,ended=false,authenticated=false;const page=location.href;
+      let port,host,shadow,style,dialog,frame,observer,interval,timer,loaded=false,ended=false,authenticated=false;const page=location.href;
       const frameURL=browser.runtime.getURL("frame.html"),u=new URL(frameURL),origin=u.protocol+"//"+u.host;
       const source={};nativeFrameSource=source;
       const end=(result={})=>{if(ended)return;ended=true;clearTimeout(timer);clearInterval(interval);observer?.disconnect();
-        try{dialog?.close();dialog?.remove();}catch{}try{port?.disconnect();}catch{}if(nativeFrameSource===source)nativeFrameSource=null;resolve(result);};
+        try{dialog?.close();host?.remove();}catch{}try{port?.disconnect();}catch{}if(nativeFrameSource===source)nativeFrameSource=null;resolve(result);};
       const safe=()=>{
-        if(!dialog?.isConnected||dialog.parentElement!==document.body||!dialog.open||!dialog.matches(":modal")||!frame?.isConnected||frame.src!==frameURL||location.href!==page||document.visibilityState!=="visible")return false;
+        if(!host?.isConnected||host.parentElement!==document.body||host.childNodes.length!==0||!shadow||shadow.childNodes.length!==2||shadow.firstChild!==style||shadow.lastChild!==dialog||dialog.childNodes.length!==1||dialog.firstChild!==frame||!dialog.open||!dialog.matches(":modal")||!frame?.isConnected||frame.src!==frameURL||location.href!==page||document.visibilityState!=="visible")return false;
         const r=dialog.getBoundingClientRect(),b=frame.getBoundingClientRect(),w=document.documentElement.clientWidth,h=document.documentElement.clientHeight;
-        const visible=node=>{const c=getComputedStyle(node);return c.visibility==="visible"&&Number(c.opacity)===1&&c.display!=="none"&&c.pointerEvents!=="none"&&c.transform==="none"&&c.filter==="none"&&(!c.clipPath||c.clipPath==="none")&&(!c.maskImage||c.maskImage==="none");};
-        if(!visible(dialog)||!visible(frame)||!visible(document.body)||!visible(document.documentElement)||r.left>1||r.top>1||r.right<w-1||r.bottom<h-1||Math.abs(r.left-b.left)>1||Math.abs(r.top-b.top)>1||Math.abs(r.right-b.right)>1||Math.abs(r.bottom-b.bottom)>1)return false;
-        return [.05,.5,.95].every(x=>[.05,.5,.95].every(y=>{const hit=document.elementFromPoint(w*x,h*y);return hit===dialog||dialog.contains(hit);}));
+        const visible=node=>{const c=getComputedStyle(node);return c.visibility==="visible"&&Number(c.opacity)===1&&c.display!=="none"&&c.pointerEvents!=="none"&&c.transform==="none"&&c.filter==="none"&&(!c.backdropFilter||c.backdropFilter==="none")&&(!c.clipPath||c.clipPath==="none")&&(!c.maskImage||c.maskImage==="none")&&(!c.clip||c.clip==="auto")&&(!c.mixBlendMode||c.mixBlendMode==="normal")&&(!c.scale||c.scale==="none")&&(!c.rotate||c.rotate==="none")&&(!c.translate||c.translate==="none")&&c.contentVisibility!=="hidden";};
+        const pseudoEmpty=node=>["::before","::after"].every(kind=>{const c=getComputedStyle(node,kind);return c.content==="none"||c.content==="normal"||c.display==="none";});
+        if(![host,dialog,frame,document.body,document.documentElement].every(visible)||!pseudoEmpty(host)||!pseudoEmpty(dialog)||r.left>1||r.top>1||r.right<w-1||r.bottom<h-1||Math.abs(r.left-b.left)>1||Math.abs(r.top-b.top)>1||Math.abs(r.right-b.right)>1||Math.abs(r.bottom-b.bottom)>1)return false;
+        // Detect visible ordinary/top-layer conflict. This is a useful
+        // defense-in-depth check, NOT an absolute clickjacking proof; every
+        // sensitive operation is confirmed separately in browser chrome.
+        try{if(document.querySelector("dialog:modal,[popover]:popover-open,:fullscreen")||document.documentElement.matches(":active-view-transition"))return false;}catch{}
+        return [.05,.5,.95].every(x=>[.05,.5,.95].every(y=>document.elementFromPoint(w*x,h*y)===host));
       };
       const mount=nonce=>{
         if(ended||dialog||location.href!==page)return end({unavailable:true});
-        closeEaglePanels();nativeClearOwnOverlays();dialog=document.createElement("dialog");dialog.setAttribute("aria-label",mode==="settings"?"收藏设置":"保存前选择目录");dialog.className="eagle-private-host";
-        const rules={position:"fixed",inset:"0",margin:"0",padding:"0",border:"0",width:"100vw",height:"100dvh",maxWidth:"none",maxHeight:"none",background:"transparent",overflow:"hidden",overscrollBehavior:"contain",boxSizing:"border-box",opacity:"1",transform:"none",filter:"none",pointerEvents:"auto"};
-        for(const [key,value] of Object.entries(rules))dialog.style.setProperty(key.replace(/[A-Z]/g,v=>"-"+v.toLowerCase()),value,"important");
-        const shield=document.createElement("div");shield.style.cssText="width:100%;height:100%;margin:0;padding:0;border:0;overflow:hidden";dialog.append(shield);
-        const shadow=shield.attachShadow({mode:"closed"});frame=document.createElement("iframe");frame.title=mode==="settings"?"Eagle 收藏设置":"Eagle 保存选择";frame.style.cssText="display:block;width:100%;height:100%;border:0;background:transparent;overscroll-behavior:contain";frame.src=frameURL;
+        closeEaglePanels();nativeClearOwnOverlays();host=document.createElement("div");host.className="eagle-private-host";
+        const harden=(node,rules)=>{for(const [key,value] of Object.entries(rules))node.style.setProperty(key.replace(/[A-Z]/g,v=>"-"+v.toLowerCase()),value,"important");};
+        harden(host,{position:"fixed",left:"0",top:"0",width:"0",height:"0",margin:"0",padding:"0",border:"0",background:"transparent",opacity:"1",visibility:"visible",transform:"none",filter:"none",clipPath:"none",maskImage:"none",pointerEvents:"auto",transition:"none",animation:"none"});
+        shadow=host.attachShadow({mode:"closed"});style=document.createElement("style");style.textContent="dialog::backdrop{background:transparent;overflow:hidden;overscroll-behavior:contain} :host::before,:host::after,dialog::before,dialog::after{content:none!important;display:none!important}";
+        dialog=document.createElement("dialog");dialog.setAttribute("aria-label",mode==="settings"?"收藏设置":"保存前选择目录");
+        harden(dialog,{position:"fixed",inset:"0",margin:"0",padding:"0",border:"0",width:"100vw",height:"100dvh",maxWidth:"none",maxHeight:"none",background:"transparent",overflow:"hidden",overscrollBehavior:"contain",boxSizing:"border-box",opacity:"1",visibility:"visible",transform:"none",filter:"none",pointerEvents:"auto",transition:"none",animation:"none"});
+        frame=document.createElement("iframe");frame.title=mode==="settings"?"Eagle 收藏设置":"Eagle 保存选择";harden(frame,{display:"block",width:"100%",height:"100%",border:"0",background:"transparent",overscrollBehavior:"contain",opacity:"1",visibility:"visible",transform:"none",filter:"none",pointerEvents:"auto"});frame.src=frameURL;
         frame.addEventListener("load",()=>{if(loaded||!safe())return end({unavailable:!authenticated});loaded=true;try{frame.contentWindow.postMessage({kind:"eagle-private-frame-bootstrap",nonce},origin);}catch{end({unavailable:true});}});
-        shadow.append(frame);dialog.addEventListener("close",()=>end());dialog.addEventListener("cancel",()=>end());
-        document.body.append(dialog);try{dialog.showModal();}catch{return end({unavailable:true});}
+        dialog.append(frame);shadow.append(style,dialog);dialog.addEventListener("close",()=>end());dialog.addEventListener("cancel",()=>end());
+        document.body.append(host);try{dialog.showModal();}catch{return end({unavailable:true});}
         // Guard the host itself; the private child DOM is cross-origin. A
         // browser-native modal provides top-layer/inert/focus semantics.
-        observer=new MutationObserver(()=>{if(!safe())end({unavailable:!authenticated});});observer.observe(document.body,{childList:true});observer.observe(dialog,{attributes:true,childList:true,subtree:true});
+        observer=new MutationObserver(records=>{if(records.some(r=>r.target===host)||!safe())end({unavailable:!authenticated});});observer.observe(document.body,{childList:true});observer.observe(host,{attributes:true,childList:true,subtree:true});
         interval=setInterval(()=>{if(!safe())end({unavailable:!authenticated});},250);
         timer=setTimeout(()=>{if(!authenticated)end({unavailable:true});},3500);
       };
@@ -102,7 +109,7 @@
         if(EagleFrame.mode()==="settings"){nativePrivateSettingsPanel(null);return;}
         const request=EagleFrame.category();if(!request)throw Error("No active private selection");
         const placeholders=Array.from({length:request.count},()=>({type:"image",url:"",sourceStatus:request.mixedSources?{}:null}));
-        nativePrivateCategoryPanel(placeholders,null,async choice=>{await EagleFrame.complete(choice,EagleAdapter.frameChanges());},request.previewName,{annotation:request.annotation,authorProfile:request.author,authorFolderEnabled:request.authorFolderEnabled});return;
+        nativePrivateCategoryPanel(placeholders,null,async choice=>{await EagleFrame.complete(choice,EagleAdapter.frameChanges(),{folderLabel:String(document.querySelector(".eagle-select-btn")?.textContent||"").trim().slice(0,512)});},request.previewName,{annotation:request.annotation,authorProfile:request.author,authorFolderEnabled:request.authorFolderEnabled});return;
       }
       if(location.hash==="#settings"){nativePrivateSettingsPanel(null);return;}
       const match=location.hash.match(/^#category-([a-f0-9-]{36})$/i);
@@ -112,7 +119,7 @@
       if(!request)throw Error("This selection has expired. Return to X and select the post again.");
       const placeholders=Array.from({length:request.count},()=>({type:"image",url:"",sourceStatus:request.mixedSources?{}:null}));
       nativePrivateCategoryPanel(placeholders,null,async choice=>{
-        const accepted=await browser.runtime.sendMessage({kind:"native-private-confirm",token:nativePrivateCategoryToken,choice});
+        const accepted=await browser.runtime.sendMessage({kind:"native-private-confirm",token:nativePrivateCategoryToken,choice,changes:EagleAdapter.frameChanges()});
         if(!accepted&&status)status.textContent="Selection expired; nothing was newly submitted.";
       },request.previewName,{annotation:request.annotation,authorProfile:request.author,authorFolderEnabled:request.authorFolderEnabled});
     }catch(error){if(status)status.textContent=String(error?.message||error);}
@@ -121,7 +128,7 @@
   async function nativeFinishSettings(commit){
     if(nativeFramedPage()){
       if(!commit){EagleFrame.cancel();return true;}
-      return EagleFrame.complete(null,EagleAdapter.frameChanges());
+      return EagleFrame.complete(null,EagleAdapter.frameChanges(),{folderLabel:String(document.querySelector("[data-eagle-setting=authorRootId]")?.selectedOptions?.[0]?.textContent||"").trim().slice(0,512)});
     }
-    await browser.runtime.sendMessage({kind:"native-private-close"}).catch(()=>false);return true;
+    return (await browser.runtime.sendMessage({kind:"native-private-close",commit,changes:commit?EagleAdapter.frameChanges():{}}).catch(()=>false))===true;
   }

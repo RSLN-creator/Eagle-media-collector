@@ -40,6 +40,13 @@
   async function nativePrivateMessage(message,sender){
     if(!nativePrivateSender(sender))return false;
     if(message.kind==="native-private-close"&&sender.url===nativePrivateURL()+"#settings"){
+      if(message.commit===true){
+        const changes=nativeFrameChanges("settings",message.changes);if(changes===null)return false;
+        try{const old=await browser.storage.local.get(["authorFolderEnabled","authorRootId"]);
+          if((changes.authorFolderEnabled??old.authorFolderEnabled)&&!(changes.authorRootId??old.authorRootId))return false;
+          if(Object.keys(changes).length)await browser.storage.local.set(changes);
+        }catch{return false;}
+      }
       const source=nativeSettingsTabs.get(sender.tab.id);nativeSettingsTabs.delete(sender.tab.id);await nativeReturnPrivateTab(sender.tab.id,source);return true;
     }
     const token=message.token,record=nativePrivateRequests.get(token);
@@ -47,7 +54,12 @@
     await record.ready;
     if(nativePrivateRequests.get(token)!==record||record.tabId!==sender.tab.id)return false;
     if(message.kind==="native-private-get")return record.category;
-    if(message.kind==="native-private-confirm"&&nativeValidPrivateChoice(message.choice))return nativeFinishPrivate(token,message.choice);
+    if(message.kind==="native-private-confirm"&&nativeValidPrivateChoice(message.choice)){
+      const changes=nativeFrameChanges("category",message.changes||{});if(changes===null)return false;
+      try{if(Object.keys(changes).length)await browser.storage.local.set(changes);}catch{return false;}
+      if(nativePrivateRequests.get(token)!==record)return false;
+      return nativeFinishPrivate(token,message.choice);
+    }
     if(message.kind==="native-private-cancel")return nativeFinishPrivate(token,null);
     return false;
   }
@@ -83,6 +95,12 @@
     if(!record||record.closed)return;
     record.closed=true;nativeFrameRequests.delete(record.nonce);clearTimeout(record.timer);
     if(record.frame&&nativeFrameOwners.get(nativeFrameKey(record.frame.sender))===record)nativeFrameOwners.delete(nativeFrameKey(record.frame.sender));
+    if(record.popupActive){
+      record.popupActive=false;const tabId=record.source.sender.tab.id;
+      browser.action.setPopup({tabId,popup:""}).catch(()=>{});
+      browser.action.getTitle({tabId}).then(title=>{if(title==="请在浏览器扩展弹窗确认本次操作"&&record.previousBadge)badge(tabId,record.previousBadge.text,record.previousBadge.title);}).catch(()=>{});
+    }
+    try{record.confirm?.postMessage({kind:"closed",accepted});record.confirm?.disconnect();}catch{}
     if(record.check){clearTimeout(record.check.timer);record.check.resolve(false);record.check=null;}
     try{record.frame?.postMessage({kind:"accepted",ok:accepted});}catch{}
     try{record.source.postMessage({kind:"closed",accepted,choice:accepted?choice:null,unavailable});}catch{}
@@ -138,20 +156,66 @@
       record.busy=true;
       const changes=nativeFrameChanges(record.mode,msg.changes);
       if(changes===null||record.mode==="category"&&!nativeValidPrivateChoice(msg.choice)||record.mode==="settings"&&msg.choice!==null)return nativeFrameFinish(record);
-      // Only the trusted, still-visible modal owning this port may commit
-      // its draft. A normal page script cannot call WebExtension ports or
-      // dispatch trusted click events into this cross-origin document.
+      // SAME-PAGE frame is not a browser-owned UI. An arbitrary hostile
+      // parent could still overlay its own top-layer content. Only cosmetic
+      // choices commit directly; sensitive changes/category writes must be
+      // explicitly confirmed in the browser's own extension action popup.
       if(!await nativeFrameCheck(record)||record.closed||!await activeUnchanged({...record.source.sender.tab,url:record.source.sender.url})||record.closed)return nativeFrameFinish(record);
       if(record.mode==="settings"){
         const existing=await browser.storage.local.get(["authorFolderEnabled","authorRootId"]);
         if((changes.authorFolderEnabled??existing.authorFolderEnabled)&&!(changes.authorRootId??existing.authorRootId))return nativeFrameFinish(record);
-        if(record.closed||!await nativeFrameCheck(record)||!await activeUnchanged({...record.source.sender.tab,url:record.source.sender.url})||record.closed)return nativeFrameFinish(record);
       }
-      try{if(Object.keys(changes).length)await browser.storage.local.set(changes);}
-      catch{return nativeFrameFinish(record);}
-      if(record.closed)return;
-      nativeFrameFinish(record,record.mode==="category"?msg.choice:null,true);
+      const cosmetic=new Set(["darkMode","hidePromoted","actionLanguage","showNativeScreenshotIcon"]);
+      if(record.mode==="category"||Object.keys(changes).some(k=>!cosmetic.has(k)))return nativeAskBrowserConfirm(record,msg.choice,changes,nativePrivateText(msg.review?.folderLabel,512)?msg.review.folderLabel:"");
+      return nativeCommitFrame(record,msg.choice,changes);
     });
+  }
+  const nativeConfirmURL=()=>browser.runtime.getURL("private-confirm.html");
+  async function nativeCommitFrame(record,choice,changes){
+    if(!record||record.closed||!await nativeFrameCheck(record)||record.closed||!await activeUnchanged({...record.source.sender.tab,url:record.source.sender.url})||record.closed)return nativeFrameFinish(record);
+    try{if(Object.keys(changes).length)await browser.storage.local.set(changes);}catch{return nativeFrameFinish(record);}
+    if(!record.closed)nativeFrameFinish(record,record.mode==="category"?choice:null,true);
+  }
+  async function nativeAskBrowserConfirm(record,choice,changes,folderLabel){
+    const tabId=record.source.sender.tab.id;
+    record.proposal={choice,changes,folderLabel,expires:Date.now()+60000};record.confirmToken=crypto.randomUUID();
+    record.popupActive=true;
+    try{
+      record.previousBadge={text:await browser.action.getBadgeText({tabId}).catch(()=>""),title:await browser.action.getTitle({tabId}).catch(()=>"Eagle X Collector")};
+      if(record.closed)return;
+      await browser.action.setPopup({tabId,popup:"private-confirm.html#"+record.confirmToken});
+      if(record.closed){await browser.action.setPopup({tabId,popup:""}).catch(()=>{});return;}
+      await badge(tabId,"?","请在浏览器扩展弹窗确认本次操作");
+      record.frame.postMessage({kind:"awaiting-confirm"});
+      try{await browser.action.openPopup({windowId:record.source.sender.tab.windowId});}catch{/* User can open the actual action popup manually. Never commit automatically. */}
+      setTimeout(()=>{if(!record.closed&&record.proposal&&Date.now()>=record.proposal.expires)nativeFrameFinish(record);},60000);
+    }catch{nativeFrameFinish(record);}
+  }
+  function nativePrivateConfirmAttach(port){
+    const sender=port.sender;
+    // Browser action popups do not originate from a website tab/frame. The
+    // confirmation page is not a web-accessible resource. Never accept a
+    // content/frame port or a normal extension page tab masquerading as it.
+    const match=typeof sender?.url==="string"&&sender.url.startsWith(nativeConfirmURL()+"#")?sender.url.slice(nativeConfirmURL().length+1):"";
+    if(sender?.id!==browser.runtime.id||! /^[a-f0-9-]{36}$/i.test(match)||sender.tab){port.disconnect();return;}
+    let record=null;
+    port.onDisconnect.addListener(()=>{if(record?.confirm===port&&!record.closed)nativeFrameFinish(record);});
+    port.onMessage.addListener(async msg=>{
+      if(!record||record.confirm!==port||record.closed||!record.proposal)return;
+      if(msg?.kind==="cancel")return nativeFrameFinish(record);
+      if(msg?.kind!=="approve"||record.proposal.approving||Date.now()>record.proposal.expires)return;
+      record.proposal.approving=true;const p=record.proposal;
+      return nativeCommitFrame(record,p.choice,p.changes);
+    });
+    (async()=>{
+      try{
+        const [tab]=await browser.tabs.query({active:true,lastFocusedWindow:true});
+        record=[...nativeFrameRequests.values()].find(r=>!r.closed&&r.proposal&&r.confirmToken===match&&r.source.sender.tab.id===tab?.id&&Date.now()<r.proposal.expires);
+        if(!record||record.confirm){if(!record&&Number.isInteger(tab?.id))await browser.action.setPopup({tabId:tab.id,popup:""}).catch(()=>{});port.postMessage({kind:"unavailable"});return;}
+        record.confirm=port;const p=record.proposal;
+        port.postMessage({kind:"review",mode:record.mode,category:record.category,choice:p.choice,changes:p.changes,folderLabel:p.folderLabel});
+      }catch{nativeFrameFinish(record);try{port.disconnect();}catch{}}
+    })();
   }
   async function nativeLaunchPrivateSettings(sender){
     try{const tab=await browser.tabs.create({url:nativePrivateURL()+"#settings",active:true});nativeSettingsTabs.set(tab.id,sender.tab.id);return true;}catch{return false;}

@@ -47,6 +47,7 @@ browser.runtime.onInstalled.addListener(()=>initMenus().catch(()=>{}));
 // The sender must be our isolated, top-level content script on an explicitly
 // granted host. A page postMessage cannot reach this port.
 browser.runtime.onConnect.addListener(port=>{
+  if(port.name==="eagle-private-confirm-v1")return nativePrivateConfirmAttach(port);
   if(port.name==="eagle-private-source-v1")return nativeFrameSourceAttach(port);
   if(port.name==="eagle-private-frame-v1")return nativeFrameAttach(port);
   const sender=port.sender,privateUI=nativePrivateSender(sender)||nativeAuthorizedFrame(sender);

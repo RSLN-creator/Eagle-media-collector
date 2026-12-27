@@ -309,9 +309,11 @@
   function nativeCapturedBounds(capture){
     const r=capture.rect,k=capture.scale;
     if(capture.viewport){const v=capture.viewport;return {left:Math.ceil((r.x-v.scrollX)*k)/k,top:Math.ceil((r.y-v.scrollY)*k)/k,right:Math.floor((r.x+r.width-v.scrollX)*k)/k,bottom:Math.floor((r.y+r.height-v.scrollY)*k)/k};}
-    // Gecko raster dimensions round to device pixels. Include the entire
-    // potentially touched pixel at non-integer scale, not merely CSS bounds.
-    return {left:Math.floor(r.x*k)/k-scrollX,top:Math.floor(r.y*k)/k-scrollY,right:Math.ceil((r.x+r.width)*k)/k-scrollX,bottom:Math.ceil((r.y+r.height)*k)/k-scrollY};
+    // Gecko clips to its requested CSS region before native raster rounding.
+    // Verified at DPR 1.25 with an immediately adjacent contrasting composer
+    // and fixed header: no pixel/antialias bleed at a fractional boundary.
+    // Outward rounding would falsely include pixels never requested.
+    return {left:r.x-scrollX,top:r.y-scrollY,right:r.x+r.width-scrollX,bottom:r.y+r.height-scrollY};
   }
   function nativeZeroClip(css){
     const m=String(css.clipPath||"").match(/^inset\(([^()]*)\)$/);if(!m||css.filter&&css.filter!=="none"||css.backdropFilter&&css.backdropFilter!=="none"||css.maskImage&&css.maskImage!=="none")return false;
@@ -320,6 +322,11 @@
     const values=m[1].trim().split(/\s+/).map(x=>/^0(?:px|%)?$/.test(x)?0:/^\d+(?:\.\d+)?%$/.test(x)?parseFloat(x):NaN);
     if(values.length<1||values.length>4||!values.every(Number.isFinite))return false;
     const [t,r=t,b=t,l=r]=values;return t+b>=100||l+r>=100;
+  }
+  function nativePaintTopLayer(node){
+    // A top-layer item paints outside its DOM ancestors' clipping/opacity.
+    // Do not use those ancestors to prove an actual visible overlay empty.
+    try{return node.matches(":popover-open,:modal,:fullscreen");}catch{return node===document.fullscreenElement;}
   }
   function nativeExternalOverlay(article,card){
     const nodes=document.querySelectorAll("body *");
@@ -355,7 +362,7 @@
         // candidate clipping element can escape its overflow clip.
         for(let p=node;p&&p!==clip;p=p.parentElement){
           const x=getComputedStyle(p);
-          if(x.position==="fixed"){certain=false;break;}
+          if(x.position==="fixed"||nativePaintTopLayer(p)){certain=false;break;}
           if(x.position==="absolute"){
             const owner=p.offsetParent;
             // offsetParent can be a static table rather than the CSS
@@ -388,7 +395,8 @@
       for(let p=node;p&&p!==document.body;p=p.parentElement){
         const c=getComputedStyle(p);
         if(c.display==="none"||c.visibility==="hidden"||c.contentVisibility==="hidden"||Number(c.opacity)<=0||nativeZeroClip(c)){hidden=true;break;}
-        if(c.position==="fixed"||c.position==="sticky")stable=false;
+        if(c.position==="fixed"||c.position==="sticky"||nativePaintTopLayer(p))stable=false;
+         if(nativePaintTopLayer(p))break;
       }
       if(hidden||clippedOutside(node))continue;
       const hasText=Array.from(node.childNodes).some(n=>n.nodeType===3&&n.textContent.trim());
@@ -504,7 +512,7 @@
     await new Promise(resolve=>setTimeout(resolve,100));
     assertSame();
     const capture=nativeGeometry(selection.article);
-    if(capture.scale!==selection.capture.scale||JSON.stringify(capture.viewport)!==JSON.stringify(selection.capture.viewport))throw Error(actionText("截图重测时页面尺寸、缩放或滚动已变化，未提交","Remeasurement viewport or scale changed; not submitted"));
+    if(capture.scale!==selection.capture.scale||JSON.stringify(capture.viewport)!==JSON.stringify(selection.capture.viewport))throw Object.assign(Error(actionText("截图重测时页面尺寸、缩放或滚动已变化，未提交","Remeasurement viewport or scale changed; not submitted")),{nativeReason:"viewport"});
     selection.capture=capture;selection.capturedAt=new Date().toISOString();
     return {token:selection.token,capture};
   }

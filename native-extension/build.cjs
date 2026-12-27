@@ -74,7 +74,7 @@ once('  function openSettingsPanel(article) {',read(path.join(src,"native-privat
 once('  function openCategoryPanel(targets, article, onConfirm, previewName, snapshot) {','  function openCategoryPanel(targets, article, onConfirm, previewName, snapshot) {nativeOpenPrivateCategory(targets,article,onConfirm,previewName,snapshot);}\n  function nativePrivateCategoryPanel(targets, article, onConfirm, previewName, snapshot) {\n    if(!nativePrivatePage())return;');
 once('    if (targets.length) body.appendChild(createMediaStrip(article, targets));','    if (targets.length && article) body.appendChild(createMediaStrip(article, targets));');
 once('      const tg = collectTargets(article);','      const tg = article?collectTargets(article):[];');
-once('    function close() {\n      setCfg("nameTemplate", tpl.value.trim() || DEFAULT_TEMPLATE);\n      mask.remove();','    async function close(commit=false) {\n      if(commit&&!rootReady()){cardFolders.open=true;updateRootHelp();rootSelect.focus();return;}\n      if(commit){if(getCfg("authorFolderEnabled"))setCfg("authorRootId",rootSelect.value);setCfg("nameTemplate", tpl.value.trim() || DEFAULT_TEMPLATE);}\n      if(!await nativeFinishSettings(commit))return;\n      mask.remove();');
+once('    function close() {\n      setCfg("nameTemplate", tpl.value.trim() || DEFAULT_TEMPLATE);\n      mask.remove();','    async function close(commit=false) {\n      if(commit&&!rootReady()){cardFolders.open=true;updateRootHelp();rootSelect.focus();return;}\n      if(commit){if(getCfg("authorFolderEnabled")&&getCfg("authorRootId")!==rootSelect.value)setCfg("authorRootId",rootSelect.value);if(getCfg("nameTemplate")!==(tpl.value.trim()||DEFAULT_TEMPLATE))setCfg("nameTemplate", tpl.value.trim() || DEFAULT_TEMPLATE);}\n      if(!await nativeFinishSettings(commit))return;\n      mask.remove();');
 once('    okBtn.addEventListener("click", close);','    okBtn.addEventListener("click", ev=>{if(ev.isTrusted)close(true);});');
 once('    const rootSelect = choiceMap.authorRootId.select;\n    let rootChoiceLoading = false;','    const rootSelect = choiceMap.authorRootId.select;\n    const rootHelp=el("div","eagle-root-requirement");rootHelp.id="eagle-root-required";rootHelp.setAttribute("role","status");rootSelect.setAttribute("aria-describedby",rootHelp.id);rootSelect.closest(".eagle-row").after(rootHelp);\n    let validRootIds=new Set(),rootChoiceLoading=false;\n    function rootReady(){return !getCfg("authorFolderEnabled")||(!rootChoiceLoading&&validRootIds.has(rootSelect.value));}\n    function updateRootHelp(){const enabled=!!getCfg("authorFolderEnabled"),bad=enabled&&!rootReady();rootHelp.textContent=bad?(rootChoiceLoading?"正在读取 Eagle 根目录…":"请先选择归档根目录，或关闭按作者归档。"):"";rootHelp.hidden=!bad;rootSelect.setAttribute("aria-invalid",bad?"true":"false");}\n    rootSelect.addEventListener("change",updateRootHelp);');
 once('      rootChoiceLoading = true;\n      try {\n        const list = await getFolders(true);','      rootChoiceLoading = true;validRootIds=new Set();updateRootHelp();\n      try {\n        const list = await getFolders(true);');
@@ -82,12 +82,13 @@ once('        for (const f of flattenFolders(list, 0)) {\n          const o = do
 once('      } finally { rootChoiceLoading = false; }','      } finally { rootChoiceLoading = false; updateRootHelp(); }');
 once('    if (getCfg("authorFolderEnabled")) refreshAuthorRootChoices();','    updateRootHelp();if (getCfg("authorFolderEnabled")) refreshAuthorRootChoices();');
 once('"按作者归档", "新收藏按作者分类；手动选择优先。", () => refreshAuthorRootChoices()','"按作者归档", "开启后必须选择下方归档根目录；手动选择优先。", () => {updateRootHelp();if(getCfg("authorFolderEnabled"))refreshAuthorRootChoices();}');
-once('    const hint = el("div", "hint", "更改会自动保存");','    const hint = el("div", "hint", nativeFramedPage()?"完成后保存":"更改会自动保存");');
-code=code.replaceAll('hint.textContent = "已保存"','hint.textContent = nativeFramedPage()?"待完成保存":"已保存"');
-once('      hint.textContent = "已恢复默认";','      updateRootHelp();hint.textContent = nativeFramedPage()?"已恢复默认，待完成":"已恢复默认";');
+once('    const hint = el("div", "hint", "更改会自动保存");','    const hint = el("div", "hint", "完成后保存");');
+code=code.replaceAll('hint.textContent = "已保存"','hint.textContent = "待完成保存"');
+once('      hint.textContent = "已恢复默认";','      updateRootHelp();hint.textContent = "已恢复默认，待完成";');
 
 once('    function close() {\n      mask.remove();\n      document.removeEventListener("keydown", onKey, true);\n      document.removeEventListener("click", onDocClick);','    function close() {\n      nativeClosePrivateCategory();mask.remove();\n      document.removeEventListener("keydown", onKey, true);\n      document.removeEventListener("click", onDocClick);');
 once('    ok.addEventListener("click", async () => {\n      const extra = {','    ok.addEventListener("click", async () => {\n      nativePrivateCategoryConfirmed=true;\n      const extra = {');
+once('      close();\n      await onConfirm(extra);','      if(nativeFramedPage()){ok.disabled=true;await onConfirm(extra);return;}\n      close();\n      await onConfirm(extra);');
 // Raw failures remain in the isolated collector until sent to browser chrome.
 // Preserve original duplicate and rate-limit checks, then sanitize DOM tips.
 once('    const reason = String(failed[0]?.error || "未知原因").replace(/\\s+/g, " ").trim().slice(0, 60);','    if(failed.length)nativeReportPrivateError(failed[0]?.error);\n    const reason = nativeSafeMediaFailure(failed[0]?.error);');
@@ -241,7 +242,7 @@ if((code.match(/EagleAdapter\.subscribe\(/g)||[]).length!==1||code.indexOf("Eagl
 if(code.includes("nativeQuickActions(")||code.includes("const snapshotBtn="))throw Error("Settings quick actions unexpectedly retained");
 const edgeAPI=text=>edge?text.replace(/\bbrowser\./g,"EagleBrowser."):text;
 fs.writeFileSync(path.join(dist,"collector.js"),edgeAPI(code));
-for(const f of ["manifest.json","policy.js","archive-lock.js","adapter.js","observer.js","background.js","options.html","private.html","frame.html","native-private-frame.js","options.js","migration.js"]){
+for(const f of ["manifest.json","policy.js","archive-lock.js","adapter.js","observer.js","background.js","options.html","private.html","frame.html","native-private-frame.js","private-confirm.html","native-private-confirm.js","options.js","migration.js"]){
   let text=read(path.join(src,f));
   if(f==="background.js")text=read(path.join(src,"native-private-broker.js"))+"\n"+text;
   if(edge&&f==="manifest.json"){
@@ -252,9 +253,10 @@ for(const f of ["manifest.json","policy.js","archive-lock.js","adapter.js","obse
     manifest.background={service_worker:"edge-worker.js"};
     manifest.content_scripts.find(x=>x.world==="ISOLATED").js.unshift("edge-platform.js");
     text=JSON.stringify(manifest,null,2)+"\n";
-  }else if(edge&&["private.html","frame.html"].includes(f))text=text.replace('<script src="policy.js">','<script src="edge-platform.js"></script><script src="policy.js">');
+  }else if(edge&&f==="private-confirm.html")text=text.replace('<script src="native-private-confirm.js">','<script src="edge-platform.js"></script><script src="native-private-confirm.js">');
+  else if(edge&&["private.html","frame.html"].includes(f))text=text.replace('<script src="policy.js">','<script src="edge-platform.js"></script><script src="policy.js">');
   else if(edge&&f==="options.html")text=text.replace("Firefox/Zen","Edge").replace('<p id="capture-permission-status"','<p>Edge 原帖截图仅限当前完整可见的卡片，不滚动、不自绘；无法核实设备像素、遮挡或边界时不会保存。</p><p id="capture-permission-status"').replace('<script src="migration.js">','<script src="edge-platform.js"></script><script src="migration.js">');
-  else if(["adapter.js","background.js","options.js","native-private-frame.js"].includes(f))text=edgeAPI(text);
+  else if(["adapter.js","background.js","options.js","native-private-frame.js","native-private-confirm.js"].includes(f))text=edgeAPI(text);
   fs.writeFileSync(path.join(dist,f),text);
 }
 if(edge)for(const f of ["edge-platform.js","edge-capture.js","edge-worker.js","edge-session.js"])fs.writeFileSync(path.join(dist,f),read(path.join(src,f)));
