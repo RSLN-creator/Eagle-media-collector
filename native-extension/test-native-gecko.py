@@ -81,6 +81,42 @@ def video_page(page,id):
   script=''
  page=page[:start]+player+page[end:] if id!="302" else page.replace('<a href="https://x.com/fixture/status/302/photo/1"><img src="https://pbs.twimg.com/media/FixtureNative302.jpg"></a>',player)
  return page+'<script>'+script+'</script>'
+def gif_id(post,i):return "FixtureGif"+post+str(i)
+def gif_poster(post,i):return "https://pbs.twimg.com/tweet_video_thumb/"+gif_id(post,i)+".jpg"
+def gif_video(post,i):return "https://video.twimg.com/tweet_video/"+gif_id(post,i)+".mp4"
+def gif_media(post,amount):
+ return [{"type":"animated_gif","id_str":post+str(i),"expanded_url":"https://x.com/fixture/status/"+post+"/video/"+str(i),"media_url_https":gif_poster(post,i),"video_info":{"variants":[{"content_type":"video/mp4","url":gif_video(post,i)}]}} for i in range(1,amount+1)]
+def gif_metadata(post):
+ if post=="315":
+  return {"parent":gif_post_record("315",[gif_photo("315")]),"quote":gif_post_record("995",gif_media("995",5))}
+ media=gif_media(post,2 if post=="312" else 3 if post=="314" else 5)
+ if post=="314":media.append(gif_photo(post))
+ record=gif_post_record(post,media)
+ if post=="312":record["legacy"]["entities"]=record["legacy"].pop("extended_entities")
+ return record
+def gif_photo(post):
+ return {"type":"photo","id_str":post+"99","expanded_url":"https://x.com/fixture/status/"+post+"/photo/1","media_url_https":"https://pbs.twimg.com/media/FixtureNative"+post+".jpg"}
+def gif_post_record(post,media):
+ return {"rest_id":post,"legacy":{"id_str":post,"full_text":"Synthetic multi-GIF fixture","extended_entities":{"media":media}}}
+def gif_page(page,post):
+ base=page.replace("img-src data:","img-src data:;media-src blob: data:").replace('id="card"','id="card" style="height:680px"')
+ target="995" if post=="315" else post
+ players=[]
+ for i in range(1,4 if post=="314" else 6):
+  attrs=' style="display:none"' if post=="313" and i==5 else ""
+  if i<=2:
+   node='<video controls preload="auto" width="100" height="48" poster="'+gif_poster(target,i)+'"></video>'
+  else:
+   node='<img width="100" height="48" src="'+gif_poster(target,i)+'"><button aria-label="Play video" onclick="window.lazyActivated++">Play</button>'
+  players.append('<div data-testid="videoPlayer"'+attrs+'>'+node+'</div>')
+ gallery='<div id="gif-gallery">'+''.join(players)+'</div>'
+ if post=="315":base=base.replace('status/991','status/995').replace('Visible quote</article>','<div data-testid="tweetText">Visible quote</div>'+gallery+'</article>')
+ elif post=="314":base=base.replace('<div class="tile">Media pixels</div>',gallery)
+ else:
+  start=base.index('<a href="https://x.com/fixture/status/'+post+'/photo/1">');end=base.index('</a>',start)+4
+  base=base[:start]+gallery+base[end:]
+ return base+'<script>window.lazyActivated=0;for(const v of document.querySelectorAll("video")){v.src=URL.createObjectURL(new Blob([Uint8Array.from(atob("'+VIDEO_FIXTURE+'"),c=>c.charCodeAt(0))],{type:"video/webm"}));v.load();}</script>'
+
 def ui_page(page,id,layout):
  # Recorded live X geometry, synthetic labels/pixels, not an online X claim.
  def action(name,size,wrap=""):
@@ -138,10 +174,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
    id=urllib.parse.parse_qs(p.query).get("id",[""])[0]
    return self.obj(next((r for r in rows if r["id"]==id),None))
   id=urllib.parse.parse_qs(p.query).get("post",["101"])[0]
+  if p.path=="/graphql" and id in ("311","312","313","314","315"):return self.obj(gif_metadata(id))
   if p.path=="/graphql" and id in ("301","302","303","304","305","306","307","308"):return self.obj(video_graphql(id))
   if p.path=="/graphql":return self.obj({"rest_id":id,"legacy":{"id_str":id,"full_text":"Fixture GraphQL observed","extended_entities":{"media":[{"type":"photo","id_str":"123"+id,"expanded_url":"https://x.com/fixture/status/"+id+"/photo/1","media_url_https":"https://pbs.twimg.com/media/FixtureNative"+id+".jpg"}]}}})
   page=HTML.replace("status/101","status/"+id).replace("FixtureNative001","FixtureNative"+id).replace('fetch("/graphql")','fetch("/graphql?post='+id+'")')
   if id in ("301","302","303","304","305","306","307","308"):page=video_page(page,id)
+  if id in ("311","312","313","314","315"):page=gif_page(page,id)
   layout=urllib.parse.parse_qs(p.query).get("layout",[""])[0]
   if layout in ("timeline","detail"):page=ui_page(page,id,layout)
   if id in ("501","502","503","504","506","601","602","603","604"):page=preview_page(page,id)
@@ -228,7 +266,7 @@ collector=(addon/"collector.js").read_text(encoding="utf8").replace('const EAGLE
 assert "http://localhost:41595" not in collector
 # Only the fixture install receives these real extension storage settings.
 bg=addon/"background.js"
-if not (os.environ.get("EAGLE_TEST_DEFAULTS_ONLY") or os.environ.get("EAGLE_TEST_TIMING_ONLY")):bg.write_text(bg.read_text(encoding="utf8")+'\n browser.runtime.onInstalled.addListener(()=>browser.storage.local.set({authorFolderEnabled:true,authorGroupEnabled:true,authorQuarterEnabled:true,authorRootId:"root",askCategory:false,rememberFolder:true,notificationMode:"both",showSavePostIcon:false}));\n',encoding="utf8")
+if not (os.environ.get("EAGLE_TEST_DEFAULTS_ONLY") or os.environ.get("EAGLE_TEST_TIMING_ONLY") or os.environ.get("EAGLE_TEST_GIF_ONLY")):bg.write_text(bg.read_text(encoding="utf8")+'\n browser.runtime.onInstalled.addListener(()=>browser.storage.local.set({authorFolderEnabled:true,authorGroupEnabled:true,authorQuarterEnabled:true,authorRootId:"root",askCategory:false,rememberFolder:true,notificationMode:"both",showSavePostIcon:false}));\n',encoding="utf8")
 bg.write_text(bg.read_text(encoding="utf8")+'\n browser.webRequest.onBeforeRequest.addListener(d=>{const m=d.url.match(/FixturePreview00([1-7])\\.jpg$/);if(m)return {redirectUrl:"'+origin+'/fixture-png?i="+m[1]};return {};},{urls:["https://pbs.twimg.com/media/FixturePreview00*.jpg"],types:["image"]},["blocking"]);\n',encoding="utf8")
 p=subprocess.Popen([str(GECKO),"-headless","-no-remote","-new-instance","-profile",str(profile),"-marionette","-remote-allow-system-access","about:blank"],stdout=log,stderr=log,creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0),env={**os.environ,"MOZ_REMOTE_ALLOW_SYSTEM_ACCESS":"1"})
 try:
@@ -248,6 +286,44 @@ try:
  def status_contains(text):
   return m.js("return document.querySelector('.eagle-native-toast')?.textContent||''").find(text)>=0
  direct="#card .eagle-bar-btn:not(.eagle-gear):not(.eagle-native-snapshot)"
+ if os.environ.get("EAGLE_TEST_GIF_ONLY"):
+  for post,count,state in [("311",5,"confirmed"),("312",2,"failed"),("313",4,"failed"),("314",4,"confirmed")]:
+   m.call("WebDriver:Navigate",{"url":origin+"/?post="+post})
+   poll(lambda:m.js("return [...document.querySelectorAll('video')].length===2&&[...document.querySelectorAll('video')].every(v=>v.readyState>=2)"),12)
+   poll(lambda:m.js("return !!document.querySelector(arguments[0])&&!document.querySelector(arguments[0]).classList.contains('eagle-waiting')",[direct]),10)
+   # Let the native observer deliver the exact synthetic timeline response.
+   time.sleep(.7)
+   old=len(sent);pointer(direct)
+   poll(lambda:len(sent)>=old+count,16)
+   poll(lambda:m.js("return document.querySelector('.eagle-save-preview.show')?.dataset.previewState===arguments[0]",[state]),12)
+   got=sent[old:];assert len(got)==count,(post,got)
+   expected=[gif_video(post,i) for i in range(1,(4 if post=="314" else count+1))]
+   if post=="314":expected.append("https://pbs.twimg.com/media/FixtureNative314.jpg?name=orig")
+   assert [x["url"] for x in got]==expected,(post,got,expected)
+   assert [x["website"] for x in got if ".mp4" in x["url"]]==["https://x.com/fixture/status/"+post+"/video/"+str(i) for i in range(1,(4 if post=="314" else count+1))],got
+   assert m.js("return document.querySelectorAll('video').length===2&&window.lazyActivated===0"),post
+   if state=="failed":assert "加载视频" in m.js("return document.querySelector('.eagle-sp-announcement')?.textContent||''"),post
+   print("PASS native GIF inventory",post,count,state,flush=True)
+   if post=="311":
+    old=len(sent);pointer(direct);poll(lambda:m.js("return document.querySelector('.eagle-save-preview.show')?.dataset.previewState==='duplicate'"),10);assert len(sent)==old
+    print("PASS five-GIF exact duplicate saves nothing",flush=True)
+  m.call("WebDriver:Navigate",{"url":origin+"/?post=315"})
+  poll(lambda:m.js("return [...document.querySelectorAll('video')].length===2&&[...document.querySelectorAll('video')].every(v=>v.readyState>=2)"),12)
+  poll(lambda:m.js("return !!document.querySelector(arguments[0])",[direct]),10)
+  time.sleep(.7)
+  old=len(sent);pointer(direct);poll(lambda:len(sent)==old+1,12)
+  assert sent[-1]["url"]=="https://pbs.twimg.com/media/FixtureNative315.jpg?name=orig",sent[-1]
+  poll(lambda:m.js("return document.querySelector('.eagle-save-preview.show')?.dataset.previewState==='confirmed'"),12)
+  pt=m.js("let e=document.querySelector('#quoted [data-testid=tweetText]'),r=e.getBoundingClientRect();if(r.top<0||r.bottom>innerHeight){e.scrollIntoView({block:'center'});r=e.getBoundingClientRect()}return [r.x+r.width/2,r.y+r.height/2]")
+  m.call("WebDriver:PerformActions",{"actions":[{"type":"pointer","id":"mouse","parameters":{"pointerType":"mouse"},"actions":[{"type":"pointerMove","duration":0,"origin":"viewport","x":int(pt[0]),"y":int(pt[1])}]}]})
+  poll(lambda:m.js("return !!document.querySelector('.eagle-quote-fab.show')"),8)
+  old=len(sent);pointer(".eagle-quote-fab");poll(lambda:len(sent)>=old+5,16)
+  got=sent[old:];assert [x["url"] for x in got]==[gif_video("995",i) for i in range(1,6)],got
+  assert [x["website"] for x in got]==["https://x.com/quoted/status/995/video/"+str(i) for i in range(1,6)],got
+  assert m.js("return document.querySelectorAll('video').length===2&&window.lazyActivated===0")
+  print("PASS exact quote scope five GIFs, outer click one independent photo",flush=True)
+  raise SystemExit(0)
+
  def native_menu(selector="#card #quoted"):
   m.context("content");pointer(selector,button=2);m.context("chrome")
   result=poll(lambda:m.js("let e=[...document.querySelectorAll('menuitem')].find(e=>(e.label||'').includes('保存原帖截图到 Eagle'));return e?.id"),7)
