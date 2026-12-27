@@ -1,0 +1,95 @@
+  // Layout only the already cached, decoded media. Keep each container at
+  // that visual's intrinsic ratio; never stretch a portrait into a square.
+  function nativeLayoutPreview(box) {
+    const row=box?.querySelector(".eagle-sp-thumbs");
+    if(!row)return;
+    const thumbs=[...row.querySelectorAll(".eagle-sp-thumb")];
+    if(!thumbs.length)return;
+    const badge=row.querySelector(".eagle-sp-more");
+    const gap=parseFloat(getComputedStyle(row).columnGap)||0;
+    const maxRow=Math.min(284,Math.max(12,innerWidth-32));
+    const available=Math.max(1,maxRow-(badge?.getBoundingClientRect().width||0)-gap*(thumbs.length-1+Number(!!badge)));
+    const maxHeight=Math.max(24,Math.min(thumbs.length===1?88:76,innerHeight*.18));
+    const maxWidth=thumbs.length===1?available:Math.max(available/thumbs.length,available*.67);
+    const ratios=thumbs.map(t=>Number(t.dataset.nativeRatio)||1);
+    const widths=ratios.map(r=>Math.min(maxWidth,r*maxHeight));
+    const scale=Math.min(1,available/widths.reduce((a,b)=>a+b,0));
+    thumbs.forEach((thumb,i)=>{
+      const w=widths[i]*scale,h=w/ratios[i];
+      thumb.style.width=w.toFixed(3)+"px";thumb.style.height=h.toFixed(3)+"px";
+    });
+  }
+  function nativeRememberPreviewRatio(thumb,box){
+    const media=thumb.querySelector("canvas,img");
+    function measure(){
+      const w=media?.tagName==="CANVAS"?media.width:media?.naturalWidth;
+      const h=media?.tagName==="CANVAS"?media.height:media?.naturalHeight;
+      if(w>0&&h>0){thumb.dataset.nativeRatio=String(w/h);return true;}
+      return false;
+    }
+    if(!measure()&&media?.tagName==="IMG")media.addEventListener("load",()=>{
+      // Never resize a completed status as its check animates. Any image was
+      // already an in-memory data URI; no extra thumbnail request is made.
+      if(thumb.isConnected&&box.dataset.previewState==="pending"&&measure())nativeLayoutPreview(box);
+    },{once:true});
+  }
+  const NATIVE_PREVIEW_CUE='<svg class="eagle-sp-spin" viewBox="0 0 16 16" focusable="false"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-dasharray="22 16"/></svg>'+
+    '<svg class="eagle-sp-check" viewBox="0 0 16 16" focusable="false"><path d="m3.5 8.3 3 3 6-6.3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>'+
+    '<svg class="eagle-sp-cross" viewBox="0 0 16 16" focusable="false"><path d="m4.4 4.4 7.2 7.2m0-7.2-7.2 7.2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>'+
+    '<svg class="eagle-sp-duplicate" viewBox="0 0 16 16" focusable="false"><rect x="5" y="2.5" width="8" height="8" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M10.5 11v1a1.5 1.5 0 0 1-1.5 1.5h-5A1.5 1.5 0 0 1 2.5 12V7A1.5 1.5 0 0 1 4 5.5h1" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>';
+  function showSavePreview(anchor, article, targets, label, ownerValid) {
+    clearTimeout(savePreviewTimer);
+    savePreviewSeq++;
+    if(!customNotice())return;
+    const box=ensureSavePreview();
+    box.replaceChildren();
+    box.dataset.previewState="pending";
+    savePreviewOwner=anchor&&anchor.nodeType===1?anchor:null;
+    savePreviewOwnerValid=ownerValid||null;
+    const models=previewModels(article,targets),thumbs=el("div","eagle-sp-thumbs");
+    for(const model of models.slice(0,3)){
+      const thumb=el("div","eagle-sp-thumb"+(models.length===1?" single":""));
+      if(!appendCachedPreview(thumb,model)){thumb.dataset.placeholder="true";thumb.textContent=model.type==="video"?"视频":"图片";}
+      nativeRememberPreviewRatio(thumb,box);
+      thumbs.append(thumb);
+    }
+    // Existing +N suffix count and three-image ceiling: deliberately unchanged.
+    if(models.length>3)thumbs.append(el("span","eagle-sp-more","+"+(models.length-3)));
+    box.append(thumbs);
+    const authors=uniq(targets.map(t=>t.sourceStatus?.handle).filter(Boolean));
+    if(authors.length)box.append(el("div","eagle-sp-label eagle-sp-origin",escapeHtml(actionText("原始素材：","Original media: ")+authors.map(h=>"@"+h).join(" · "))));
+    const footer=el("div","eagle-sp-footer");
+    const loader=el("div","eagle-sp-label eagle-sp-status");loader.setAttribute("aria-hidden","true");
+    const cue=el("span","eagle-sp-cue",NATIVE_PREVIEW_CUE);cue.setAttribute("aria-hidden","true");
+    footer.append(loader,cue);box.append(footer);
+    const announcement=el("span","eagle-sp-announcement");
+    announcement.textContent=label||actionText("正在保存","Saving");
+    box.append(announcement);cue.title=announcement.textContent;
+    hideButtonTip();box.classList.add("show");placeSavePreview(savePreviewOwner);
+  }
+  function updateSavePreview(label,state="pending") {
+    if(!savePreviewEl?.isConnected)return;
+    const box=savePreviewEl,announcement=box.querySelector(".eagle-sp-announcement"),cue=box.querySelector(".eagle-sp-cue");
+    const message=label||actionText("正在保存","Saving");
+    if(announcement&&announcement.textContent!==message)announcement.textContent=message;
+    if(cue)cue.title=message;
+    box.dataset.previewState=["pending","confirmed","failed","duplicate"].includes(state)?state:"pending";
+    // State changes alter only the fixed footer's visual contents, not its
+    // size, badge, or thumbnail elements. The hidden status announces details.
+    placeSavePreview(savePreviewOwner);
+  }
+  function nativeMediaTerminal(preview,entries,total,media,failure,expectedEpoch){
+    if(library.epoch!==expectedEpoch){preview.status("Eagle 库已切换；原请求未确认",4500,"failed");return;}
+    const verified=entries.filter(r=>r.item?.id&&!r.error);
+    const existing=verified.filter(r=>r.existing).length,newCount=verified.length-existing;
+    if(failure||media.pending>0||verified.length!==total||!total){
+      const detail=[verified.length?("部分已保存或已存在 "+verified.length+" 项"):"",failure,
+        media.pending>0?waitingTitle(media):"",!failure&&verified.length!==total?"Eagle 尚未确认全部项目，请到 Eagle 查看":""].filter(Boolean).join("；");
+      preview.status(detail||"Eagle 尚未确认，请到 Eagle 查看",4500,"failed");return;
+    }
+    if(existing){
+      preview.status(newCount?existing+" 项已存在 · 其余已保存到 Eagle":"已存在于 Eagle（未重复下载）",1800,"duplicate");return;
+    }
+    // All intended media verified with a new receipt, including late claims.
+    if(newCount===total)preview.status("已保存到 Eagle",1800,"confirmed");
+  }

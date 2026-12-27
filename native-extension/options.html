@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Eagle X Collector 4.x Preview</title>
+<style>
+body{margin:3rem auto;max-width:48rem;padding:0 1rem;color:CanvasText;background:Canvas;font:16px/1.6 system-ui}
+h1{font-size:24px}button{font:inherit;padding:.35rem .7rem;margin-right:.5rem}label{display:block;margin:1rem 0}textarea{font:13px/1.5 monospace;width:100%;min-height:12rem}#result{white-space:pre-wrap}
+</style>
+<h1>Eagle X Collector 4.0.4 · 配置迁移</h1>
+<p>本扩展使用独立的本地配置。不会读取 Tampermonkey 的私有存储，也不会改变原版 Eagle 扩展。</p>
+<p>导入用户手动提供的 GM 配置键值 JSON 或本扩展导出的 JSON。导入只覆盖列出的有效键，重新加载 X 页面后生效。文件可能包含本机 Eagle 库标识，请勿公开分享。</p>
+<label for="json">配置 JSON（可以直接粘贴；旧 GM 值需先转为实际 JSON 类型）</label>
+<textarea id="json" spellcheck="false" autocomplete="off"></textarea>
+<button id="export">读取并导出本扩展配置</button><button id="import">验证并导入</button>
+<p id="result" role="status"></p>
+<script src="migration.js"></script><script src="options.js"></script>
+</html>
