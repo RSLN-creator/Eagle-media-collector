@@ -38,9 +38,25 @@ once('    const excludedKeys = await snapshotReceiptKeys();\n    if (library.epo
 // Keep the legacy 3.7.4 source intact; extension-only UI/metadata repairs.
 section("  let nativeTipStyle = null", "  function ensureTipBubble()", read(path.join(src,"native-tooltip.js"))+"\n");
 section("  function readNativeButtonMetrics(", "  function applyButtonMetrics(", read(path.join(src,"native-metrics.js"))+"\n");
+// Native-only 4.0.5 scope-bound floating actions and opt-in organization.
+section("  function bindQuoteScope(", "  function ensureQuoteFab()", "  function bindQuoteScope(root) {if(root)quoteBoundScopes.add(root);}\n\n");
+section("  function bindCollageTrigger(", "  function mainArticleFromNode(", read(path.join(src,"native-hover.js"))+"\n");
+once("    if (!root || !root.isConnected) { hideQuoteFab(); return; }", "    if(!nativeFloatingAlive(\"quote\",root)){nativeFloatingDismiss();return;}");
+once("    if (collagePointer) {\n      const hit = document.elementFromPoint(collagePointer.x,collagePointer.y);\n      if (hit && !collageFab.contains(hit) && !collageRegionContains(article,hit,collagePointer,container)) { hideCollageFab(); return; }\n    }", "    if(!nativeFloatingAlive(\"collage\",article)){nativeFloatingDismiss();return;}");
+once("      const scope = quoteFabScope;\n      if (scope) {", "      if(!nativeFloatingClick(\"quote\",ev))return;\n      const scope = quoteFabScope;\n      if (scope) {");
+once("      const article = collageFabArticle;\n      hideCollageFab();", "      if(!nativeFloatingClick(\"collage\",ev))return;\n      const article = collageFabArticle;\n      nativeFloatingDismiss();");
+once("          if (removed) pruneBarObservers();", "          nativeFloatingMutation(records);\n          if (removed) pruneBarObservers();");
+once("attributeFilter: [\"src\", \"data-testid\", \"data-promoted\", \"data-ad\", \"aria-label\"]", "attributeFilter: [\"src\", \"href\", \"data-href\", \"data-testid\", \"data-promoted\", \"data-ad\", \"aria-label\"]");
+once("      scheduleCollagePosition();\n      scheduleQuotePosition();\n    }, true);", "    }, true);");
+once("      if (collageFab && collageFab.contains(ev.target)) return;\n      if (collageHoverArticle && !collageHoverArticle.contains(ev.target)) hideCollageFab();", "");
+once("    authorTag: false,", "    authorTag: true,");
+once("    authorGroupEnabled: true, // New author saves use A–Z / Others, not old direct folders.", "    authorGroupEnabled: false, // Explicit opt-in; stored choices remain authoritative.");
+once("    authorQuarterEnabled: true, // Applies only when the user enables author routing.", "    authorQuarterEnabled: false, // Explicit opt-in; stored choices remain authoritative.");
+once("    quoteFab.addEventListener(\"pointerenter\", () => clearTimeout(quoteHideTimer));\n    quoteFab.addEventListener(\"pointerleave\", () => scheduleHideQuote(160));\n    quoteFab.addEventListener(\"focusout\", (ev) => {\n      if (quoteFab.classList.contains(\"show\") && !quoteFab.contains(ev.relatedTarget) && !quoteFabScope?.root?.contains(ev.relatedTarget)) scheduleHideQuote(160);\n    });\n", "");
+once("    collageFab.addEventListener(\"pointerenter\", (ev) => {\n      collagePointer = {x:ev.clientX,y:ev.clientY};\n    });\n    collageFab.addEventListener(\"pointerleave\", (ev) => {\n      if (!collageFabContainer?.contains(ev.relatedTarget)) hideCollageFab();\n    });\n", "");
 // Native-only 4.0.3 presentation, without editing the stable userscript.
 section("  function placeSavePreview(", "  function scheduleSavePreviewPosition(", read(path.join(src,"native-presentation.js"))+"\n");
-once('    const card1 = section("capture", "浏览与收藏", true);\n    const cardAppearance = section("display", "界面与通知");\n    const cardFolders = section("organize", "归档与标签");\n    const card2 = section("names", "命名与备注");','    const card1 = section("capture", "浏览与收藏界面", true);\n    const cardAppearance = card1;\n    const cardFolders = section("organize", "通知归档");\n    const card2 = section("names", "标签命名");\n    const cardNotes = section("notes", "备注");');
+once('    const card1 = section("capture", "浏览与收藏", true);\n    const cardAppearance = section("display", "界面与通知");\n    const cardFolders = section("organize", "归档与标签");\n    const card2 = section("names", "命名与备注");','    const card1 = section("capture", "浏览收藏");\n    const cardAppearance = card1;\n    const cardFolders = section("organize", "通知归档");\n    const card2 = section("names", "标签命名");\n    const cardNotes = section("notes", "原文备注");');
 once('    addChoice(cardAppearance, "notificationMode",','    addChoice(cardFolders, "notificationMode",');
 once('    addSwitch(card1, "autoOpen",','    addSwitch(cardFolders, "autoOpen",');
 once('    addSwitch(cardFolders, "authorTag",','    addSwitch(card2, "authorTag",');
@@ -89,7 +105,7 @@ once('      if (!quote && hasVideoHint && !targets.some((t) => t.type === "video
 once('  function collectMedia(article) {', read(path.join(src,"native-video-exact.js"))+"\n  function collectMedia(article) {");
 once('    const gear = el("button", "eagle-bar-btn eagle-gear", GEAR_SVG);','    wrap.appendChild(nativeSnapshotButton(article));\n    const gear = el("button", "eagle-bar-btn eagle-gear", GEAR_SVG);');
 once('    if (!media || (!media.hasMedia && !hasQuote)) return;','    if (!media || (!media.hasMedia && !hasQuote && !nativeStatus(art))) return;');
-once('    document.addEventListener("keydown", handleCollageShortcut, true);','    document.addEventListener("keydown", handleCollageShortcut, true);\n    nativeTrackSelection();');
+once('    document.addEventListener("keydown", handleCollageShortcut, true);','    document.addEventListener("keydown", handleCollageShortcut, true);\n    nativeTrackSelection();\n    nativeInstallFloatingActions();');
 once('  const CSS = `','  const CSS = `\n.eagle-native-toast{position:fixed;z-index:2147483000;bottom:22px;right:22px;display:flex;align-items:center;gap:12px;padding:8px 12px;border-radius:12px;background:#202327;color:#fff;font:13px/1.35 system-ui,sans-serif;max-width:min(480px,calc(100vw - 44px));box-shadow:0 2px 9px #0003}.eagle-native-toast-line{overflow-wrap:anywhere}.eagle-native-toast-open{font:inherit;border:0;padding:4px 7px;background:#fff;color:#202327;border-radius:6px;cursor:pointer;white-space:nowrap}.eagle-native-toast-error{background:#402b2b}');
 once('    const work = (typeof navigator !== "undefined" && navigator.locks?.request)\n      ? navigator.locks.request("eagle-author-folder:" + key, task) : task();','    const work=EagleAdapter.lock("author",library.identity,rootId,handle,task);');
 once('    const work=typeof navigator!=="undefined" && navigator.locks?.request\n      ? navigator.locks.request("eagle-quarter-folder:"+key,task) : task();','    const work=EagleAdapter.lock("archive",library.identity,parentId,quarter,task);');

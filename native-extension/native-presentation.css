@@ -85,3 +85,14 @@
   background-color:rgba(29,155,240,.10);
   background-color:var(--eagle-native-hover-bg,color-mix(in srgb,var(--x-fg-brand,#1D9BF0) 10%,transparent));
 }
+
+/* A floating action leaves immediately on scroll or invalid hit; it is not
+   a sticky notification. Show may fade in, never linger while hidden. */
+.eagle-quote-fab:not(.show),.eagle-collage-fab:not(.show){
+  transition:none;opacity:0;visibility:hidden;pointer-events:none;
+}
+/* Four equally sized disclosure headers; content grows only when opened. */
+.eagle-settings .eagle-section-title{
+  box-sizing:border-box;min-block-size:44px;padding:12px 14px;text-wrap:balance;
+}
+.eagle-settings .eagle-section-content .txt{min-inline-size:0;overflow-wrap:break-word;}

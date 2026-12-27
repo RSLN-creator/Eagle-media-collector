@@ -42,7 +42,7 @@ class Marionette:
  def context(self,ctx):return self.call("Marionette:SetContext",{"value":ctx})
  def click(self,x,y,button=0):
   return self.call("WebDriver:PerformActions",{"actions":[{"type":"pointer","id":"mouse","parameters":{"pointerType":"mouse"},"actions":[{"type":"pointerMove","duration":0,"origin":"viewport","x":int(x),"y":int(y)},{"type":"pointerDown","button":button},{"type":"pointerUp","button":button}]}]})
-held=[];rows=[];sent=[];hits=[];creates=[];folders=[{"id":"root","name":"Root","children":[]}];tree_lock=threading.Lock()
+held=[];rows=[];sent=[];hits=[];creates=[];timings=[];folders=[{"id":"root","name":"Root","children":[]}];tree_lock=threading.Lock()
 def find_folder(id,tree=folders):
  for f in tree:
   if f["id"]==id:return f
@@ -107,7 +107,12 @@ def preview_page(page,id):
  page=page.replace("img-src data:","img-src data: 'self' https://pbs.twimg.com").replace('id="card"','id="card" style="height:440px"')
  page=page.replace('<a href="https://x.com/fixture/status/'+id+'/photo/1"><img src="https://pbs.twimg.com/media/FixtureNative'+id+'.jpg"></a>','<div id="fixture-album" style="display:flex;gap:5px;flex-wrap:wrap"></div>')
  script="""<script>let album=document.querySelector('#fixture-album');for(let i=1;i<=COUNT;i++){let link=document.createElement('a');link.href='https://x.com/fixture/status/POSTID/photo/'+i;let image=document.createElement('img');image.dataset.testid='tweetPhoto';image.style.cssText='width:65px;height:60px;object-fit:contain';image.src='https://pbs.twimg.com/media/FixturePreview00'+i+'.jpg';link.append(image);album.append(link)}</script>"""
- return page+script.replace("POSTID",id).replace("COUNT",str(7 if id=="501" else 2 if id=="503" else 1))
+ return page+script.replace("POSTID",id).replace("COUNT",str(7 if id=="501" else 3 if id=="604" else 2 if id in ("503","551") else 1))
+def hover_page(page):
+ page=preview_page(page,"551").replace('height:440px','height:530px')
+ page=page.replace('Visible quote</article>','<div id="quote-text">Visible quote</div><a href="https://x.com/quoted/status/991/photo/1"><img id="quote-image" src="https://pbs.twimg.com/media/FixturePreview003.jpg" style="display:block;width:100px;height:70px"></a></article>')
+ page=page.replace('<div id="fixture-album" style="display:flex;gap:5px;flex-wrap:wrap"></div>','<div id="fixture-album" style="display:flex;gap:5px;flex-wrap:wrap;position:relative"><button id="fixture-edit" aria-label="Edit image" style="position:absolute;right:0;bottom:0">Edit image</button></div>')
+ return page+'<style>#fixture-edit{visibility:hidden}#fixture-album:hover #fixture-edit{visibility:visible}</style>'
 class Handler(http.server.BaseHTTPRequestHandler):
  def log_message(self,*args):pass
  def respond(self,content,typ):
@@ -138,7 +143,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
   if id in ("301","302","303","304","305","306","307","308"):page=video_page(page,id)
   layout=urllib.parse.parse_qs(p.query).get("layout",[""])[0]
   if layout in ("timeline","detail"):page=ui_page(page,id,layout)
-  if id in ("501","502","503","504"):page=preview_page(page,id)
+  if id in ("501","502","503","504","601","602","603","604"):page=preview_page(page,id)
+  if id=="551":page=hover_page(page)
   return self.respond(page.encode(),"text/html; charset=utf-8")
  def do_POST(self):
   body=json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -153,10 +159,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
    return self.obj(child)
   if self.path!="/api/item/addFromURL":self.send_error(404);return
   sent.append(body)
+  clock=time.monotonic();site=body["website"];is_timing=any("/status/"+i+"/photo/" in site for i in ("601","602","603","604"))
+  if is_timing:
+   timings.append(("submit",site,clock));time.sleep(.20) # controlled client acceptance latency
   if "/status/502/photo/" in body["website"] or "/status/503/photo/2" in body["website"]:
    time.sleep(.6);return self.respond(json.dumps({"status":"error","message":"fixture rejected media"}).encode(),"application/json")
   record={"id":"fixture-"+str(len(sent)),"name":body["name"],"ext":"png" if body["url"].startswith("data:") else "mp4" if ".mp4" in body["url"] else "jpg","url":body["website"],"tags":body.get("tags",[]),"folders":[body["folderId"]] if body.get("folderId") else []}
   if "/status/501/photo/" in body["website"]:held.append(record)
+  elif is_timing:
+   def remote_and_index():
+    timings.append(("mock_original_ready",site,time.monotonic()))
+    def index():
+     rows.insert(0,record);timings.append(("record",site,time.monotonic()))
+    threading.Timer(.25,index).start()
+   timings.append(("accepted",site,time.monotonic()))
+   threading.Timer(.55,remote_and_index).start()
   else:rows.insert(0,record)
   self.obj({})
 server=http.server.ThreadingHTTPServer(("127.0.0.1",0),Handler);port=server.server_address[1]
@@ -181,7 +198,7 @@ if os.environ.get("EAGLE_TEST_ZOOM_ONLY"):
 (profile/"user.js").write_text("\n".join("user_pref("+json.dumps(k)+","+json.dumps(v)+");" for k,v in prefs.items()),encoding="utf8")
 variant=os.environ.get("EAGLE_COMPARE_VARIANT","")
 previous=os.environ.get("EAGLE_COMPARE_403_DIR")
-source_dir=pathlib.Path(previous) if variant in ("legacy","403") and previous else ROOT/"native-extension"/"dist"
+source_dir=pathlib.Path(os.environ["EAGLE_TEST_TIMING_DIR"]) if os.environ.get("EAGLE_TEST_TIMING_DIR") else pathlib.Path(previous) if variant in ("legacy","403") and previous else ROOT/"native-extension"/"dist"
 addon=tmp/"addon";shutil.copytree(source_dir,addon)
 if variant=="legacy":
  # Compare *the exact stable preview CSS, show/status/anchor functions* in
@@ -209,7 +226,8 @@ collector=(addon/"collector.js").read_text(encoding="utf8").replace('const EAGLE
 (addon/"collector.js").write_text(collector,encoding="utf8")
 assert "http://localhost:41595" not in collector
 # Only the fixture install receives these real extension storage settings.
-bg=addon/"background.js";bg.write_text(bg.read_text(encoding="utf8")+'\n browser.runtime.onInstalled.addListener(()=>browser.storage.local.set({authorFolderEnabled:true,authorGroupEnabled:true,authorQuarterEnabled:true,authorRootId:"root",askCategory:false,rememberFolder:true,notificationMode:"both",showSavePostIcon:false}));\n',encoding="utf8")
+bg=addon/"background.js"
+if not (os.environ.get("EAGLE_TEST_DEFAULTS_ONLY") or os.environ.get("EAGLE_TEST_TIMING_ONLY")):bg.write_text(bg.read_text(encoding="utf8")+'\n browser.runtime.onInstalled.addListener(()=>browser.storage.local.set({authorFolderEnabled:true,authorGroupEnabled:true,authorQuarterEnabled:true,authorRootId:"root",askCategory:false,rememberFolder:true,notificationMode:"both",showSavePostIcon:false}));\n',encoding="utf8")
 bg.write_text(bg.read_text(encoding="utf8")+'\n browser.webRequest.onBeforeRequest.addListener(d=>{const m=d.url.match(/FixturePreview00([1-7])\\.jpg$/);if(m)return {redirectUrl:"'+origin+'/fixture-png?i="+m[1]};return {};},{urls:["https://pbs.twimg.com/media/FixturePreview00*.jpg"],types:["image"]},["blocking"]);\n',encoding="utf8")
 p=subprocess.Popen([str(GECKO),"-headless","-no-remote","-new-instance","-profile",str(profile),"-marionette","-remote-allow-system-access","about:blank"],stdout=log,stderr=log,creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0),env={**os.environ,"MOZ_REMOTE_ALLOW_SYSTEM_ACCESS":"1"})
 try:
@@ -234,6 +252,81 @@ try:
   result=poll(lambda:m.js("let e=[...document.querySelectorAll('menuitem')].find(e=>(e.label||'').includes('保存原帖截图到 Eagle'));return e?.id"),7)
   assert m.js("return ![...document.querySelectorAll('menuitem')].some(e=>(e.label||'').includes('Eagle 收藏设置'))"),"duplicate browser context entry"
   m.js("document.getElementById(arguments[0]).doCommand();document.getElementById('contentAreaContextMenu')?.hidePopup();",[result]);m.context("content")
+ def move(selector):
+  pt=m.js("let r=document.querySelector(arguments[0]).getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]",[selector])
+  m.call("WebDriver:PerformActions",{"actions":[{"type":"pointer","id":"mouse","parameters":{"pointerType":"mouse"},"actions":[{"type":"pointerMove","duration":0,"origin":"viewport","x":int(pt[0]),"y":int(pt[1])}]}]})
+ def test_hover():
+  # Real mouse/scroll/recycling checks with a parent album plus a quote.
+  # CSS :hover reference represents a native-style control, not X source.
+  m.call("WebDriver:Navigate",{"url":origin+"/?post=551"})
+  poll(lambda:m.js("return document.querySelector('#quote-image')?.naturalWidth>0&&[...document.querySelectorAll('#fixture-album img')].filter(i=>i.complete&&i.naturalWidth>0).length===2"),15)
+  poll(lambda:m.js("return !!document.querySelector(arguments[0])",[direct]),8)
+  def shown(kind):return m.js("return !!document.querySelector('.eagle-'+arguments[0]+'-fab.show')",[kind])
+  def hidden(kind):
+   return m.js("let e=document.querySelector('.eagle-'+arguments[0]+'-fab');return !e||(!e.classList.contains('show')&&getComputedStyle(e).visibility==='hidden'&&getComputedStyle(e).pointerEvents==='none')",[kind])
+  move('#quote-image');poll(lambda:shown("quote"),5);assert hidden("collage")
+  move('#card [data-testid=tweetText]');assert hidden("quote"),"quote stayed on outer post text"
+  move('#quote-text');m.js("window.scrollTo(0,15)");time.sleep(.25);assert hidden("quote")
+  m.js("window.scrollTo(0,0)");time.sleep(.2);assert hidden("quote")
+  move('#quote-image');poll(lambda:shown("quote"),5)
+  m.js("window.scrollTo(0,50)");poll(lambda:hidden("quote"),2);time.sleep(.3);assert hidden("quote")
+  m.js("window.scrollTo(0,0)");time.sleep(.3);assert hidden("quote"),"stationary pointer re-armed on scroll return"
+  move('#quote-text');poll(lambda:shown("quote"),5)
+  # A still-hovered quote button after its target recycles must vanish.
+  m.js("document.querySelector('#quoted a').href='https://x.com/quoted/status/992';document.querySelector('#quote-image').parentElement.href='https://x.com/quoted/status/992/photo/1'")
+  poll(lambda:hidden("quote"),2);time.sleep(.35);assert hidden("quote")
+  move('#quote-image');poll(lambda:shown("quote"),5)
+  old=len(sent);pointer('.eagle-quote-fab');poll(lambda:len(sent)==old+1,12)
+  assert sent[-1]["website"]=="https://x.com/quoted/status/992/photo/1",sent[-1]
+  # A nested scroller cancels reveal even if the card stays below the pointer.
+  m.js("let a=document.querySelector('#card'),sc=document.createElement('div');sc.id='fixture-scroll';sc.style.cssText='height:570px;overflow:auto';a.before(sc);sc.append(a);let spacer=document.createElement('div');spacer.style.height='400px';sc.append(spacer)")
+  move('#quote-image');poll(lambda:shown("quote"),5)
+  m.js("document.querySelector('#fixture-scroll').scrollTop=15");poll(lambda:hidden("quote"),2)
+  m.js("document.querySelector('#fixture-scroll').scrollTop=0");time.sleep(.25);assert hidden("quote")
+  move('#quote-text');poll(lambda:shown("quote"),5);m.js("document.querySelector('#quoted').remove()");poll(lambda:hidden("quote"),2)
+  move('#fixture-album img');poll(lambda:shown("collage"),5)
+  assert m.js("return getComputedStyle(document.querySelector('#fixture-edit')).visibility==='visible'") and hidden("quote")
+  move('#card [data-testid=tweetText]');assert hidden("collage")
+  move('#fixture-album a:nth-of-type(2) img');poll(lambda:shown("collage"),5)
+  m.js("document.querySelector('#fixture-scroll').scrollTop=20");poll(lambda:hidden("collage"),2)
+  m.js("document.querySelector('#fixture-scroll').scrollTop=0");time.sleep(.25);assert hidden("collage")
+  move('#fixture-album img');poll(lambda:shown("collage"),5);m.js("document.querySelector('#fixture-album').remove()");poll(lambda:hidden("collage"),2)
+  print("PASS real quote and collage pointer/outer-card leave; scrolling cancels stationary marker; exact recycled quote target, removal, nested scroll, new movement",flush=True)
+ if os.environ.get("EAGLE_TEST_HOVER_ONLY"):
+  test_hover();raise SystemExit(0)
+ if os.environ.get("EAGLE_TEST_TIMING_ONLY"):
+  for id in ("601","602","603","604"):
+   m.call("WebDriver:Navigate",{"url":origin+"/?post="+id})
+   n=3 if id=="604" else 1
+   poll(lambda:m.js("return [...document.querySelectorAll('#fixture-album img')].filter(i=>i.complete&&i.naturalWidth>0).length===arguments[0]",[n]),15)
+   poll(lambda:m.js("return !!document.querySelector(arguments[0])",[direct]),8)
+   time.sleep(.5)
+   start=time.monotonic();before=len(sent);pointer(direct)
+   poll(lambda:len(sent)==before+n,12)
+   poll(lambda:m.js("return document.querySelector('.eagle-save-preview.show')?.dataset.previewState==='confirmed'||document.querySelector('.eagle-save-preview.show .eagle-sp-status')?.textContent.includes('已保存到 Eagle')"),12)
+   displayed=time.monotonic()
+   trace=[x for x in timings if "/status/"+id+"/photo/" in x[1]]
+   first=min(x[2] for x in trace if x[0]=="submit");last=max(x[2] for x in trace if x[0]=="accepted");record=max(x[2] for x in trace if x[0]=="record")
+   phase={k:round(v*1000) for k,v in {"click_to_first_submit":first-start,"first_submit_to_last_accept":last-first,"last_accept_to_last_record":record-last,"last_record_to_observed_check":displayed-record,"total":displayed-start}.items()}
+   assert len([x for x in trace if x[0]=="mock_original_ready"])==n
+   assert all(p["url"].endswith("?name=orig") for p in sent[before:])
+   print("TIMING",manifest["version"],id,n,json.dumps(phase),flush=True)
+  raise SystemExit(0)
+ if os.environ.get("EAGLE_TEST_DEFAULTS_ONLY"):
+  pointer("#card .eagle-gear");poll(lambda:m.js("return !!document.querySelector('.eagle-settings')"),5)
+  names=["authorFolderEnabled","authorGroupEnabled","authorQuarterEnabled","authorTag"]
+  def values():return m.js("return arguments[0].map(k=>document.querySelector('[data-eagle-setting='+k+']').checked)",[names])
+  assert values()==[False,False,False,True],values()
+  geometry=m.js("return [...document.querySelectorAll('.eagle-settings-group summary')].map(e=>{let r=e.getBoundingClientRect();return [e.textContent,r.width,r.height,e.parentElement.open]})")
+  assert [x[0] for x in geometry]==["浏览收藏","通知归档","标签命名","原文备注"] and len({(x[1],x[2]) for x in geometry})==1 and not any(x[3] for x in geometry),geometry
+  pointer('[data-section=organize] summary');pointer('[data-eagle-setting=authorGroupEnabled]');pointer('[data-eagle-setting=authorFolderEnabled]');pointer('[data-eagle-setting=authorQuarterEnabled]')
+  pointer('[data-section=names] summary');pointer('[data-eagle-setting=authorTag]')
+  assert values()==[True,True,True,False],values()
+  m.call("WebDriver:Navigate",{"url":origin+"/?post=102"});poll(lambda:m.js("return !!document.querySelector('#card .eagle-gear')"),8)
+  pointer("#card .eagle-gear");poll(lambda:m.js("return !!document.querySelector('.eagle-settings')"),5)
+  assert values()==[True,True,True,False],values()
+  print("PASS fresh unset defaults, four identical closed disclosure headers, stored opt-in/OFF preserved after reload",geometry,flush=True)
+  raise SystemExit(0)
  if variant:
   from PIL import Image
   m.call("WebDriver:Navigate",{"url":origin+"/?post=501"})
@@ -248,6 +341,25 @@ try:
   (out/("viewport-"+variant+".png")).write_bytes(png)
   (out/("metrics-"+variant+".json")).write_text(json.dumps(meta,ensure_ascii=False),encoding="utf8")
   print("PASS actual comparison",variant,meta,flush=True)
+  raise SystemExit(0)
+ if os.environ.get("EAGLE_TEST_PIXEL_ONLY"):
+  from PIL import Image,ImageChops
+  import math
+  # Exact native post capture vs the browser viewport's actual raster of the
+  # same synthetic fine stripe target. No original image resampling.
+  m.call("WebDriver:Navigate",{"url":origin+"/?post=645"})
+  poll(lambda:m.js("return !!document.querySelector('#card .eagle-native-snapshot')"),8)
+  info=m.js("""let a=document.querySelector('#card');a.style.position='relative';let target=document.createElement('div');target.id='sharpness';target.style.cssText='position:absolute;left:120px;top:72px;width:100px;height:32px;background:repeating-linear-gradient(to right,#000 0px,#000 1px,#fff 1px,#fff 2px);';a.append(target);let r=a.getBoundingClientRect(),t=target.getBoundingClientRect();return {card:[r.left,r.top,r.right,r.bottom],target:[t.left,t.top,t.right,t.bottom],dpr:devicePixelRatio,scrollX,scrollY}""")
+  raw=m.call("WebDriver:TakeScreenshot",{"full":False});viewport=Image.open(io.BytesIO(base64.b64decode(raw.get("value") if isinstance(raw,dict) else raw))).convert("RGB")
+  old=len(sent);native_menu();poll(lambda:len(sent)==old+1,15)
+  native=Image.open(io.BytesIO(base64.b64decode(sent[-1]["url"].split(",",1)[1]))).convert("RGB")
+  d=info["dpr"];l,t,r,b=info["card"];x,y,xx,yy=info["target"];origin_x=math.ceil(l+info["scrollX"])-info["scrollX"];origin_y=math.ceil(t+info["scrollY"])-info["scrollY"]
+  box_a=tuple(round(v*d) for v in (x,y,xx,yy))
+  box_b=tuple(round(v*d) for v in (x-origin_x,y-origin_y,xx-origin_x,yy-origin_y))
+  a=viewport.crop(box_a);b=native.crop(box_b)
+  assert a.size==b.size and ImageChops.difference(a,b).getbbox() is None,(info,viewport.size,native.size,box_a,box_b)
+  assert {(0,0,0),(255,255,255)}.issubset({rgb for _,rgb in b.getcolors(b.width*b.height)})
+  print("PASS pixel-exact native PNG vs actual viewport raster for fine stripes",info,"viewport",viewport.size,"native",native.size,"patch",b.size,flush=True)
   raise SystemExit(0)
  if os.environ.get("EAGLE_TEST_ZOOM_ONLY"):
   from PIL import Image
@@ -412,7 +524,8 @@ try:
  assert not m.js("return !!document.querySelector('[data-eagle-setting=askCategory]').checked")
  assert m.js("return !document.querySelector('.eagle-native-quick,.eagle-snapshot-action')")
  labels=m.js("return [...document.querySelectorAll('.eagle-settings-group summary')].map(n=>n.textContent)")
- assert labels==["浏览与收藏界面","通知归档","标签命名","备注"],labels
+ assert labels==["浏览收藏","通知归档","标签命名","原文备注"],labels
+ pointer("[data-section=capture] summary")
  groups=m.js("return Object.fromEntries([...document.querySelectorAll('[data-eagle-setting]')].map(e=>[e.dataset.eagleSetting,e.closest('details')?.dataset.section]))")
  assert groups["showNativeScreenshotIcon"]=="capture" and groups["notificationMode"]=="organize" and groups["authorTag"]=="names" and groups["originalAndTranslation"]=="notes"
  colors=m.js("return [...document.querySelectorAll('.eagle-settings-group')].map(n=>getComputedStyle(n).backgroundColor)")
@@ -435,6 +548,7 @@ try:
  assert max(map(abs,toast))<=2,toast
  pointer("#card .eagle-gear");poll(lambda:m.js("return !!document.querySelector('[data-eagle-setting=showNativeScreenshotIcon]')"),6)
  assert not m.js("return document.querySelector('[data-eagle-setting=showNativeScreenshotIcon]').checked")
+ pointer("[data-section=capture] summary")
  pointer('[data-eagle-setting=showNativeScreenshotIcon]')
  poll(lambda:m.js("return getComputedStyle(document.querySelector('.eagle-native-snapshot')).display!=='none'"),5)
  m.call("WebDriver:PerformActions",{"actions":[{"type":"key","id":"key","actions":[{"type":"keyDown","value":"\ue00c"},{"type":"keyUp","value":"\ue00c"}]}]})
@@ -476,9 +590,6 @@ try:
  print("PASS partial posterless singleton rejected; complete unique posterless and partial exact poster accepted; multiple players or conflicting poster rejected",flush=True)
  # Compare the synthetic geometry against the native dimensions measured in
  # actual X: timeline compact adjacent centers, detail separate count groups.
- def move(selector):
-  pt=m.js("let r=document.querySelector(arguments[0]).getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]",[selector])
-  m.call("WebDriver:PerformActions",{"actions":[{"type":"pointer","id":"mouse","parameters":{"pointerType":"mouse"},"actions":[{"type":"pointerMove","duration":0,"origin":"viewport","x":int(pt[0]),"y":int(pt[1])}]}]})
  for view in ("timeline","detail"):
   m.call("WebDriver:Navigate",{"url":origin+"/?post=401&layout="+view})
   poll(lambda:m.js("return !!document.querySelector('#card .eagle-gear')"),8)
@@ -519,6 +630,7 @@ try:
   narrow=m.js("let row=document.querySelector('#native-row').getBoundingClientRect();return Math.max(...[...document.querySelectorAll('#native-row .eagle-bar-btn')].map(b=>b.getBoundingClientRect().right))-row.right")
   assert narrow<=2,(view,narrow)
  print("PASS timeline and detail glyph pitch, center alignment, 596/292px card no overflow",flush=True)
+ test_hover()
  m.call("WebDriver:Navigate",{"url":origin+"/?post=501"})
  try:poll(lambda:m.js("return [...document.querySelectorAll('#fixture-album img')].filter(i=>i.complete&&i.naturalWidth>0).length===7"),15)
  except Exception:print("decoded fixture",m.js("return [document.body.dataset.fixtureError,[...document.querySelectorAll('#fixture-album img')].map(i=>[i.currentSrc,i.naturalWidth])]"),flush=True);raise
