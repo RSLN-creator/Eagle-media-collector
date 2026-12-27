@@ -1,0 +1,623 @@
+/* Inserted inside shared collector's private closure, never page scope. */
+  let nativeSelection=null,nativeContext=null,nativeHover=null,nativeInlineIntent=null,nativeToastEl=null,nativeToastTimer=null,nativeNoticeToken=null,nativePermissionHintShown=false,nativeDiagnosticEl=null,nativeDiagnosticTimer=null,nativeDiagnosticText="";
+  const NATIVE_CAMERA='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 5.5h4l1.35-2h4.3l1.35 2h4A2.5 2.5 0 0 1 22 8v11a2.5 2.5 0 0 1-2.5 2.5h-15A2.5 2.5 0 0 1 2 19V8a2.5 2.5 0 0 1 2.5-2.5Zm0 2a.5.5 0 0 0-.5.5v11c0 .28.22.5.5.5h15a.5.5 0 0 0 .5-.5V8a.5.5 0 0 0-.5-.5h-5.07l-1.35-2h-2.16l-1.35 2H4.5ZM12 9a4.5 4.5 0 1 1 0 9 4.5 4.5 0 0 1 0-9Zm0 2a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5Z"/></svg>';
+  function nativeStatus(article){
+    if(!article?.isConnected)return null;
+    try{refreshQuoteScopes(article);const status=getStatusInfo(article);
+      return status?.id&&EaglePolicy.source(status.url)?status:null;}catch{return null;}
+  }
+  function nativeTopArticle(node){
+    const start=node?.nodeType===1?node:node?.parentElement;
+    if(!start?.closest)return null;
+    // A concrete article wins over generic role wrappers. Ascend actual
+    // nested quote articles to their single outer X card, never a feed.
+    let concrete=start.closest("article,[data-testid=tweet]");
+    if(concrete){
+      for(let p=concrete.parentElement;p;p=p.parentElement){
+        if(p.matches("article,[data-testid=tweet]"))concrete=p;
+      }
+      return concrete;
+    }
+    const roles=[];
+    for(let p=start;p;p=p.parentElement)if(p.getAttribute("role")==="article")roles.push(p);
+    for(const role of roles){
+      const nested=[...role.querySelectorAll("article,[data-testid=tweet]")].filter(a=>!a.parentElement?.closest("article,[data-testid=tweet]"));
+      if(nested.length>1)continue;
+      if(nested.length===1&&nested[0].contains(start))return nested[0];
+      if(!nested.length&&nativeStatus(role))return role;
+    }
+    return null;
+  }
+  function nativeRecord(article){
+    const status=nativeStatus(article);
+    return status?{article,id:status.id,url:status.url,page:location.href,at:Date.now()}:null;
+  }
+  function nativeStill(record,ttl=15000){
+    return !!record&&location.href===record.page&&Date.now()-record.at<=ttl&&record.article?.isConnected&&nativeStatus(record.article)?.id===record.id&&nativeStatus(record.article)?.url===record.url;
+  }
+  function nativeFromEvent(ev){
+    for(const node of ev.composedPath?.()||[ev.target]){
+      const article=nativeTopArticle(node);
+      if(article)return article;
+    }
+    return null;
+  }
+  function nativeClearDiagnostic(){
+    clearTimeout(nativeDiagnosticTimer);nativeDiagnosticEl?.remove();nativeDiagnosticEl=null;
+  }
+  function nativePlaceDiagnostic(){
+    const tip=nativeDiagnosticEl,node=nativeToastEl;
+    if(!tip?.isConnected)return;
+    if(!node?.isConnected||node.dataset.nativeState!=="error"){nativeClearDiagnostic();return;}
+    const r=node.getBoundingClientRect(),b=tip.getBoundingClientRect(),margin=8,gap=6;
+    // The diagnostic is a viewport portal, not a child of the 40px card.
+    // Prefer the space above its card/any overlapping stacked notice.
+    const w=b.width,h=b.height;
+    const left=Math.max(margin,Math.min(innerWidth-w-margin,(r.left+r.right-w)/2));
+    const topEdge=Math.min(r.top,...nativeVisibleNotices().map(n=>n.getBoundingClientRect()).filter(a=>left<a.right&&left+w>a.left).map(a=>a.top));
+    const above=topEdge-h-gap,below=r.bottom+gap;
+    const top=above>=margin?above:below+h<=innerHeight-margin?below:Math.max(margin,Math.min(above,innerHeight-h-margin));
+    tip.style.left=left+"px";tip.style.top=top+"px";tip.style.visibility="visible";
+  }
+  function nativeHideDiagnosticSoon(node){
+    clearTimeout(nativeDiagnosticTimer);
+    nativeDiagnosticTimer=setTimeout(()=>{
+      const cue=node.querySelector(".eagle-sp-cue");
+      if(nativeToastEl!==node||!nativeDiagnosticEl?.isConnected)return;
+      if(cue?.matches(":hover")||document.activeElement===cue||nativeDiagnosticEl.matches(":hover"))return;
+      nativeClearDiagnostic();
+    },400);
+  }
+  function nativeShowDiagnostic(node,{first=false}={}){
+    if(nativeToastEl!==node||!node?.isConnected||node.dataset.nativeState!=="error"||!nativeDiagnosticText)return;
+    clearTimeout(nativeDiagnosticTimer);
+    let tip=nativeDiagnosticEl;
+    if(!tip?.isConnected){
+      tip=el("div","eagle-native-diagnostic");tip.setAttribute("aria-hidden","true");
+      // The same fixed safe message is already announced by the status
+      // region and exposed to keyboard/screen readers on the cross.
+      tip.addEventListener("pointerenter",()=>clearTimeout(nativeDiagnosticTimer));
+      tip.addEventListener("pointerleave",()=>nativeHideDiagnosticSoon(node));
+      tip.style.visibility="hidden";document.body.append(tip);nativeDiagnosticEl=tip;
+    }
+    if(first)tip.classList.add("eagle-native-permission-tip");
+    tip.textContent=nativeDiagnosticText;nativePlaceDiagnostic();
+  }
+  function nativeClearToast(){
+    clearTimeout(nativeToastTimer);nativeClearDiagnostic();nativeDiagnosticText="";
+    nativeToastEl?.remove();nativeToastEl=null;nativeNoticeToken=null;nativePositionNotices();
+  }
+  function nativeSnapshotNoticeBox(text,visual="generic",ratio=1){
+    const node=el("div","eagle-save-preview eagle-native-toast show");
+    node.setAttribute("role","status");node.setAttribute("aria-live","polite");
+    node.dataset.nativeVisual=visual;
+    const row=el("div","eagle-sp-thumbs"),thumb=el("div","eagle-sp-thumb single");
+    thumb.dataset.nativeRatio=String(ratio);
+    const icon=el("span","eagle-native-generic-icon",NATIVE_CAMERA);icon.setAttribute("aria-hidden","true");thumb.append(icon);row.append(thumb);node.append(row);
+    nativePreviewFooter(node,text);document.body.append(node);nativeToastEl=node;
+    hideButtonTip();nativeLayoutPreview(node);nativePositionNotices();
+    return node;
+  }
+  async function nativePaintSnapshotThumb(data,box,token,dimensions){
+    // The source is the verified native PNG already held in the isolated
+    // extension context. Decode it here (no request, URL or page serialization).
+    // Only a <=220px visual derivative is ever attached to a closed shadow.
+    // The raw PNG submitted to Eagle is untouched; the closed shadow is not
+    // relied upon as the sole privacy boundary.
+    const [w,h]=dimensions,ratio=Math.min(1,220/Math.max(w,h));
+    const size=[Math.max(1,Math.round(w*ratio)),Math.max(1,Math.round(h*ratio))];
+    let bitmap;
+    try{
+      await new Promise(resolve=>setTimeout(resolve,0));
+      if(nativeNoticeToken!==token||nativeToastEl!==box||!box.isConnected)return;
+      const raw=data.slice("data:image/png;base64,".length);
+      let bytes;
+      if(typeof Uint8Array.fromBase64==="function")bytes=Uint8Array.fromBase64(raw);
+      else{
+        const padding=raw.endsWith("==")?2:raw.endsWith("=")?1:0;
+        bytes=new Uint8Array(raw.length/4*3-padding);
+        let position=0;
+        for(let i=0;i<raw.length;i+=65536){
+          const chunk=atob(raw.slice(i,i+65536));
+          for(let j=0;j<chunk.length;j++)bytes[position++]=chunk.charCodeAt(j);
+        }
+      }
+      bitmap=await createImageBitmap(new Blob([bytes],{type:"image/png"}),{resizeWidth:size[0],resizeHeight:size[1],resizeQuality:"high"});
+      if(nativeNoticeToken!==token||nativeToastEl!==box||!box.isConnected)return;
+      const canvas=document.createElement("canvas");canvas.width=size[0];canvas.height=size[1];
+      const ctx=canvas.getContext("2d");if(!ctx)return;
+      ctx.drawImage(bitmap,0,0,size[0],size[1]);
+      canvas.style.cssText="display:block;width:100%;height:100%;object-fit:contain;pointer-events:none";
+      const host=el("span","eagle-native-snapshot-pixels");host.setAttribute("aria-hidden","true");
+      host.attachShadow({mode:"closed"}).append(canvas);
+      box.querySelector(".eagle-sp-thumb")?.replaceChildren(host);
+      box.dataset.nativeVisual="pixels";
+    }catch{/* Genuine capture still submits if only its small preview cannot decode. */}
+    finally{try{bitmap?.close();}catch{}}
+  }
+  function nativeStartSnapshotNotice(token,data){
+    nativeClearToast();nativeNoticeToken=token;
+    if(!document.body||!customNotice())return;
+    const dimensions=EaglePolicy.pngDimensions(data);
+    const text=actionText("正在保存原帖快照","Saving post screenshot");
+    const box=nativeSnapshotNoticeBox(text,"capture",dimensions[0]/dimensions[1]);
+    box.dataset.nativeState="pending";nativePreviewStatus(box,text,"pending");
+    nativePaintSnapshotThumb(data,box,token,dimensions);
+  }
+  function nativeExpireToast(node,duration){
+    clearTimeout(nativeToastTimer);
+    if(!(duration>0))return;
+    const expire=()=>{
+      if(nativeToastEl!==node)return;
+      // Give a keyboard user who has focused the Open shortcut time to act.
+      if(node.contains(document.activeElement)){node.addEventListener("focusout",()=>{if(nativeToastEl===node)nativeToastTimer=setTimeout(expire,duration);},{once:true});return;}
+      if(nativeDiagnosticEl?.matches(":hover")||node.querySelector(".eagle-sp-cue")?.matches(":hover")){nativeToastTimer=setTimeout(expire,500);return;}
+      nativeClearToast();
+    };
+    nativeToastTimer=setTimeout(expire,duration);
+  }
+  function nativeOpenSnapshotItem(id,expectedEpoch){
+    if(!id||library.epoch!==expectedEpoch)return;
+    // Do not create the legacy hidden anchor containing a private item ID
+    // in page DOM. The explicit click navigates directly to the Eagle
+    // external protocol from the isolated extension context.
+    try{window.location.assign("eagle://item/"+encodeURIComponent(String(id)));}catch{}
+  }
+  function nativeToast(text,{failed=false,itemId=null,epoch=null,token=null,duration=6500}={}){
+    if(!customNotice()){nativeClearToast();return;}
+    if(!document.body)return;
+    // A late receipt from a previous capture may still update the browser
+    // toolbar, but must not replace a newer card or its actual pixels.
+    if(token&&nativeNoticeToken&&token!==nativeNoticeToken)return;
+    let node=token&&token===nativeNoticeToken?nativeToastEl:null;
+    if(!node?.isConnected){
+      nativeClearToast();nativeNoticeToken=token;node=nativeSnapshotNoticeBox(text);
+    }
+    node.dataset.nativeState=failed?"error":itemId?"receipt":"pending";
+    nativePreviewStatus(node,text,failed?"failed":itemId?"confirmed":token?"pending":"hint");
+    const cue=node.querySelector(".eagle-sp-cue");
+    if(failed){
+      nativeDiagnosticText=text;
+      if(cue){
+        // Native title would open a second uncontrolled tooltip. Keep the
+        // safe reason directly accessible, and show our bounded portal.
+        cue.removeAttribute("title");cue.removeAttribute("aria-hidden");cue.setAttribute("role","img");cue.setAttribute("aria-label",text);cue.tabIndex=0;
+        if(!node.dataset.nativeDiagnosticBound){
+          node.dataset.nativeDiagnosticBound="true";
+          cue.addEventListener("pointerenter",()=>nativeShowDiagnostic(node));
+          cue.addEventListener("pointerleave",()=>nativeHideDiagnosticSoon(node));
+          cue.addEventListener("focus",()=>nativeShowDiagnostic(node));
+          cue.addEventListener("blur",()=>nativeHideDiagnosticSoon(node));
+        }
+        if(nativeDiagnosticEl?.isConnected)nativeShowDiagnostic(node);
+      }
+    }else{
+      nativeClearDiagnostic();nativeDiagnosticText="";
+      if(cue){cue.setAttribute("aria-hidden","true");cue.removeAttribute("role");cue.removeAttribute("aria-label");cue.removeAttribute("tabindex");}
+    }
+    if(itemId&&!failed&&!node.querySelector(".eagle-native-toast-open")){
+      // Item ID stays in this isolated closure; neither it nor its private
+      // folder path/filename is written into a data attribute, title or DOM.
+      const open=el("button","eagle-native-toast-open");
+      open.type="button";open.setAttribute("aria-label",actionText("在 Eagle 中打开此快照","Open this screenshot in Eagle"));
+      open.title=actionText("点击在 Eagle 中打开 · 目录与详情见扩展工具栏","Open in Eagle · Folder and details in browser toolbar");
+      open.addEventListener("click",async ev=>{
+        if(!ev.isTrusted||nativeToastEl!==node)return;ev.preventDefault();ev.stopPropagation();
+        try{
+          await ensureCurrentLibrary();
+          nativeOpenSnapshotItem(itemId,epoch);
+        }catch{}
+      });
+      node.append(open);
+    }
+    hideButtonTip();nativePositionNotices();nativeExpireToast(node,duration);
+  }
+  function nativeClearOwnOverlays(){
+    // Only our own temporary tooltips, previews and floating media controls.
+    // The selected X card, official X controls, media, and external content
+    // remain untouched. The previous transfer's receipt tracking is detached.
+    nativeClearToast();
+    try{
+      // The normal preview now fades at its fixed position. During capture,
+      // remove only our own transient nodes synchronously instead of waiting
+      // for animation timing; their ensure() paths recreate them later.
+      hideButtonTip();eagleTipEl?.remove();hideCollageFab();collageFab?.remove();
+      hideQuoteFab();quoteFab?.remove();hideSavePreview(0);savePreviewEl?.remove();
+      document.querySelector("#eagle-collage-result.show-error")?.classList.remove("show-error");nativePositionNotices();
+    }catch{}
+  }
+  function nativeTrackSelection(){
+    document.addEventListener("keydown",ev=>{if(ev.isTrusted&&ev.key==="Escape"&&nativeDiagnosticEl?.isConnected)nativeClearDiagnostic();},true);
+    window.addEventListener("resize",nativePlaceDiagnostic,{passive:true});
+    document.addEventListener("contextmenu",ev=>{
+      if(!ev.isTrusted||ev.button!==2&&ev.button!==0)return;
+      // Record the context target only. A right-click (even one that never
+      // chooses our menu) must not discard a pending first receipt.
+      nativeContext=nativeRecord(nativeFromEvent(ev));
+    },true);
+    document.addEventListener("pointerover",ev=>{
+      if(!ev.isTrusted)return;const article=nativeFromEvent(ev);if(article===nativeHover?.article&&nativeHover.page===location.href&&Date.now()-nativeHover.at<900){nativeHover.at=Date.now();return;}nativeHover=nativeRecord(article);
+    },true);
+    document.addEventListener("focusin",ev=>{
+      if(!ev.isTrusted)return;const next=nativeRecord(nativeFromEvent(ev));if(next)nativeHover=next;
+    },true);
+  }
+  function nativeSelectCommand(){
+    // Hover is explicit; on an individual status page allow exactly one
+    // matching card. No "first article" fallback for screenshot.
+    if(nativeStill(nativeHover,15000))return nativeHover.article;
+    const match=location.pathname.match(/^\/(?:[A-Za-z0-9_]+|i\/web)\/status\/(\d+)(?:\/|$)/);
+    if(!match)return null;
+    const candidates=collectPostArticles().filter(a=>nativeStatus(a)?.id===match[1]);
+    return candidates.length===1?candidates[0]:null;
+  }
+  function nativeSnapshotButton(article){
+    const button=el("button","eagle-bar-btn eagle-native-snapshot",NATIVE_CAMERA);
+    button.type="button";setButtonTip(button,actionText("保存原帖截图","Save post screenshot"));bindButtonTip(button);
+    button.addEventListener("click",ev=>{
+      if(!ev.isTrusted)return;
+      ev.preventDefault();ev.stopPropagation();
+      if(!button.isConnected||!article.contains(button))return;
+      requestNativeInline(article);
+    });
+    return button;
+  }
+  function requestNativeInline(article){
+    // While a gesture is awaiting the background's reservation, preserve its
+    // exact intent rather than replacing it. Only accepted measureNative
+    // clears overlays, so a rejected duplicate cannot erase a first receipt.
+    if(nativeInlineIntent)return;
+    const record=nativeRecord(article);
+    if(!record){if(!nativeNoticeToken&&!nativeSelection)nativeToast(actionText("未找到这条原帖，请在帖子正文内右键截图","Post not found; right-click its content"),{failed:true});return;}
+    const intent=crypto.randomUUID();
+    nativeInlineIntent={...record,intent};
+    browser.runtime.sendMessage({kind:"native-inline-request",intent}).catch(()=>{
+      if(!nativeNoticeToken&&!nativeSelection)nativeToast(actionText("浏览器截图入口暂不可用，请在原帖内右键截图","Browser capture unavailable; right-click the post"),{failed:true});
+    }).finally(()=>{if(nativeInlineIntent?.intent===intent)nativeInlineIntent=null;});
+  }
+  function nativeTranslationOnly(css){
+    if(css.scale&&css.scale!=="none"&&!/^1(?: 1){0,2}$/.test(css.scale))return false;
+    if(css.rotate&&css.rotate!=="none"&&css.rotate!=="0deg")return false;
+    if(!css.transform||css.transform==="none")return true;
+    try{const m=new DOMMatrixReadOnly(css.transform);return m.is2D&&Math.abs(m.a-1)<.0001&&Math.abs(m.d-1)<.0001&&Math.abs(m.b)<.0001&&Math.abs(m.c)<.0001;}catch{return false;}
+  }
+  function nativeExternalOverlay(article,card){
+    const nodes=document.querySelectorAll("body *");
+    if(nodes.length>20000)throw Error(actionText("页面内容过多，请刷新后再截图","Page too complex; reload before capture"));
+    const nonTransparent=value=>value&&value!=="transparent"&&value!=="rgba(0, 0, 0, 0)"&&!/rgba\([^)]*,\s*0(?:\.0+)?\s*\)$/.test(value);
+    const opaque=value=>/^rgb\(/.test(value||"")||/rgba\([^)]*,\s*1(?:\.0+)?\s*\)$/.test(value||"");
+    const intersects=r=>r.width>0&&r.height>0&&r.right>card.left&&r.left<card.right&&r.bottom>card.top&&r.top<card.bottom;
+    const border=css=>["Top","Right","Bottom","Left"].some(side=>parseFloat(css["border"+side+"Width"])>0&&nonTransparent(css["border"+side+"Color"]));
+    const structuralPaint=css=>border(css)||(css.backgroundImage&&css.backgroundImage!=="none")||
+      (css.boxShadow&&css.boxShadow!=="none")||(css.outlineStyle&&css.outlineStyle!=="none"&&parseFloat(css.outlineWidth)>0)||
+      (css.backdropFilter&&css.backdropFilter!=="none");
+    const paint=css=>structuralPaint(css)||nonTransparent(css.backgroundColor);
+    const cardCSS=getComputedStyle(article);
+    let cardOpaque=opaque(cardCSS.backgroundColor)&&cardCSS.backgroundClip==="border-box"&&
+      ["TopLeft","TopRight","BottomLeft","BottomRight"].every(c=>parseFloat(cardCSS["border"+c+"Radius"])===0);
+    for(let p=article;p&&cardOpaque;p=p.parentElement){const c=getComputedStyle(p);
+      if(Number(c.opacity)!==1||c.mixBlendMode!=="normal"||c.filter!=="none"||c.maskImage&&c.maskImage!=="none")cardOpaque=false;
+    }
+    // A descendant may have a large overlapping layout rect even though
+    // an outside clipping ancestor proves it paints none of those pixels
+    // (e.g. hidden/translated items in a host carousel). Only use a
+    // conservative disjoint border-box proof; fixed or escaped absolute
+    // descendants, transforms, filters and non-applicable inline clipping
+    // remain ambiguous and still go through the original overlay guard.
+    const clippedOutside=node=>{
+      for(let clip=node.parentElement;clip&&clip!==document.body;clip=clip.parentElement){
+        const c=getComputedStyle(clip),r=clip.getBoundingClientRect();
+        if(!/^(?:block|inline-block|flow-root|flex|inline-flex|grid|inline-grid|list-item)$/.test(c.display))continue;
+        const clipX=/^(?:hidden|scroll|auto)$/.test(c.overflowX),clipY=/^(?:hidden|scroll|auto)$/.test(c.overflowY);
+        if(!(clipX&&(r.right<=card.left||r.left>=card.right)||clipY&&(r.bottom<=card.top||r.top>=card.bottom)))continue;
+        let certain=true;
+        // Positioned descendants whose containing block lies outside the
+        // candidate clipping element can escape its overflow clip.
+        for(let p=node;p&&p!==clip;p=p.parentElement){
+          const x=getComputedStyle(p);
+          if(x.position==="fixed"){certain=false;break;}
+          if(x.position==="absolute"){
+            const owner=p.offsetParent;
+            // offsetParent can be a static table rather than the CSS
+            // containing block; require a real positioned owner.
+            if(!owner||!clip.contains(owner)||getComputedStyle(owner).position==="static"){certain=false;break;}
+          }
+        }
+        // Rect-axis disjointness is only a proof without rotated/scaled or
+        // filter-expanded coordinate spaces. The border box is deliberately
+        // larger than the actual clipping padding box.
+        for(let p=clip;p&&certain;p=p.parentElement){
+          const x=getComputedStyle(p);
+          if(!nativeTranslationOnly(x)||x.filter&&x.filter!=="none"||x.backdropFilter&&x.backdropFilter!=="none"||x.boxShadow&&x.boxShadow!=="none"||x.outlineStyle&&x.outlineStyle!=="none"&&parseFloat(x.outlineWidth)>0){certain=false;}
+        }
+        if(certain)return true;
+      }
+      return false;
+    };
+    const obstruction=(node,css)=>{
+      if(css.position==="fixed"||css.position==="sticky")throw Error(actionText("页面固定栏或浮层遮挡了原帖，请移开后重试","A fixed page bar or overlay covers the post"));
+      if(node.closest('[role="dialog"],dialog[open],[aria-modal="true"]'))throw Error(actionText("页面弹窗遮挡原帖，请关闭后重试","A page dialog covers the post"));
+      throw Error(actionText("原帖与其他可见内容重叠，请移开后重试","Separate visible content overlaps this post"));
+    };
+    for(const node of nodes){
+      if(article.contains(node)||node.contains(article))continue;
+      const r=node.getBoundingClientRect();if(!intersects(r))continue;
+      const css=getComputedStyle(node);
+      if(css.display==="none"||css.visibility!=="visible"||css.contentVisibility==="hidden"||Number(css.opacity)<=0)continue;
+      let hidden=false,stable=true;
+      for(let p=node;p&&p!==document.body;p=p.parentElement){
+        const c=getComputedStyle(p);
+        if(c.display==="none"||c.visibility==="hidden"||c.contentVisibility==="hidden"||Number(c.opacity)<=0){hidden=true;break;}
+        if(c.position==="fixed"||c.position==="sticky")stable=false;
+      }
+      if(hidden||clippedOutside(node))continue;
+      const hasText=Array.from(node.childNodes).some(n=>n.nodeType===3&&n.textContent.trim());
+      const pseudo=["::before","::after"].some(kind=>{const p=getComputedStyle(node,kind);return p.content&&p.content!=="none"&&p.content!=="normal"&&(p.content!=='""'||paint(p));});
+      const content=hasText||pseudo||structuralPaint(css)||/^(?:IMG|VIDEO|CANVAS|IFRAME|SVG|INPUT|TEXTAREA|BUTTON|SELECT|OBJECT|EMBED)$/i.test(node.tagName);
+      const backgroundOnly=!content&&nonTransparent(css.backgroundColor);
+      if(!content&&!backgroundOnly)continue;
+      const l=Math.max(card.left,r.left,0),t=Math.max(card.top,r.top,0);
+      const right=Math.min(card.right,r.right,document.documentElement.clientWidth);
+      const fullBottom=Math.min(card.bottom,r.bottom),bottom=Math.min(fullBottom,document.documentElement.clientHeight);
+      // Geometry overlap alone is not an occlusion. Resolve actual hit-test
+      // paint order within each overlap region. Tiny non-hit-testable
+      // overlays stay fail-closed: absence from the hit stack proves nothing.
+      const behind=right>l&&bottom>t&&[.05,.5,.95].every(x=>[.05,.5,.95].every(y=>{
+        const stack=document.elementsFromPoint(l+(right-l)*x,t+(bottom-t)*y);
+        const own=stack.findIndex(n=>article.contains(n));
+        const other=stack.findIndex(n=>n===node||node.contains(n));
+        return own>=0&&other>own;
+      }));
+      if(behind&&(backgroundOnly||cardOpaque)&&(fullBottom<=bottom+.1||stable))continue;
+      // A pointer-events:none sibling cannot be placed behind the card from
+      // DOM order alone: CSS grid/flex order and stacking contexts may paint
+      // it in front. Keep this uncertain path fail-closed.
+      obstruction(node,css);
+    }
+  }
+  function nativeGeometry(article){
+    if(!article?.isConnected||document.querySelector(".eagle-panel-mask"))throw Error(actionText("请关闭设置/分类浮层后再截图","Close overlays before capture"));
+    const card=article.getBoundingClientRect();
+    if(!nativeTranslationOnly(getComputedStyle(article)))throw Error(actionText("原帖旋转或变形，无法安全截图","Transformed post geometry cannot be verified"));
+    const doc=document.documentElement;
+    const capture=EaglePolicy.geometry({
+      left:card.left,top:card.top,right:card.right,bottom:card.bottom,
+      scrollX:window.scrollX,scrollY:window.scrollY,viewportWidth:doc.clientWidth,viewportHeight:doc.clientHeight,documentHeight:Math.max(doc.scrollHeight,document.body?.scrollHeight||0),allowBelow:true,
+      scale:devicePixelRatio,visualScale:visualViewport?.scale??1,visualX:visualViewport?.offsetLeft??0,visualY:visualViewport?.offsetTop??0
+    });
+    // A vertically long article may extend below the viewport, provided its
+    // full horizontal width and starting edge are visible, document bounds
+    // are valid, all outside paints and non-document ancestors are checked.
+    const clipped=snapshotClipBounds(article,article,false);
+    if(!clipped||clipped.left>card.left+.1||clipped.right<card.right-.1||clipped.top>card.top+.1||clipped.bottom<card.bottom-.1)throw Error(actionText("帖子内裁切，无法获取完整截图","Post is clipped"));
+    for(let p=article.parentElement;p;p=p.parentElement){
+      const css=getComputedStyle(p),r=p.getBoundingClientRect();
+      if(!nativeTranslationOnly(css)||css.display==="none"||css.visibility!=="visible"||Number(css.opacity)<=0||css.clipPath&&css.clipPath!=="none"||css.filter&&css.filter!=="none"||css.maskImage&&css.maskImage!=="none")
+        throw Error(actionText("原帖显示区域无法核实","Post visibility cannot be verified"));
+      // Browser-native rectangle capture can render the document's lower
+      // portion without scrolling. Nested scroll/clipping containers cannot.
+      if(p===doc||p===document.body)continue;
+      if(/hidden|clip|scroll|auto/.test(css.overflowX)&&(card.left<r.left-.1||card.right>r.right+.1)||
+        /hidden|clip|scroll|auto/.test(css.overflowY)&&(card.top<r.top-.1||card.bottom>r.bottom+.1))throw Error(actionText("帖子被内嵌滚动区域裁切","Post is clipped by an inner scrolling region"));
+    }
+    const {rect}=capture,visibleEnd=Math.min(card.bottom,doc.clientHeight);
+    // Check only actual visible hit test points, but check outside paints
+    // over the entire bounded native document rectangle below as well.
+    for(const fx of [0.01,.25,.5,.75,.99])for(const fy of [0.01,.25,.5,.75,.99]){
+      const hits=document.elementsFromPoint(rect.x-scrollX+rect.width*fx,card.top+(visibleEnd-card.top)*fy);
+      // Transparent wrappers may intercept hit tests without painting. The
+      // chosen card must be present; outside painted nodes are checked below.
+      if(!hits.some(hit=>article.contains(hit)))throw Error(actionText("原帖被其他页面元素遮挡，请移开后重试","Another element overlaps this post"));
+    }
+    // True browser-modal dialogs obscure the page even when their backdrop
+    // has no normal DOM rectangle. A merely semantic tooltip/dialog wrapper
+    // has no such guarantee: inspect its actual painted descendants below.
+    if(document.querySelector("dialog:modal"))throw Error(actionText("请关闭页面模态窗口后再截图","Close the page modal dialog before capture"));
+    nativeExternalOverlay(article,card);
+    return capture;
+  }
+  function nativeVerificationError(selection,capture){
+    const changed=actionText("原帖位置或状态已变化，请重新截图","Post changed; capture again");
+    if(!selection||Date.now()>selection.expires||!selection.article.isConnected||location.href!==selection.page||
+       nativeStatus(selection.article)?.url!==selection.status.url)return changed;
+    try{
+      return JSON.stringify(nativeGeometry(selection.article))===JSON.stringify(capture)&&JSON.stringify(selection.capture)===JSON.stringify(capture)?"":changed;
+    }catch(error){
+      // Report the exact existing geometry guard's bounded diagnostic,
+      // rather than silently collapsing it into a generic red cross.
+      return String(error?.message||changed).slice(0,240);
+    }
+  }
+  function nativeMatch(selection,capture){return !nativeVerificationError(selection,capture);}
+  async function measureNative(selection){
+    nativeSelection=null;
+    let article=null;
+    if(selection?.intent){
+      const stored=nativeInlineIntent;nativeInlineIntent=null;
+      if(!stored||stored.intent!==selection.intent||!nativeStill(stored,4000))throw Error(actionText("原帖已切换，请重新点击截图","Post changed; click screenshot again"));
+      article=stored.article;
+    }else if(selection?.command){
+      article=nativeSelectCommand();
+    }else{
+      let node;
+      try{if(Number.isInteger(selection?.targetElementId))node=browser.menus.getTargetElement(selection.targetElementId);}catch{}
+      const exact=nativeTopArticle(node),fallback=nativeStill(nativeContext,15000)?nativeContext.article:null;
+      if(exact&&fallback&&nativeStatus(exact)?.id!==nativeStatus(fallback)?.id)
+        throw Error(actionText("右键目标已变化，请重新在原帖内右键","Right-click target changed; try again"));
+      article=nativeStatus(exact)?exact:fallback;
+      nativeContext=null;
+    }
+    const status=nativeStatus(article);
+    if(!status&&location.pathname.match(/\/(?:photo|video)\/\d+$/))throw Error(actionText("请先关闭大图/视频查看器，在原帖正文内截图","Close the media viewer and capture the post card"));
+    if(!status)throw Error(actionText("找不到原帖：请在帖子正文、图片或操作栏内右键，或悬停后按 Alt+Shift+S","Post not found; right-click its content or hover and press Alt+Shift+S"));
+    if(snapshotPending.has(status.id)||snapshotJobs.has(status.id))throw Error(actionText("此原帖的截图已在处理，请稍后查看","Snapshot for this post is already processing"));
+    nativeClearOwnOverlays();
+    // Existing extension-owned hover treatment fades naturally, not a page
+    // mutation. A short bounded settle prevents a transient tooltip refusal.
+    await new Promise(resolve=>setTimeout(resolve,160));
+    if(!article.isConnected||nativeStatus(article)?.url!==status.url)throw Error(actionText("原帖已切换，请重新截图","Post changed; capture again"));
+    const capture=nativeGeometry(article),token=crypto.randomUUID(),capturedAt=new Date().toISOString();
+    const profile=authorProfileFor(article,status),published=publishedDateFor(article,status),clickEpoch=library.epoch;
+    nativeSelection={token,article,status:{...status},capture,page:location.href,expires:Date.now()+9000,capturedAt,profile:{...profile},published:{...published},clickEpoch,
+      options:{authorFolderEnabled:!!getCfg("authorFolderEnabled"),authorGroupEnabled:!!getCfg("authorGroupEnabled"),authorQuarterEnabled:!!getCfg("authorQuarterEnabled"),
+        authorRootId:String(getCfg("authorRootId")||""),authorTagEnabled:!!getCfg("authorTag"),notification:officialNotice(),autoOpen:!!getCfg("autoOpen"),rememberFolder:!!getCfg("rememberFolder"),lastFolderId:String(getCfg("lastFolderId")||"")}};
+    return {token,capture};
+  }
+  function nativeFolderPath(folders,id,prefix=[]){
+    for(const f of folders||[]){
+      if(!f)continue;const name=[...prefix,String(f.name||"未命名")];
+      if(String(f.id)===String(id))return name.join(" / ");
+      const child=nativeFolderPath(f.children,id,name);if(child)return child;
+    }
+    return "";
+  }
+  async function nativeDirectRoute(extra){
+    if(extra.authorFolderEnabled)return prepareSaveExtra({...extra,snapshot:true},null);
+    if(extra.rememberFolder&&extra.lastFolderId){
+      const path=nativeFolderPath(await getFolders(true),extra.lastFolderId);
+      if(!path)throw Error(actionText("上次目录不在当前 Eagle 库，请先在收藏设置中选择目录","Previous folder not in this Eagle library; choose folder in settings"));
+      return {...extra,folderId:extra.lastFolderId,folderPrepared:true};
+    }
+    return {...extra,folderPrepared:true};
+  }
+  function nativeRouteFailure(message,extra){
+    if(!extra?.folderPrepared||!extra.folderId)return String(message||"提交失败");
+    const path=nativeFolderPath(foldersCache||[],extra.folderId)||"ID "+String(extra.folderId);
+    return String(message||"提交失败")+actionText(" · 入库未确认，已确认目录保留："," · Import unconfirmed, folder retained: ")+path;
+  }
+  function nativeTerminal(token,state,text,opts){
+    const {folder="",detail="",source="",item,epoch}=opts||{};
+    if(token===nativeNoticeToken)try{nativeToast(text,{token,failed:state!=="receipt",itemId:item?.id,epoch,duration:opts?.duration||6500});}catch{}
+    // Detailed receipt is visible only in the browser extension's private
+    // toolbar title. Do not expose its library folder/name to the X DOM.
+    const privateText=[text,folder,detail,source].filter(Boolean).join(" · ");
+    browser.runtime.sendMessage({kind:"native-terminal",token,state,text:String(privateText).slice(0,500)}).catch(()=>{});
+  }
+  async function nativeReceipt(token,item,expectedFolder,expectedEpoch,status,autoOpen=false){
+    let record=item;
+    if(library.epoch!==expectedEpoch){nativeTerminal(token,"unconfirmed",actionText("Eagle 库已切换，原快照待确认","Eagle library changed; previous screenshot unconfirmed"),{failed:true});return;}
+    try{
+      const r=await apiGet("/api/item/info?id="+encodeURIComponent(item.id),1500);
+      if(r?.status==="success"&&String(r.data?.id)===String(item.id)&&!r.data.isDeleted&&statusIdOfUrl(r.data.url)===status.id&&String(r.data.ext||"").toLowerCase()==="png")record=r.data;
+    }catch{}
+    if(library.epoch!==expectedEpoch){nativeTerminal(token,"unconfirmed",actionText("Eagle 库已切换，原快照待确认","Eagle library changed; previous screenshot unconfirmed"),{failed:true});return;}
+    if(!record?.id||String(record.ext||"").toLowerCase()!=="png"||statusIdOfUrl(record.url)!==status.id||!isSnapshotItem(record)){
+      nativeTerminal(token,"unconfirmed",actionText("未确认快照入库，请到 Eagle 查看","Snapshot not confirmed; check Eagle"),{failed:true});return;
+    }
+    rememberSnapshotReceipt(record,status.id);
+    const ids=Array.isArray(record.folders)?record.folders:null;
+    let folder=ids?(ids.length?actionText("目录已确认","Folder confirmed"):actionText("未分类","Unfiled")):actionText("目录待核对","Folder not yet verified");
+    if(ids?.length){
+      const paths=await getFolders(true);
+      const names=ids.map(id=>nativeFolderPath(paths,id)||"ID "+String(id));
+      folder=names.join(" / ");
+    }
+    if(library.epoch!==expectedEpoch){nativeTerminal(token,"unconfirmed",actionText("Eagle 库已切换，原快照待确认","Eagle library changed; previous screenshot unconfirmed"),{failed:true});return;}
+    const mismatch=!!expectedFolder&&!!ids&&!ids.includes(expectedFolder)&&!ids.map(String).includes(String(expectedFolder));
+    nativeTerminal(token,"receipt",mismatch?actionText("快照已入库（目录与设置不同）","Snapshot saved (different folder)"):actionText("快照已入库","Snapshot saved"),{item:{id:record.id,name:record.name},folder,detail:record.name,source:status.url,epoch:expectedEpoch,duration:7500});
+    if(autoOpen)setTimeout(()=>nativeOpenSnapshotItem(record.id,expectedEpoch),300);
+  }
+  async function submitNativeSnapshot(selection,target,name,extra){
+    const {token,status,article,clickEpoch}=selection,key=status.id;
+    snapshotPending.add(key);
+    const finish=()=>snapshotPending.delete(key);let route=null,stage="baseline";
+    try{
+      await ensureCurrentLibrary();
+      if(library.epoch!==clickEpoch)throw Error(actionText("Eagle 库已切换，未提交","Eagle library changed; not submitted"));
+      const preflight=await snapshotReceiptKeys();
+      if(!preflight||library.epoch!==clickEpoch)throw Error(actionText("无法读取 Eagle 入库基线，未创建目录","Cannot verify Eagle baseline; no folder created"));
+      stage="archive";route=await nativeDirectRoute({...extra,snapshot:true});
+      if(library.epoch!==clickEpoch)throw Error(actionText("Eagle 库已切换，未提交","Eagle library changed; not submitted"));
+      stage="baseline";const excluded=await snapshotReceiptKeys();
+      if(!excluded||library.epoch!==clickEpoch)throw Error(actionText("无法核对 Eagle 入库基线，未提交","Cannot verify Eagle receipt baseline; not submitted"));
+      const entry={type:"image",url:target.url,name,snapshot:true,item:null,error:null};
+      stage="submit";const result=await submitOne(target.url,name,{...route,snapshot:true},null);
+      if(!result.started)throw Error(result.error||actionText("Eagle 未接受截图","Eagle did not accept screenshot"));
+      if(token===nativeNoticeToken)try{nativeToast(actionText("快照入库中…","Screenshot importing…"),{token,duration:0});}catch{}
+      const resolved=items=>{finish();nativeReceipt(token,items[0]?.item,route.folderId||"",clickEpoch,status,!!route.autoOpen).catch(()=>nativeTerminal(token,"unconfirmed",actionText("快照入库待核实","Snapshot receipt unconfirmed"),{failed:true}));};
+      const timeout=()=>{finish();nativeTerminal(token,"unconfirmed",actionText("Eagle 已接收，入库尚未确认","Eagle accepted, receipt not confirmed"),{failed:true});};
+      const track=()=>trackPendingSaveEntries([entry],status,excluded,resolved,timeout);
+      confirmAll([entry],status,excluded).then(()=>{if(entry.item)resolved([entry]);else if(entry.error)timeout();else track();}).catch(track);
+      return {ok:true,state:"submitted"};
+    }catch(error){finish();return {ok:false,error:nativeRouteFailure(String(error?.message||error),route),stage};}
+  }
+  async function acceptNative(message){
+    const selection=nativeSelection;nativeSelection=null;
+    if(!selection||message.token!==selection.token||!nativeMatch(selection,message.capture))throw Error(actionText("原帖位置已变化，请重新截图","Post changed; capture again"));
+    EaglePolicy.checkImage(message.data,message.capture);
+    const {status,profile,published,capturedAt,clickEpoch,options}=selection,key=status.id;
+    if(snapshotJobs.has(key)||snapshotPending.has(key))throw Error(actionText("快照已在处理","Snapshot already active"));
+    const target={type:"image",url:message.data,sourceStatus:status};
+    const name=snapshotFileName((profile.handle?"@"+profile.handle:"X")+" "+key,capturedAt);
+    const extra={...options,mediaSource:status,authorProfile:profile,publishedAt:published.value,libraryEpoch:clickEpoch,
+      annotation:["原帖快照 / Native post screenshot","Captured: "+capturedAt,"Source: "+status.url,"Published: "+(published.value||"Unknown")].join("\n")};
+    snapshotJobs.add(key);
+    try{
+      // A preview rendering error must never block the already validated
+      // PNG transaction or leak the per-post in-flight marker.
+      try{nativeStartSnapshotNotice(selection.token,message.data);}catch{}
+      return await submitNativeSnapshot(selection,target,name,extra);
+    }finally{snapshotJobs.delete(key);}
+  }
+  function explainNativeSnapshot(){
+    nativeToast(actionText("右键原帖直接截图；或悬停后按 Alt+Shift+S","Right-click post or hover and press Alt+Shift+S"),{duration:5500});
+  }
+  browser.runtime.onMessage.addListener((message,sender)=>{
+    if(sender.id!==browser.runtime.id||sender.tab)return undefined;
+    try{
+      if(message.kind==="native-settings"){openSettingsPanel(collectPostArticles()[0]||null);return Promise.resolve(true);}
+      if(message.kind==="native-error"){
+        nativeSelection=null;nativeInlineIntent=null;
+        const token=typeof message.token==="string"?message.token:null;
+        // Background retains the precise reason in the toolbar. Only a
+        // generic actionable description enters the X page (no folder paths).
+        const safeReasons={
+          "library-changed":actionText("Eagle 图库已切换，当前截图未确认；请重试。","Eagle library changed; screenshot not confirmed. Try again."),
+          baseline:actionText("无法读取 Eagle 入库基线，尚未提交；请检查 Eagle 连接。","Could not read Eagle receipt baseline; not submitted. Check Eagle connection."),
+          archive:actionText("截图目录归档失败，尚未确认入库；详情见扩展工具栏。","Screenshot folder routing failed; check extension toolbar."),
+          connection:actionText("Eagle 连接或网络异常，尚未确认入库；详情见扩展工具栏。","Eagle connection failed; check extension toolbar."),
+          submit:actionText("截图提交结果未确认；请到 Eagle 查看，详情见扩展工具栏。","Screenshot submission not confirmed; check Eagle and toolbar."),
+          selection:actionText("原帖定位或测量失败，未提交；详情见扩展工具栏。","Post selection or measurement failed; not submitted. See toolbar."),
+          capture:actionText("浏览器原生截图失败，未提交；详情见扩展工具栏。","Native browser capture failed; not submitted. See toolbar."),
+          verification:actionText("截图区域或原帖状态核验失败，未提交；详情见扩展工具栏。","Capture region or post verification failed; not submitted. See toolbar."),
+          occluded:actionText("原帖有遮挡，请移开浮层再截图","Post is occluded; move overlays before capturing"),
+          transformed:actionText("原帖旋转或变形，未安全截图","Post transformed; capture not safe"),
+          top:actionText("请将原帖顶部及完整宽度移入可见范围","Show the post top and full width"),
+          clipped:actionText("原帖被裁切，请调整后重试","Post clipped; adjust view before retrying"),
+          geometry:actionText("原帖截图尺寸或缩放未核实，请查看扩展工具栏","Capture geometry unverified; see toolbar"),
+          "too-large":actionText("原帖过大，超出截图尺寸限制；未保存。","Post exceeds capture size limit; not saved."),
+          complex:actionText("页面内容过多，请刷新后再截图。","Page too complex; reload before capturing."),
+          changed:actionText("原帖位置或状态已变化，请重新截图。","Post position or state changed; capture again."),
+          "not-found":actionText("找不到原帖，请在帖子内容内右键截图。","Post not found; right-click its content."),
+          dialog:actionText("请关闭页面弹层或模态窗口后再截图。","Close overlays or dialogs before capture."),
+          permission:actionText("首次需在原帖内右键截图，或悬停按 Alt+Shift+S；扩展选项可启用单击截图。","First capture: right-click the post or hover and press Alt+Shift+S; enable direct capture in extension options."),
+          "inline-capture":actionText("相机截图未完成，请在原帖内右键重试；仍失败请查看扩展工具栏。","Camera capture incomplete; right-click the post, then check the toolbar if it still fails.")
+        };
+        // The token identifies the existing preview, not the failure reason.
+        // Preserve known safe diagnoses even after native PNG capture; otherwise
+        // a preflight/submit failure looks like an unexplained unconfirmed save.
+        const hint=safeReasons[message.reason]||(token&&token===nativeNoticeToken?
+          actionText("快照保存未确认；详情见扩展工具栏","Snapshot unconfirmed; see browser toolbar"):
+          actionText("原帖截图未完成；首次请右键截图，或悬停按 Alt+Shift+S；详情见扩展工具栏","Capture incomplete; right-click post or hover and press Alt+Shift+S; see toolbar"));
+        if(!nativeNoticeToken||token===nativeNoticeToken){
+          nativeToast(hint,{failed:true,token});
+          if(!nativePermissionHintShown&&["permission","inline-capture"].includes(message.reason)&&nativeToastEl?.isConnected){
+            // Only the first declined camera gesture gets an automatic
+            // hint. Later errors expose the same safe reason on hover/focus.
+            nativePermissionHintShown=true;nativeShowDiagnostic(nativeToastEl,{first:true});
+          }
+        }
+        return Promise.resolve(true);
+      }
+      if(message.kind==="native-measure"){
+        if(location.href!==message.expectedPage||!EaglePolicy.permittedPage(location.href))throw Error(actionText("页面已切换，请重新截图","Page changed; capture again"));
+        return measureNative(message.selection).catch(error=>({error:String(error?.message||error)}));
+      }
+      if(message.kind==="native-verify"){
+        if(nativeSelection?.token!==message.token)return Promise.resolve(false);
+        const error=nativeVerificationError(nativeSelection,message.capture);return Promise.resolve(error?{error}:true);
+      }
+      if(message.kind==="native-submit")return acceptNative(message).catch(error=>({ok:false,error:String(error?.message||error)}));
+    }catch(error){return Promise.resolve({error:String(error?.message||error)});}
+    return undefined;
+  });
