@@ -6,6 +6,7 @@
     const current = () => nativeMediaClickStill(clickRecord);
     const anchor = () => quoteScopeStatus.has(article) ? article : btn;
     let media = collectMedia(article);
+    if(nativePendingVideoGated(article,clickRecord.status)&&(!media.targets.length||media.targets.some(t=>t.type==="video"))){const reason=actionText("媒体有内容提示，请先在 X 内主动显示","Media warning: reveal it in X first");const gatedPreview=beginSavePreview(anchor(),article,[{type:"video",previewOnly:true,gated:true}],reason);gatedPreview.status(reason,2500,"failed");nativeReportPrivateError(reason);return;}
     let resolutionPreview = null;
     if (media.pending > 0 && !media.targets.length) {
       btn.classList.add("eagle-busy","eagle-waiting");

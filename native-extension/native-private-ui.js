@@ -137,6 +137,7 @@
   }
 
   async function nativeFinishSettings(commit){
+    if(nativeSettingsAutosave()&&!await EagleAdapter.flushPanel())return false;
     if(nativeSettingsPopup()){EagleSettingsPanel.close();return true;}
     if(nativeFramedPage()){
       if(!commit){EagleFrame.cancel();return true;}

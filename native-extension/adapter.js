@@ -21,6 +21,7 @@ const EagleAdapter = (() => {
   const ready = (panel?EagleSettingsPanel.ready:framed?Promise.resolve(EagleFrame.values()):browser.storage.local.get(null)).then(values => {for(const [key,value] of Object.entries(values))storage[key]=value;started=true;});
   browser.storage.onChanged.addListener((changes,area)=>{
     if(staged||area!=="local")return;
+    if(autoSettings&&panelPending.size)return;
     for(const [key,change] of Object.entries(changes)){
       if(change.newValue===undefined)delete storage[key];else storage[key]=change.newValue;
     }
@@ -33,8 +34,16 @@ const EagleAdapter = (() => {
     if(autoSettings){if(["authorFolderEnabled","authorRootId"].includes(key))return;persistPanel({[key]:value});return;}
     browser.storage.local.set({[key]:value}).catch(()=>console.warn("[Eagle] settings write failed"));
   }
-  function persistPanel(values){if(!autoSettings||panel&&!EagleSettingsPanel.active())return;try{const data=EagleMigration.validate(values);browser.storage.local.set(data).catch(()=>{const status=document.querySelector("#native-private-status");if(status)status.textContent="设置未保存，请重试。";});}catch{const status=document.querySelector("#native-private-status");if(status)status.textContent="该设置值无效。";}}
+  const panelPending=new Set(),panelVersions=new Map(),panelErrors=new Set();
+  function panelHint(){const hint=document.querySelector(".eagle-settings .hint")||document.querySelector("#native-private-status");if(hint)hint.textContent=panelErrors.size?"设置未保存，请重试该项":panelPending.size?"保存中…":"已自动保存";}
+  function persistPanel(values){if(!autoSettings||panel&&!EagleSettingsPanel.active())return;let data;try{data=EagleMigration.validate(values);}catch{Object.keys(values).forEach(k=>panelErrors.add(k));panelHint();return;}
+    const versions=Object.keys(data).map(k=>{const v=(panelVersions.get(k)||0)+1;panelVersions.set(k,v);return [k,v];});
+    let task;try{task=Promise.resolve(panel?EagleSettingsPanel.write(data):browser.runtime.sendMessage({kind:"native-settings-autosave",values:data}));}catch{task=Promise.resolve(false);}
+    const finished=task.catch(()=>false).then(ok=>{for(const [k,v] of versions)if(panelVersions.get(k)===v){if(ok===true)panelErrors.delete(k);else panelErrors.add(k);}}).finally(()=>{panelPending.delete(finished);panelHint();});
+    panelPending.add(finished);panelHint();
+  }
   function commitArchive(valid){if(!autoSettings)return;const enabled=storage.authorFolderEnabled===true,root=String(storage.authorRootId||"");if(enabled&&!valid)return;persistPanel({authorFolderEnabled:enabled,authorRootId:root});}
+  async function flushPanel(){while(panelPending.size)await Promise.allSettled([...panelPending]);return !panelErrors.size;}
   function subscribe(fn){
     consume=fn;
     for(const {text,kind} of pending.splice(0))fn(text,kind);
@@ -133,5 +142,5 @@ const EagleAdapter = (() => {
     }
   }
   for(const type of ["click","contextmenu","keydown","input","change","submit","pointerdown","pointerup"])document.addEventListener(type,guard,true);
-  return Object.freeze({ready,get,set,frameChanges:()=>({...draft}),commitArchive,request,subscribe,menu,lock});
+  return Object.freeze({ready,get,set,frameChanges:()=>({...draft}),commitArchive,flushPanel,request,subscribe,menu,lock});
 })();

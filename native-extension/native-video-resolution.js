@@ -34,6 +34,7 @@
   }
   function nativePendingVideoPreview(article){
     const status=getStatusInfo(article),own=n=>article.contains(n)&&!isInQuotedTweet(n,article)&&!isInForeignStatusCard(n,article,status?.id);
+    if(nativePendingVideoGated(article,status))return [{type:"video",previewOnly:true,gated:true}];
     const known=(postMediaById.get(status?.id)||[]).filter(e=>e.type==="video"),hints=Array.from(article.querySelectorAll("video, "+VIDEO_POSTER_SEL+", img, "+VIDEO_UI_SEL)).filter(n=>own(n)&&nativeVisibleVideoHint(n));
     const out=[],seen=new Set();
     for(const n of hints){
@@ -42,7 +43,7 @@
       const key=[...nativeVideoIds(n,own)][0]||n;if(seen.has(key))continue;seen.add(key);
       const ids=[...nativeVideoIds(n,own)],entry=known.find(e=>ids.includes(nativeVideoAssetId(e.poster||e.url)));out.push({type:"video",previewOnly:true,previewNode:n,previewPoster:n.getAttribute?.("poster")||entry?.poster||""});if(out.length>=3)break;
     }
-    return out.length?out:[{type:"video",previewOnly:true,previewPoster:known.length===1&&postMediaById.get(status?.id)?.complete===true?known[0].poster||"":""}];
+    return out.length?out:[{type:"video",previewOnly:true}];
   }
   function nativePendingVideoGated(article,status){
     return Array.from(article.querySelectorAll('[data-testid="mediaWarning"],[data-testid="contentWarning"],[data-testid="sensitiveMediaWarning"],[aria-label*="sensitive content" i]')).some(n=>!isInQuotedTweet(n,article)&&!isInForeignStatusCard(n,article,status?.id)&&nativeVisibleVideoHint(n));

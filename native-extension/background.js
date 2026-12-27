@@ -364,6 +364,7 @@ browser.runtime.onMessage.addListener((message,sender)=>{
       await browser.runtime.openOptionsPage();return true;
     }catch{return false;}})();
   }
+  if(message.kind==="native-settings-autosave"&&nativePrivateSender(sender)&&sender.url===nativePrivateURL()+"#settings")return nativeSettingsWrite(message.values);
   if(nativePrivateSender(sender))return nativePrivateMessage(message,sender);
   if(!contentSender(sender))return undefined;
   if(message.kind==="native-bind-capture-ack"){const r=nativeCaptureBindings.get(message.challenge);if(!r||r.documentId||sender.tab.id!==r.tabId||message.page!==r.page||!sameCaptureOrigin(sender.url,r.page)||typeof sender.documentId!=="string"||!sender.documentId)return false;r.documentId=sender.documentId;return true;}

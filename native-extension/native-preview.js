@@ -3,6 +3,7 @@
   function nativeSafeMediaFailure(value){
     const raw=String(value||"");
     const hint=actionText("；详情见扩展工具栏","; see extension toolbar");
+    if(/媒体有内容提示|Media warning|sensitive content/i.test(raw))return actionText("媒体有内容提示，请先在 X 内主动显示","Media warning: reveal it in X first")+hint;
     if(/library changed|库已切换|图库已切换/i.test(raw))return actionText("Eagle 库已切换，未确认保存","Eagle library changed; save unconfirmed")+hint;
     if(/folder|归档|目录|文件夹/i.test(raw))return actionText("归档或文件夹处理失败","Folder routing failed")+hint;
     if(/HTTP\s*429|rate.?limit|限流|暂停提交/i.test(raw))return actionText("Eagle 请求暂缓","Eagle request paused")+hint;
@@ -57,11 +58,14 @@
   function nativeAnnounceReceipt(text){let live=document.querySelector("#eagle-receipt-history");if(!live){live=el("div",null);live.id="eagle-receipt-history";live.setAttribute("role","status");live.setAttribute("aria-live","polite");live.style.cssText="position:fixed;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);pointer-events:none";document.body.append(live);}live.textContent=text;}
   function nativePumpReceipts(){
     if(nativeReceiptBlocked||nativeActiveReceipt||!customNotice())return;
-    const next=nativeTerminalQueue.shift();if(!next){if(Object.values(nativeReceiptOverflow).some(Boolean)){const {confirmed,failed,duplicate}=nativeReceiptOverflow;nativeAnnounceReceipt(actionText(`另有 ${confirmed} 项成功、${failed} 项失败、${duplicate} 项已存在。`,`Additional ${confirmed} saved, ${failed} failed, ${duplicate} existing.`));nativeReceiptOverflow={confirmed:0,failed:0,duplicate:0};}return;}
+    let next=nativeTerminalQueue.shift();if(!next){if(!Object.values(nativeReceiptOverflow).some(Boolean))return;const {confirmed,failed,duplicate}=nativeReceiptOverflow;nativeReceiptOverflow={confirmed:0,failed:0,duplicate:0};
+      const label=actionText(`另有 ${confirmed} 项成功 · ${failed} 项失败 · ${duplicate} 项已存在`,`Additional ${confirmed} saved · ${failed} failed · ${duplicate} existing`),box=el("div","eagle-save-preview eagle-terminal-receipt eagle-receipt-aggregate");box.dataset.receiptKind="aggregate";box.dataset.previewState="hint";box.setAttribute("role","status");box.setAttribute("aria-live","polite");box.style.cssText="width:max-content;max-width:min(284px,calc(100vw - 16px));white-space:normal;text-align:center;font-size:12px;line-height:1.4";box.textContent=label;next={node:box,record:{liveNode:box},state:"hint",label,duration:2500};
+    }
     nativeActiveReceipt=next;const box=next.node;document.body.append(box);box.classList.add("show");nativeLayoutPreview(box);nativePositionNotices();next.onShow?.(box);
     nativeReceiptTimer=setTimeout(()=>{if(nativeActiveReceipt!==next)return;box.remove();next.record.liveNode=null;nativeActiveReceipt=null;nativePositionNotices();nativePumpReceipts();},next.duration);
   }
-  function nativeSuspendReceipts(){clearTimeout(nativeReceiptBlockTimer);nativeReceiptBlocked=true;nativeReceiptBlockTimer=setTimeout(()=>{if(!nativeSelection||Date.now()>nativeSelection.expires){nativeSelection=null;nativeTransfer=null;nativeResumeReceipts();}},12000);if(nativeActiveReceipt){clearTimeout(nativeReceiptTimer);nativeActiveReceipt.node.remove();nativeTerminalQueue.unshift(nativeActiveReceipt);nativeActiveReceipt=null;}nativePositionNotices();}
+  function nativeSuspendReceipts(){clearTimeout(nativeReceiptBlockTimer);nativeReceiptBlocked=true;
+    const releaseExpired=()=>{if(!nativeReceiptBlocked)return;const until=nativeSelection?.expires||0;if(until>Date.now()){nativeReceiptBlockTimer=setTimeout(releaseExpired,Math.max(25,Math.min(12000,until-Date.now()+25)));return;}nativeSelection=null;nativeTransfer=null;nativeResumeReceipts();};nativeReceiptBlockTimer=setTimeout(releaseExpired,12000);if(nativeActiveReceipt){clearTimeout(nativeReceiptTimer);nativeActiveReceipt.node.remove();nativeTerminalQueue.unshift(nativeActiveReceipt);nativeActiveReceipt=null;}nativePositionNotices();}
   function nativeResumeReceipts(){clearTimeout(nativeReceiptBlockTimer);nativeReceiptBlocked=false;nativePumpReceipts();}
   function nativeClearQueuedReceipts(){clearTimeout(nativeReceiptTimer);if(nativeActiveReceipt){nativeActiveReceipt.node.remove();nativeActiveReceipt.record.liveNode=null;}nativeActiveReceipt=null;for(const r of nativeTerminalQueue){r.node.remove();r.record.liveNode=null;}nativeTerminalQueue.length=0;nativeReceiptOverflow={confirmed:0,failed:0,duplicate:0};}
   function nativeSetDerivedPreview(record,target){

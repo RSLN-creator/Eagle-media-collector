@@ -348,6 +348,7 @@
     if(r&&card){const left=Math.max(r.left,card.left),top=Math.max(r.top,card.top),right=Math.min(r.right,card.right),bottom=Math.min(r.bottom,card.bottom);if([left,top,right,bottom].every(Number.isFinite)&&right>left&&bottom>top)error.nativeRawOverlap={left,top,right,bottom};}
     return error;
   }
+  function nativeShadowRootState(node){try{if(typeof browser.dom?.openOrClosedShadowRoot==="function")return browser.dom.openOrClosedShadowRoot(node)===null?"none":"present";if("openOrClosedShadowRoot" in node)return node.openOrClosedShadowRoot===null?"none":"present";return "unknown";}catch{return "unknown";}}
   function nativeExternalOverlay(article,card){
     const nodes=document.querySelectorAll("body *");
     if(nodes.length>20000)throw Error(actionText("页面内容过多，请刷新后再截图","Page too complex; reload before capture"));
@@ -413,13 +414,13 @@
       // border-image outsets, reflected/text-stroked or replaced content
       // can paint beyond getBoundingClientRect even without a transform.
       // Do not use any such node to authorize trimming the original region.
-      const ordinary=n=>/^(?:DIV|SPAN|P|ARTICLE|SECTION|LI|HEADER|FOOTER|B|I|EM|STRONG|SMALL)$/i.test(n.tagName)&&n.namespaceURI==="http://www.w3.org/1999/xhtml"&&!n.shadowRoot;
+      const ordinary=n=>/^(?:DIV|SPAN|P|ARTICLE|SECTION|LI|HEADER|FOOTER|B|I|EM|STRONG|SMALL)$/i.test(n.tagName)&&n.namespaceURI==="http://www.w3.org/1999/xhtml"&&nativeShadowRootState(n)==="none";
       const clipped=v=>/^(?:hidden|clip|auto|scroll)$/.test(v||""),block=c=>/^(?:block|inline-block|flow-root|flex|inline-flex|grid|inline-grid|list-item)$/.test(c.display);
       const rootClips=block(css)&&clipped(css.overflowX)&&clipped(css.overflowY),subtree=node.querySelectorAll("*");
       let bounded=(code==="occluded-paint"||code==="occluded-background")&&!hasPseudo&&ordinary(node)&&subtree.length<=32&&(subtree.length===0||rootClips);
       const nonzero=v=>typeof v==="string"&&v.split(/\s+/).some(x=>{const n=parseFloat(x);return !Number.isFinite(n)||n!==0;});
       const expanded=(p,c)=>c.position==="fixed"||c.position==="sticky"||nativePaintTopLayer(p)||!nativeTranslationOnly(c)||c.filter&&c.filter!=="none"||c.backdropFilter&&c.backdropFilter!=="none"||c.boxShadow&&c.boxShadow!=="none"||c.outlineStyle&&c.outlineStyle!=="none"&&parseFloat(c.outlineWidth)>0||c.textShadow&&c.textShadow!=="none"||c.maskImage&&c.maskImage!=="none"||c.borderImageSource&&c.borderImageSource!=="none"||c.borderImageOutset&&nonzero(c.borderImageOutset)||c.webkitBoxReflect&&c.webkitBoxReflect!=="none"||c.webkitTextStrokeWidth&&nonzero(c.webkitTextStrokeWidth)||c.overflowClipMargin&&nonzero(c.overflowClipMargin)||c.clipPath&&c.clipPath!=="none";
-      for(let p=node;p&&bounded;p=p.parentElement)if(expanded(p,getComputedStyle(p)))bounded=false;
+      for(let p=node;p&&bounded;p=p.parentElement)if(expanded(p,getComputedStyle(p))||nativeShadowRootState(p)!=="none")bounded=false;
       // A genuinely clipped ordinary inline translation/decorative subtree
       // can have span children. Verify each cannot escape the root clip;
       // positioned/replaced/shadow/pseudo/top-layer/expanded paint stays
@@ -444,7 +445,7 @@
       if(hidden||clippedOutside(node))continue;
       const hasText=Array.from(node.childNodes).some(n=>n.nodeType===3&&n.textContent.trim());
       const pseudo=["::before","::after"].some(kind=>{const p=getComputedStyle(node,kind);return p.content&&p.content!=="none"&&p.content!=="normal"&&(p.content!=='""'||paint(p));});
-      const content=hasText||pseudo||structuralPaint(css)||/^(?:IMG|VIDEO|CANVAS|IFRAME|SVG|INPUT|TEXTAREA|BUTTON|SELECT|OBJECT|EMBED)$/i.test(node.tagName);
+      const content=hasText||pseudo||structuralPaint(css)||nativeShadowRootState(node)==="present"||/^(?:IMG|VIDEO|CANVAS|IFRAME|SVG|INPUT|TEXTAREA|BUTTON|SELECT|OBJECT|EMBED)$/i.test(node.tagName);
       const backgroundOnly=!content&&nonTransparent(css.backgroundColor);
       if(!content&&!backgroundOnly)continue;
       const l=Math.max(card.left,r.left,0),t=Math.max(card.top,r.top,0);
