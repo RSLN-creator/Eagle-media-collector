@@ -58,12 +58,13 @@ once("    collageFab.addEventListener(\"pointerenter\", (ev) => {\n      collage
 section("  function placeSavePreview(", "  function scheduleSavePreviewPosition(", read(path.join(src,"native-presentation.js"))+"\n");
 once('    const card1 = section("capture", "浏览与收藏", true);\n    const cardAppearance = section("display", "界面与通知");\n    const cardFolders = section("organize", "归档与标签");\n    const card2 = section("names", "命名与备注");','    const card1 = section("capture", "浏览收藏");\n    const cardAppearance = card1;\n    const cardFolders = section("organize", "通知归档");\n    const card2 = section("names", "标签命名");\n    const cardNotes = section("notes", "原文备注");');
 once('    addChoice(cardAppearance, "notificationMode",','    addChoice(cardFolders, "notificationMode",');
+once('if (!customNotice()) { hideSavePreview(0); hideButtonTip(); }','if (!customNotice()) { hideSavePreview(0); hideButtonTip(); nativeClearToast(); }');
 once('    addSwitch(card1, "autoOpen",','    addSwitch(cardFolders, "autoOpen",');
 once('    addSwitch(cardFolders, "authorTag",','    addSwitch(card2, "authorTag",');
 once('    addSwitch(card2, "originalAndTranslation",','    addSwitch(cardNotes, "originalAndTranslation",');
 once('      refreshPromotedVisibility();\n      applyPanelTheme(panel);','      refreshPromotedVisibility();\n      nativeApplyCameraSetting();\n      applyPanelTheme(panel);');
 once('      document.body.appendChild(savePreviewEl);','      document.body.appendChild(savePreviewEl);\n      savePreviewEl.addEventListener("transitionend",ev=>{if(ev.propertyName==="opacity")nativePositionNotices();});');
-section("  function showSavePreview(", "  function hideSavePreview(", read(path.join(src,"native-preview.js"))+"\n");
+section("  function showSavePreview(", "  function hideSavePreview(", read(path.join(src,"native-inline-preview.js"))+"\n"+read(path.join(src,"native-preview.js"))+"\n");
 once('      status(text, delay) {\n        if (token !== savePreviewSeq || !customNotice()) return;\n        updateSavePreview(text);','      status(text, delay, state="pending") {\n        if (token !== savePreviewSeq || !customNotice()) return;\n        updateSavePreview(text,state);');
 // Only explicit confirmed-asset callbacks get the check, never an accepted
 // request or a string that happens to contain the word "saved".
@@ -106,7 +107,6 @@ once('  function collectMedia(article) {', read(path.join(src,"native-video-exac
 once('    const gear = el("button", "eagle-bar-btn eagle-gear", GEAR_SVG);','    wrap.appendChild(nativeSnapshotButton(article));\n    const gear = el("button", "eagle-bar-btn eagle-gear", GEAR_SVG);');
 once('    if (!media || (!media.hasMedia && !hasQuote)) return;','    if (!media || (!media.hasMedia && !hasQuote && !nativeStatus(art))) return;');
 once('    document.addEventListener("keydown", handleCollageShortcut, true);','    document.addEventListener("keydown", handleCollageShortcut, true);\n    nativeTrackSelection();\n    nativeInstallFloatingActions();');
-once('  const CSS = `','  const CSS = `\n.eagle-native-toast{position:fixed;z-index:2147483000;bottom:22px;right:22px;display:flex;align-items:center;gap:12px;padding:8px 12px;border-radius:12px;background:#202327;color:#fff;font:13px/1.35 system-ui,sans-serif;max-width:min(480px,calc(100vw - 44px));box-shadow:0 2px 9px #0003}.eagle-native-toast-line{overflow-wrap:anywhere}.eagle-native-toast-open{font:inherit;border:0;padding:4px 7px;background:#fff;color:#202327;border-radius:6px;cursor:pointer;white-space:nowrap}.eagle-native-toast-error{background:#402b2b}');
 once('    const work = (typeof navigator !== "undefined" && navigator.locks?.request)\n      ? navigator.locks.request("eagle-author-folder:" + key, task) : task();','    const work=EagleAdapter.lock("author",library.identity,rootId,handle,task);');
 once('    const work=typeof navigator!=="undefined" && navigator.locks?.request\n      ? navigator.locks.request("eagle-quarter-folder:"+key,task) : task();','    const work=EagleAdapter.lock("archive",library.identity,parentId,quarter,task);');
 once('    const work=typeof navigator!=="undefined" && navigator.locks?.request ? navigator.locks.request("eagle-grouped-author:"+rootId+":"+handle,task) : Promise.resolve().then(task);','    const work=EagleAdapter.lock("grouped",library.identity,rootId,handle,task);');

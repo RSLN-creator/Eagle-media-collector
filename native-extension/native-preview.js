@@ -8,14 +8,26 @@
     const badge=row.querySelector(".eagle-sp-more");
     const gap=parseFloat(getComputedStyle(row).columnGap)||0;
     const maxRow=Math.min(284,Math.max(12,innerWidth-32));
-    const available=Math.max(1,maxRow-(badge?.getBoundingClientRect().width||0)-gap*(thumbs.length-1+Number(!!badge)));
-    const maxHeight=Math.max(24,Math.min(thumbs.length===1?88:76,innerHeight*.18));
-    const maxWidth=thumbs.length===1?available:Math.max(available/thumbs.length,available*.67);
+    const badgeW=badge?.getBoundingClientRect().width||0;
+    const maxHeight=box.dataset.nativeVisual==="generic"?32:Math.max(24,Math.min(thumbs.length===1?88:76,innerHeight*.18));
     const ratios=thumbs.map(t=>Number(t.dataset.nativeRatio)||1);
-    const widths=ratios.map(r=>Math.min(maxWidth,r*maxHeight));
-    const scale=Math.min(1,available/widths.reduce((a,b)=>a+b,0));
+    let overlap=badgeW/2,widths=[];
+    // Old 3.7.4 perched the count over the last thumbnail. Reserve only
+    // the outward part of that pill; for a very narrow final image keep
+    // at least half of it unobstructed and never cover the preceding image.
+    for(let i=0;i<5;i++){
+      const available=Math.max(1,maxRow-(badgeW-overlap)-gap*(thumbs.length-1));
+      const maxWidth=thumbs.length===1?available:Math.max(available/thumbs.length,available*.67);
+      const desired=ratios.map(r=>Math.min(maxWidth,r*maxHeight));
+      const scale=Math.min(1,available/desired.reduce((a,b)=>a+b,0));
+      widths=desired.map(w=>w*scale);
+      const allowed=Math.min(badgeW/2,widths[widths.length-1]/2);
+      if(Math.abs(overlap-allowed)<.01){overlap=allowed;break;}
+      overlap=allowed;
+    }
+    if(badge)badge.style.marginInlineStart=(-(overlap+gap)).toFixed(3)+"px";
     thumbs.forEach((thumb,i)=>{
-      const w=widths[i]*scale,h=w/ratios[i];
+      const w=widths[i],h=w/ratios[i];
       thumb.style.width=w.toFixed(3)+"px";thumb.style.height=h.toFixed(3)+"px";
     });
   }
@@ -37,6 +49,22 @@
     '<svg class="eagle-sp-check" viewBox="0 0 16 16" focusable="false"><path d="m3.5 8.3 3 3 6-6.3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>'+
     '<svg class="eagle-sp-cross" viewBox="0 0 16 16" focusable="false"><path d="m4.4 4.4 7.2 7.2m0-7.2-7.2 7.2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>'+
     '<svg class="eagle-sp-duplicate" viewBox="0 0 16 16" focusable="false"><rect x="5" y="2.5" width="8" height="8" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M10.5 11v1a1.5 1.5 0 0 1-1.5 1.5h-5A1.5 1.5 0 0 1 2.5 12V7A1.5 1.5 0 0 1 4 5.5h1" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>';
+  function nativePreviewFooter(box,label){
+    const footer=el("div","eagle-sp-footer");
+    const loader=el("div","eagle-sp-label eagle-sp-status");loader.setAttribute("aria-hidden","true");
+    const cue=el("span","eagle-sp-cue",NATIVE_PREVIEW_CUE);cue.setAttribute("aria-hidden","true");
+    footer.append(loader,cue);box.append(footer);
+    const announcement=el("span","eagle-sp-announcement");
+    announcement.textContent=label||actionText("正在保存","Saving");
+    box.append(announcement);cue.title=announcement.textContent;
+  }
+  function nativePreviewStatus(box,label,state){
+    const announcement=box.querySelector(".eagle-sp-announcement"),cue=box.querySelector(".eagle-sp-cue");
+    const message=label||actionText("正在保存","Saving");
+    if(announcement&&announcement.textContent!==message)announcement.textContent=message;
+    if(cue)cue.title=message;
+    box.dataset.previewState=["pending","confirmed","failed","duplicate","hint"].includes(state)?state:"pending";
+  }
   function showSavePreview(anchor, article, targets, label, ownerValid) {
     clearTimeout(savePreviewTimer);
     savePreviewSeq++;
@@ -49,7 +77,7 @@
     const models=previewModels(article,targets),thumbs=el("div","eagle-sp-thumbs");
     for(const model of models.slice(0,3)){
       const thumb=el("div","eagle-sp-thumb"+(models.length===1?" single":""));
-      if(!appendCachedPreview(thumb,model)){thumb.dataset.placeholder="true";thumb.textContent=model.type==="video"?"视频":"图片";}
+      if(!nativeAppendInlinePreview(thumb,model,article)){thumb.dataset.placeholder="true";thumb.textContent=model.type==="video"?"视频":"图片";}
       nativeRememberPreviewRatio(thumb,box);
       thumbs.append(thumb);
     }
@@ -58,22 +86,12 @@
     box.append(thumbs);
     const authors=uniq(targets.map(t=>t.sourceStatus?.handle).filter(Boolean));
     if(authors.length)box.append(el("div","eagle-sp-label eagle-sp-origin",escapeHtml(actionText("原始素材：","Original media: ")+authors.map(h=>"@"+h).join(" · "))));
-    const footer=el("div","eagle-sp-footer");
-    const loader=el("div","eagle-sp-label eagle-sp-status");loader.setAttribute("aria-hidden","true");
-    const cue=el("span","eagle-sp-cue",NATIVE_PREVIEW_CUE);cue.setAttribute("aria-hidden","true");
-    footer.append(loader,cue);box.append(footer);
-    const announcement=el("span","eagle-sp-announcement");
-    announcement.textContent=label||actionText("正在保存","Saving");
-    box.append(announcement);cue.title=announcement.textContent;
+    nativePreviewFooter(box,label);
     hideButtonTip();box.classList.add("show");placeSavePreview(savePreviewOwner);
   }
   function updateSavePreview(label,state="pending") {
     if(!savePreviewEl?.isConnected)return;
-    const box=savePreviewEl,announcement=box.querySelector(".eagle-sp-announcement"),cue=box.querySelector(".eagle-sp-cue");
-    const message=label||actionText("正在保存","Saving");
-    if(announcement&&announcement.textContent!==message)announcement.textContent=message;
-    if(cue)cue.title=message;
-    box.dataset.previewState=["pending","confirmed","failed","duplicate"].includes(state)?state:"pending";
+    nativePreviewStatus(savePreviewEl,label,state);
     // State changes alter only the fixed footer's visual contents, not its
     // size, badge, or thumbnail elements. The hidden status announces details.
     placeSavePreview(savePreviewOwner);

@@ -1,5 +1,5 @@
 /* Inserted inside shared collector's private closure, never page scope. */
-  let nativeSelection=null,nativeContext=null,nativeHover=null,nativeInlineIntent=null,nativeToastEl=null,nativeToastTimer=null;
+  let nativeSelection=null,nativeContext=null,nativeHover=null,nativeInlineIntent=null,nativeToastEl=null,nativeToastTimer=null,nativeNoticeToken=null;
   const NATIVE_CAMERA='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 5.5h4l1.35-2h4.3l1.35 2h4A2.5 2.5 0 0 1 22 8v11a2.5 2.5 0 0 1-2.5 2.5h-15A2.5 2.5 0 0 1 2 19V8a2.5 2.5 0 0 1 2.5-2.5Zm0 2a.5.5 0 0 0-.5.5v11c0 .28.22.5.5.5h15a.5.5 0 0 0 .5-.5V8a.5.5 0 0 0-.5-.5h-5.07l-1.35-2h-2.16l-1.35 2H4.5ZM12 9a4.5 4.5 0 1 1 0 9 4.5 4.5 0 0 1 0-9Zm0 2a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5Z"/></svg>';
   function nativeStatus(article){
     if(!article?.isConnected)return null;
@@ -43,25 +43,111 @@
     return null;
   }
   function nativeClearToast(){
-    clearTimeout(nativeToastTimer);nativeToastEl?.remove();nativeToastEl=null;nativePositionNotices();
+    clearTimeout(nativeToastTimer);nativeToastEl?.remove();nativeToastEl=null;nativeNoticeToken=null;nativePositionNotices();
   }
-  function nativeToast(text,{failed=false,item=null,folder="",duration=6500,detail=""}={}){
-    nativeClearToast();
-    if(!document.body)return;
-    const node=el("div","eagle-native-toast");
+  function nativeSnapshotNoticeBox(text,visual="generic",ratio=1){
+    const node=el("div","eagle-save-preview eagle-native-toast show");
     node.setAttribute("role","status");node.setAttribute("aria-live","polite");
-    node.dataset.nativeState=failed?"error":item?"receipt":"pending";
-    if(failed)node.classList.add("eagle-native-toast-error");
-    const line=el("span","eagle-native-toast-line");line.textContent=text+(folder?" · "+folder:"");node.append(line);
-    if(detail){line.title=detail;}
-    if(item?.id){
+    node.dataset.nativeVisual=visual;
+    const row=el("div","eagle-sp-thumbs"),thumb=el("div","eagle-sp-thumb single");
+    thumb.dataset.nativeRatio=String(ratio);
+    const icon=el("span","eagle-native-generic-icon",NATIVE_CAMERA);icon.setAttribute("aria-hidden","true");thumb.append(icon);row.append(thumb);node.append(row);
+    nativePreviewFooter(node,text);document.body.append(node);nativeToastEl=node;
+    hideButtonTip();nativeLayoutPreview(node);nativePositionNotices();
+    return node;
+  }
+  async function nativePaintSnapshotThumb(data,box,token,dimensions){
+    // The source is the verified native PNG already held in the isolated
+    // extension context. Decode it here (no request, URL or page serialization).
+    // Only a <=220px visual derivative is ever attached to a closed shadow.
+    // The raw PNG submitted to Eagle is untouched; the closed shadow is not
+    // relied upon as the sole privacy boundary.
+    const [w,h]=dimensions,ratio=Math.min(1,220/Math.max(w,h));
+    const size=[Math.max(1,Math.round(w*ratio)),Math.max(1,Math.round(h*ratio))];
+    let bitmap;
+    try{
+      await new Promise(resolve=>setTimeout(resolve,0));
+      if(nativeNoticeToken!==token||nativeToastEl!==box||!box.isConnected)return;
+      const raw=data.slice("data:image/png;base64,".length);
+      let bytes;
+      if(typeof Uint8Array.fromBase64==="function")bytes=Uint8Array.fromBase64(raw);
+      else{
+        const padding=raw.endsWith("==")?2:raw.endsWith("=")?1:0;
+        bytes=new Uint8Array(raw.length/4*3-padding);
+        let position=0;
+        for(let i=0;i<raw.length;i+=65536){
+          const chunk=atob(raw.slice(i,i+65536));
+          for(let j=0;j<chunk.length;j++)bytes[position++]=chunk.charCodeAt(j);
+        }
+      }
+      bitmap=await createImageBitmap(new Blob([bytes],{type:"image/png"}),{resizeWidth:size[0],resizeHeight:size[1],resizeQuality:"high"});
+      if(nativeNoticeToken!==token||nativeToastEl!==box||!box.isConnected)return;
+      const canvas=document.createElement("canvas");canvas.width=size[0];canvas.height=size[1];
+      const ctx=canvas.getContext("2d");if(!ctx)return;
+      ctx.drawImage(bitmap,0,0,size[0],size[1]);
+      canvas.style.cssText="display:block;width:100%;height:100%;object-fit:contain;pointer-events:none";
+      const host=el("span","eagle-native-snapshot-pixels");host.setAttribute("aria-hidden","true");
+      host.attachShadow({mode:"closed"}).append(canvas);
+      box.querySelector(".eagle-sp-thumb")?.replaceChildren(host);
+      box.dataset.nativeVisual="pixels";
+    }catch{/* Genuine capture still submits if only its small preview cannot decode. */}
+    finally{try{bitmap?.close();}catch{}}
+  }
+  function nativeStartSnapshotNotice(token,data){
+    nativeClearToast();nativeNoticeToken=token;
+    if(!document.body||!customNotice())return;
+    const dimensions=EaglePolicy.pngDimensions(data);
+    const text=actionText("正在保存原帖快照","Saving post screenshot");
+    const box=nativeSnapshotNoticeBox(text,"capture",dimensions[0]/dimensions[1]);
+    box.dataset.nativeState="pending";nativePreviewStatus(box,text,"pending");
+    nativePaintSnapshotThumb(data,box,token,dimensions);
+  }
+  function nativeExpireToast(node,duration){
+    clearTimeout(nativeToastTimer);
+    if(!(duration>0))return;
+    const expire=()=>{
+      if(nativeToastEl!==node)return;
+      // Give a keyboard user who has focused the Open shortcut time to act.
+      if(node.contains(document.activeElement)){node.addEventListener("focusout",()=>{if(nativeToastEl===node)nativeToastTimer=setTimeout(expire,duration);},{once:true});return;}
+      nativeClearToast();
+    };
+    nativeToastTimer=setTimeout(expire,duration);
+  }
+  function nativeOpenSnapshotItem(id,expectedEpoch){
+    if(!id||library.epoch!==expectedEpoch)return;
+    // Do not create the legacy hidden anchor containing a private item ID
+    // in page DOM. The explicit click navigates directly to the Eagle
+    // external protocol from the isolated extension context.
+    try{window.location.assign("eagle://item/"+encodeURIComponent(String(id)));}catch{}
+  }
+  function nativeToast(text,{failed=false,itemId=null,epoch=null,token=null,duration=6500}={}){
+    if(!customNotice()){nativeClearToast();return;}
+    if(!document.body)return;
+    // A late receipt from a previous capture may still update the browser
+    // toolbar, but must not replace a newer card or its actual pixels.
+    if(token&&nativeNoticeToken&&token!==nativeNoticeToken)return;
+    let node=token&&token===nativeNoticeToken?nativeToastEl:null;
+    if(!node?.isConnected){
+      nativeClearToast();nativeNoticeToken=token;node=nativeSnapshotNoticeBox(text);
+    }
+    node.dataset.nativeState=failed?"error":itemId?"receipt":"pending";
+    nativePreviewStatus(node,text,failed?"failed":itemId?"confirmed":token?"pending":"hint");
+    if(itemId&&!failed&&!node.querySelector(".eagle-native-toast-open")){
+      // Item ID stays in this isolated closure; neither it nor its private
+      // folder path/filename is written into a data attribute, title or DOM.
       const open=el("button","eagle-native-toast-open");
-      open.type="button";open.textContent=actionText("打开","Open");open.title=String(item.name||"");
-      open.addEventListener("click",ev=>{if(!ev.isTrusted)return;ev.preventDefault();ev.stopPropagation();openEagleItem(item.id);});
+      open.type="button";open.setAttribute("aria-label",actionText("在 Eagle 中打开此快照","Open this screenshot in Eagle"));
+      open.title=actionText("点击在 Eagle 中打开 · 目录与详情见扩展工具栏","Open in Eagle · Folder and details in browser toolbar");
+      open.addEventListener("click",async ev=>{
+        if(!ev.isTrusted||nativeToastEl!==node)return;ev.preventDefault();ev.stopPropagation();
+        try{
+          await ensureCurrentLibrary();
+          nativeOpenSnapshotItem(itemId,epoch);
+        }catch{}
+      });
       node.append(open);
     }
-    document.body.append(node);nativeToastEl=node;hideButtonTip();nativePositionNotices();
-    nativeToastTimer=setTimeout(()=>{if(nativeToastEl===node)nativeClearToast();},duration);
+    hideButtonTip();nativePositionNotices();nativeExpireToast(node,duration);
   }
   function nativeClearOwnOverlays(){
     // Only our own temporary tooltips, previews and floating media controls.
@@ -286,8 +372,12 @@
     return String(message||"提交失败")+actionText(" · 入库未确认，已确认目录保留："," · Import unconfirmed, folder retained: ")+path;
   }
   function nativeTerminal(token,state,text,opts){
-    nativeToast(text,opts);
-    browser.runtime.sendMessage({kind:"native-terminal",token,state,text:String(text).slice(0,160)}).catch(()=>{});
+    const {folder="",detail="",source="",item,epoch}=opts||{};
+    if(token===nativeNoticeToken)try{nativeToast(text,{token,failed:state!=="receipt",itemId:item?.id,epoch,duration:opts?.duration||6500});}catch{}
+    // Detailed receipt is visible only in the browser extension's private
+    // toolbar title. Do not expose its library folder/name to the X DOM.
+    const privateText=[text,folder,detail,source].filter(Boolean).join(" · ");
+    browser.runtime.sendMessage({kind:"native-terminal",token,state,text:String(privateText).slice(0,500)}).catch(()=>{});
   }
   async function nativeReceipt(token,item,expectedFolder,expectedEpoch,status,autoOpen=false){
     let record=item;
@@ -310,8 +400,8 @@
     }
     if(library.epoch!==expectedEpoch){nativeTerminal(token,"unconfirmed",actionText("Eagle 库已切换，原快照待确认","Eagle library changed; previous screenshot unconfirmed"),{failed:true});return;}
     const mismatch=!!expectedFolder&&!!ids&&!ids.includes(expectedFolder)&&!ids.map(String).includes(String(expectedFolder));
-    nativeTerminal(token,"receipt",mismatch?actionText("快照已入库（目录与设置不同）","Snapshot saved (different folder)"):actionText("快照已入库","Snapshot saved"),{item:{id:record.id,name:record.name},folder,detail:record.name,duration:7500});
-    if(autoOpen)setTimeout(()=>openEagleItem(record.id),300);
+    nativeTerminal(token,"receipt",mismatch?actionText("快照已入库（目录与设置不同）","Snapshot saved (different folder)"):actionText("快照已入库","Snapshot saved"),{item:{id:record.id,name:record.name},folder,detail:record.name,source:status.url,epoch:expectedEpoch,duration:7500});
+    if(autoOpen)setTimeout(()=>nativeOpenSnapshotItem(record.id,expectedEpoch),300);
   }
   async function submitNativeSnapshot(selection,target,name,extra){
     const {token,status,article,clickEpoch}=selection,key=status.id;
@@ -329,7 +419,7 @@
       const entry={type:"image",url:target.url,name,snapshot:true,item:null,error:null};
       const result=await submitOne(target.url,name,{...route,snapshot:true},null);
       if(!result.started)throw Error(result.error||actionText("Eagle 未接受截图","Eagle did not accept screenshot"));
-      nativeToast(actionText("快照入库中…","Screenshot importing…"),{duration:2000});
+      if(token===nativeNoticeToken)try{nativeToast(actionText("快照入库中…","Screenshot importing…"),{token,duration:0});}catch{}
       const resolved=items=>{finish();nativeReceipt(token,items[0]?.item,route.folderId||"",clickEpoch,status,!!route.autoOpen).catch(()=>nativeTerminal(token,"unconfirmed",actionText("快照入库待核实","Snapshot receipt unconfirmed"),{failed:true}));};
       const timeout=()=>{finish();nativeTerminal(token,"unconfirmed",actionText("Eagle 已接收，入库尚未确认","Eagle accepted, receipt not confirmed"),{failed:true});};
       const track=()=>trackPendingSaveEntries([entry],status,excluded,resolved,timeout);
@@ -348,8 +438,12 @@
     const extra={...options,mediaSource:status,authorProfile:profile,publishedAt:published.value,libraryEpoch:clickEpoch,
       annotation:["原帖快照 / Native post screenshot","Captured: "+capturedAt,"Source: "+status.url,"Published: "+(published.value||"Unknown")].join("\n")};
     snapshotJobs.add(key);
-    try{return await submitNativeSnapshot(selection,target,name,extra);}
-    finally{snapshotJobs.delete(key);}
+    try{
+      // A preview rendering error must never block the already validated
+      // PNG transaction or leak the per-post in-flight marker.
+      try{nativeStartSnapshotNotice(selection.token,message.data);}catch{}
+      return await submitNativeSnapshot(selection,target,name,extra);
+    }finally{snapshotJobs.delete(key);}
   }
   function explainNativeSnapshot(){
     nativeToast(actionText("右键原帖直接截图；或悬停后按 Alt+Shift+S","Right-click post or hover and press Alt+Shift+S"),{duration:5500});
@@ -358,7 +452,17 @@
     if(sender.id!==browser.runtime.id||sender.tab)return undefined;
     try{
       if(message.kind==="native-settings"){openSettingsPanel(collectPostArticles()[0]||null);return Promise.resolve(true);}
-      if(message.kind==="native-error"){nativeSelection=null;nativeInlineIntent=null;nativeToast(String(message.text||"截图失败"),{failed:true});return Promise.resolve(true);}
+      if(message.kind==="native-error"){
+        nativeSelection=null;nativeInlineIntent=null;
+        const token=typeof message.token==="string"?message.token:null;
+        // Background retains the precise reason in the toolbar. Only a
+        // generic actionable description enters the X page (no folder paths).
+        const hint=token&&token===nativeNoticeToken?
+          actionText("快照保存未确认；详情见扩展工具栏","Snapshot unconfirmed; see browser toolbar"):
+          actionText("原帖截图未完成；首次请右键截图，或悬停按 Alt+Shift+S；详情见扩展工具栏","Capture incomplete; right-click post or hover and press Alt+Shift+S; see toolbar");
+        if(!nativeNoticeToken||token===nativeNoticeToken)nativeToast(hint,{failed:true,token});
+        return Promise.resolve(true);
+      }
       if(message.kind==="native-measure"){
         if(location.href!==message.expectedPage||!EaglePolicy.permittedPage(location.href))throw Error(actionText("页面已切换，请重新截图","Page changed; capture again"));
         return measureNative(message.selection).catch(error=>({error:String(error?.message||error)}));

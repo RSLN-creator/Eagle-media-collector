@@ -64,8 +64,8 @@ async function activeUnchanged(tab){
 async function badge(tabId,text,title){
   try{await browser.action.setBadgeText({tabId,text});await browser.action.setTitle({tabId,title});}catch{}
 }
-async function notify(tab,text){
-  try{await browser.tabs.sendMessage(tab.id,{kind:"native-error",text},{frameId:0});}catch{}
+async function notify(tab,text,token=null){
+  try{await browser.tabs.sendMessage(tab.id,{kind:"native-error",token},{frameId:0});}catch{}
   await badge(tab.id,"!",text);
 }
 async function captureSnapshot(tab,selection){
@@ -124,7 +124,7 @@ async function captureSnapshot(tab,selection){
   }catch(error){
     if(token)pendingReceipts.delete(token);
     const text=String(error?.message||"原生截图失败，请重新尝试").slice(0,240);
-    await notify(tab,text);return {error:text};
+    await notify(tab,text,token||null);return {error:text};
   }finally{
     captures.delete(tab.id);
     browser.tabs.onActivated.removeListener(activate);
@@ -146,8 +146,8 @@ browser.runtime.onMessage.addListener((message,sender)=>{
     if(!record||record.tabId!==sender.tab.id)return undefined;
     pendingReceipts.delete(message.token);record.state=message.state;
     if(latestByTab.get(record.tabId)===message.token){
-      badge(record.tabId,message.state==="receipt"?"✓":"?",String(message.text||"快照状态").slice(0,160));
-      if(message.state==="receipt")setTimeout(()=>{if(latestByTab.get(record.tabId)===message.token){latestByTab.delete(record.tabId);badge(record.tabId,"","Eagle X Collector — 保存选中原帖截图");}},7000);
+      badge(record.tabId,message.state==="receipt"?"✓":"?",String(message.text||"快照状态").slice(0,500));
+      if(message.state==="receipt")setTimeout(()=>{if(latestByTab.get(record.tabId)===message.token){latestByTab.delete(record.tabId);browser.action.setBadgeText({tabId:record.tabId,text:""}).catch(()=>{});}},7000);
     }
     return Promise.resolve(true);
   }

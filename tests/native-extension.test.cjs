@@ -5,7 +5,7 @@ function get(url,extra={}){return P.request({method:"GET",url,...extra})}
 function post(path,payload){return P.request({method:"POST",url:"http://localhost:41595"+path,data:JSON.stringify(payload)})}
 test("native permission scope and request allowlist",()=>{
   const manifest=JSON.parse(fs.readFileSync(path.join(ext,"manifest.json"),"utf8"));
-  assert.equal(manifest.version,"4.0.5");
+  assert.equal(manifest.version,"4.0.6");
   assert.equal(manifest.manifest_version,3);
   assert.equal(manifest.browser_specific_settings.gecko.strict_min_version,"128.0");
   assert.ok(manifest.permissions.includes("activeTab"));
@@ -128,7 +128,7 @@ test("native snapshot direct dispatch confirms baseline and does not claim accep
     const selection={token:"t",article:{},status:{id:"101",url:"https://x.com/fixture/status/101"},profile:{handle:"fixture"},published:{value:"2026-01-02"},capturedAt:"2026-01-03T00:00:00Z",clickEpoch:1,options:{askCategory:true}};
     const ctx={nativeSelection:selection,nativeMatch:()=>true,EaglePolicy:{checkImage(){}},snapshotJobs:new Set(),snapshotPending:new Set(),
       snapshotFileName:()=>"name",nativeDirectRoute:async()=>({folderId:"route"}),ensureCurrentLibrary:async()=>{},library:{epoch},actionText:(a)=>a,
-      snapshotReceiptKeys:async()=>baseline?new Set():null,nativeToast(){},nativeRouteFailure:(message)=>message,submitOne:async()=>{submits++;return {started:accepted,error:accepted?null:"fixture rejected"};},
+      snapshotReceiptKeys:async()=>baseline?new Set():null,nativeToast(){},nativeNoticeToken:"t",nativeStartSnapshotNotice(){},nativeRouteFailure:(message)=>message,submitOne:async()=>{submits++;return {started:accepted,error:accepted?null:"fixture rejected"};},
       nativeReceipt:async()=>{receipts++},nativeTerminal:(...v)=>terminal.push(v),
       confirmAll:async entries=>{if(receipt)entries[0].item={id:"actual",ext:"png"};},trackPendingSaveEntries(){}};
     vm.createContext(ctx);vm.runInContext(fn+"\nthis.accept=acceptNative;",ctx);
@@ -183,4 +183,27 @@ test("compact media terminal never marks accepted, partial, duplicate or obsolet
   assert.equal(run([newItem],1,{pending:1}).state,"failed");
   assert.equal(run([newItem],1,{},"",6).state,"failed");
   assert.equal(run([{item:{}}]).state,"failed");
+});
+
+test("native inline progress crop respects fit/position, clips only real tile, never distorts source",()=>{
+  const vm=require("node:vm"),src=fs.readFileSync(path.join(ext,"native-inline-preview.js"),"utf8");
+  const ctx={};vm.createContext(ctx);vm.runInContext(src+"\nthis.crop=nativeInlineCrop;",ctx);
+  const frame={left:0,top:0,right:82,bottom:60};
+  function crop(w,h,fit,position,clip=frame){return {...ctx.crop({width:w,height:h},frame,clip,fit,position)}}
+  const top=crop(200,800,"cover","50% 0%");assert.equal(top.x,0);assert.equal(top.y,0);assert.equal(top.width,200);assert.ok(Math.abs(top.height-60/.41)<.001);
+  const right=crop(800,200,"cover","100% 50%");assert.ok(Math.abs(right.x+right.width-800)<.001);assert.equal(right.y,0);assert.equal(right.height,200);
+  const centered=crop(480,480,"cover","50% 50%",{left:10,top:0,right:70,bottom:60});assert.ok(Math.abs(centered.width/centered.height-1)<.001);
+  const contained=crop(200,800,"contain","50% 50%");assert.ok(Math.abs(contained.width-200)<.001);assert.ok(Math.abs(contained.height-800)<.001);
+  const unknown=ctx.crop({width:200,height:800},frame,frame,"cover","left 1px top 1px");assert.equal(unknown,null);
+});
+test("snapshot full private receipt only reaches browser action and serialized visual state stays generic",()=>{
+ const vm=require("node:vm"),src=fs.readFileSync(path.join(ext,"native-snapshot.js"),"utf8");
+ const part=src.slice(src.indexOf("  function nativeTerminal("),src.indexOf("  async function nativeReceipt("));
+ const msgs=[],cards=[],ctx={nativeNoticeToken:"latest",nativeToast:(...v)=>cards.push(v),browser:{runtime:{sendMessage:m=>{msgs.push(m);return Promise.resolve();}}}};
+ vm.createContext(ctx);vm.runInContext(part+"\nthis.terminal=nativeTerminal;",ctx);
+ ctx.terminal("latest","receipt","快照已入库",{folder:"private folder",detail:"file name",source:"https://x.com/a/status/1",item:{id:"private item"},epoch:1});
+ assert.equal(cards.length,1);assert.equal(cards[0][0],"快照已入库");assert.ok(!("folder" in cards[0][1]));assert.ok(!("detail" in cards[0][1]));
+ assert.ok(msgs[0].text.includes("private folder")&&msgs[0].text.includes("file name"));
+ ctx.terminal("older","receipt","older receipt",{folder:"other folder"});assert.equal(cards.length,1);assert.equal(msgs.length,2);
+ assert.ok(!src.includes('nativeToast(text,opts)'));assert.ok(src.includes('window.location.assign("eagle://item/"+encodeURIComponent(String(id)))'));
 });

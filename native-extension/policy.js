@@ -110,6 +110,6 @@ const EaglePolicy = (() => {
       throw Error("原帖截图尺寸不符（预期约 "+Math.round(expectedW)+"×"+Math.round(expectedH)+"，实际 "+w+"×"+h+"），未保存。请恢复浏览器缩放到 100% 后重试。");
     return true;
   }
-  return Object.freeze({PAGE_HOSTS,API_ORIGIN,FIXTURE_ORIGIN,permittedPage,request,media,source,geometry,captureOptions,checkImage,lockKey,RESPONSE_LIMIT});
+  return Object.freeze({PAGE_HOSTS,API_ORIGIN,FIXTURE_ORIGIN,permittedPage,request,media,source,geometry,captureOptions,pngDimensions,checkImage,lockKey,RESPONSE_LIMIT});
 })();
 if(typeof module!=="undefined")module.exports=EaglePolicy;

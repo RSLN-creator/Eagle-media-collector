@@ -1,7 +1,7 @@
   // One consistent fixed notice position. A concurrent independent receipt or
   // failed detached collage is stacked above it, never on top of another box.
   function nativeVisibleNotices(){
-    const preview=document.querySelector(".eagle-save-preview");
+    const preview=document.querySelector(".eagle-save-preview:not(.eagle-native-toast)");
     const previewVisible=preview&&(preview.classList.contains("show")||
       getComputedStyle(preview).visibility==="visible"&&Number(getComputedStyle(preview).opacity)>.01);
     return [previewVisible?preview:null,document.querySelector(".eagle-native-toast"),
@@ -10,6 +10,7 @@
   function nativePositionNotices(){
     let offset=0;
     for(const box of nativeVisibleNotices()){
+      if(box.classList.contains("eagle-native-toast"))nativeLayoutPreview(box);
       box.style.setProperty("--eagle-notice-offset",offset+"px");
       offset+=box.getBoundingClientRect().height+8;
     }

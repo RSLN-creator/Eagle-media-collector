@@ -2,11 +2,7 @@
    restrained settings groups. Keep the stable userscript unmodified. */
 .eagle-save-preview,.eagle-native-toast,.eagle-collage-result.show-error{
   left:50%;right:auto;top:auto;
-  bottom:calc(15vh + var(--eagle-notice-offset,0px));
-  bottom:calc(15dvh + var(--eagle-notice-offset,0px));
   transform:translateX(-50%);box-sizing:border-box;
-}
-.eagle-save-preview,.eagle-collage-result.show-error{
   bottom:calc(5vh + var(--eagle-notice-offset,0px));
   bottom:calc(5dvh + var(--eagle-notice-offset,0px));
 }
@@ -17,7 +13,16 @@
 }
 .eagle-save-preview.show{transform:translate(-50%,0);transition-delay:0s;}
 @media (prefers-reduced-motion:reduce){.eagle-save-preview,.eagle-save-preview.show{transition:none;transform:translateX(-50%);}}
-.eagle-native-toast{width:max-content;max-width:min(480px,calc(100vw - 32px));}
+.eagle-native-toast{min-width:40px;}
+.eagle-native-toast-open{
+  position:absolute;inset:0;pointer-events:auto;cursor:pointer;
+  border:0;background:transparent;border-radius:12px;padding:0;
+}
+.eagle-native-toast-open:focus-visible{outline:2px solid #1d9bf0;outline-offset:2px;}
+.eagle-native-generic-icon{display:grid;place-items:center;width:100%;height:100%;color:#9fb0bf;}
+.eagle-native-generic-icon svg{width:20px;height:20px;fill:currentColor;}
+.eagle-native-snapshot-pixels{display:block;width:100%;height:100%;overflow:hidden;}
+
 .eagle-sp-thumbs{gap:2px;flex-wrap:nowrap;min-height:0;padding:0;}
 .eagle-sp-thumb,.eagle-sp-thumb.single{
   box-sizing:border-box;padding:0;flex:0 0 auto;min-width:0;width:58px;height:58px;
