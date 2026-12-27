@@ -2,7 +2,7 @@
 // @name         Save Twitter/X Media to Eagle
 // @name:zh-CN   Twitter/X 媒体收藏到 Eagle
 // @namespace    https://github.com/Frostleaf0929/Eagle-media-collector
-// @version      3.7.0
+// @version      3.7.1
 // @description  Add an Eagle button to the tweet action bar: one click saves the original video/images into Eagle. Visual settings panel, custom filename template with sequence numbers, optional categorize dialog, jump-to-Eagle links.
 // @description:zh-CN  在推文操作栏加 Eagle 按钮，一键把原视频/原图存进 Eagle；可视化设置面板、自定义文件名与序号、可选分类面板、可跳转 Eagle
 // @author       Frostleaf0929
@@ -78,7 +78,7 @@
     originalAndTranslation: true,
     // Panel appearance. Independent from the browser/X theme; default light.
     darkMode: false,
-    hidePromoted: false,
+    hidePromoted: true, // Fallback only. getCfg always respects a stored false.
     notificationMode: "both", // v3.6.x always requested both native and custom notices
     actionLanguage: "zh-CN",
     authorTag: false,
@@ -1874,7 +1874,7 @@
   /* =========================== 6. Styles =========================== */
 
   const CSS = `
-.eagle-bar-wrap{ display:inline-flex; align-items:center; justify-content:flex-start; flex:0 0 auto; align-self:center; height:var(--eagle-slot-h,31px); width:var(--eagle-run-width,auto); line-height:0; margin:0; padding:0; gap:0; overflow:visible; }
+.eagle-bar-wrap{ display:inline-flex; align-items:center; justify-content:flex-start; flex:0 0 auto; align-self:center; height:var(--eagle-slot-h,31px); width:auto; line-height:0; margin:0; padding:0; gap:0; overflow:visible; }
 /* Grok may sit ~6px high because its link/button uses inline baseline alignment.
    Only touch action rows that contain an Eagle wrapper; center that Grok control
    without changing sizes, spacing, or other icons. */
@@ -1896,7 +1896,9 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
   transition:color .15s;
   -webkit-tap-highlight-color:transparent;
 }
-.eagle-bar-btn + .eagle-bar-btn{ margin-left:var(--eagle-gap,0px); }
+.eagle-bar-wrap[data-eagle-flow="flex"]{ display:contents; }
+.eagle-bar-wrap[data-eagle-flow="flex"] > .eagle-bar-btn{ align-self:center; }
+.eagle-bar-wrap[data-eagle-packed] > .eagle-bar-btn:first-child{ margin-inline-start:var(--eagle-leading,0px); }
 .eagle-bar-btn::before{
   content:""; position:absolute; left:50%; top:50%;
   width:var(--eagle-ring-size,var(--eagle-slot-w,31px)); height:var(--eagle-ring-size,var(--eagle-slot-w,31px));
@@ -1917,19 +1919,19 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
 .eagle-bar-btn:hover.eagle-checking{ color:var(--x-fg-brand,#1D9BF0); }
 .eagle-tip-bubble{
   position:fixed; z-index:2147483600; pointer-events:none; opacity:0;
-  transform:translateY(-2px); transition:opacity .12s ease,transform .12s ease;
+  transition:opacity .12s ease;
   width:max-content; max-width:min(260px,calc(100vw - 16px));
   padding:calc(var(--spacing,4px) * 1) calc(var(--spacing,4px) * 2);
   border-radius:999px;
-  background:var(--x-tooltip-bg,#0f1419); color:var(--x-tooltip-fg,#fff);
+  background:var(--x-tooltip-bg,#303030); color:var(--x-tooltip-fg,#fff);
   font-family:var(--x-font-sans,TwitterChirp,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif);
-  font-weight:500;
-  font-size:calc(11px * var(--x-font-scale,1));
-  line-height:calc(16px * var(--x-font-scale,1));
+  font-weight:400;
+  font-size:calc(13px * var(--x-font-scale,1));
+  line-height:calc(18px * var(--x-font-scale,1));
   white-space:normal; overflow-wrap:anywhere; text-align:center;
-  box-shadow:0 2px 8px rgba(0,0,0,.18);
+  box-shadow:0 2px 6px rgba(0,0,0,.12);
 }
-.eagle-tip-bubble.show{ opacity:1; transform:translateY(0); }
+.eagle-tip-bubble.show{ opacity:1; }
 
 /* ===== Panels: category dialog keeps Eagle's light card; settings uses XDS tokens =====
    Use the maximum 32-bit z-index and !important on key overrides.
@@ -2021,6 +2023,10 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
 .eagle-settings .eagle-panel-head svg{ width:22px; height:22px; flex:0 0 auto; color:var(--x-fg-primary,#0f1419); }
 .eagle-settings .eagle-panel-body{ display:flex; flex-direction:column; gap:calc(var(--spacing,4px) * 3); padding:calc(var(--spacing,4px) * 2) calc(var(--spacing,4px) * 6) calc(var(--spacing,4px) * 5); }
 .eagle-settings .eagle-card{ margin:0; padding:calc(var(--spacing,4px) * 4); border:1px solid var(--x-border-divider,rgba(128,128,128,.22)); border-radius:12px; background:transparent; }
+.eagle-settings .eagle-settings-group{ padding:0; }
+.eagle-section-title{ cursor:pointer; padding:12px 14px; font:600 14px/20px var(--x-font-sans,system-ui,sans-serif); }
+.eagle-section-title:focus-visible{ outline:2px solid #1d9bf0; outline-offset:-3px; border-radius:11px; }
+.eagle-section-content{ padding:0 14px 12px; }
 .eagle-settings .eagle-card-title{ margin:0 0 calc(var(--spacing,4px) * 2); font-size:13px; line-height:18px; font-weight:700; color:var(--x-fg-secondary,#536471); }
 .eagle-settings .eagle-seg{ gap:calc(var(--spacing,4px) * 2); }
 .eagle-settings .eagle-seg-item{ gap:calc(var(--spacing,4px) * 2); padding:calc(var(--spacing,4px) * 3) calc(var(--spacing,4px) * 2); border:1px solid var(--x-border-hover,rgba(128,128,128,.28)); border-radius:10px; background:transparent; color:var(--x-fg-secondary,#536471); transition:border-color .15s,background-color .15s,color .15s; }
@@ -2226,19 +2232,18 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
 
 /* Inline media actions share the same icon, label spacing, and hover treatment. */
 .eagle-media-action{
-  display:inline-flex; align-items:center; gap:0; min-width:32px; height:32px;
-  padding:0 9px; border:0; border-radius:999px; cursor:pointer;
-  background:rgba(15,20,25,.84); color:#fff;
-  font:600 12px/16px var(--x-font-sans,TwitterChirp,system-ui,sans-serif);
+  display:inline-flex; align-items:center; justify-content:center; gap:0; box-sizing:border-box;
+  width:var(--eagle-action-h,32px); min-width:var(--eagle-action-h,32px); height:var(--eagle-action-h,32px);
+  padding:0 8px; border:0; border-radius:var(--eagle-action-r,999px); cursor:pointer;
+  background:var(--eagle-action-bg,rgba(15,20,25,.78)); color:var(--eagle-action-fg,#fff);
+  font:500 var(--eagle-action-size,13px)/1.2 var(--x-font-sans,TwitterChirp,system-ui,sans-serif);
   white-space:nowrap; -webkit-tap-highlight-color:transparent;
 }
-.eagle-media-action svg{ width:14px; height:14px; flex:0 0 14px; }
+.eagle-media-action svg{ width:var(--eagle-action-icon,16px); height:var(--eagle-action-icon,16px); flex:none; }
 .eagle-media-action span{ display:none; }
-.eagle-media-action:hover,.eagle-media-action:focus-visible{ background:rgba(15,20,25,.96); }
+.eagle-media-action:hover,.eagle-media-action:focus-visible{ width:auto; background:var(--eagle-action-bg,rgba(15,20,25,.90)); }
 .eagle-media-action:hover svg,.eagle-media-action:focus-visible svg{ display:none; }
 .eagle-media-action:hover span,.eagle-media-action:focus-visible span{ display:inline; }
-.eagle-quote-fab svg{ display:none; }
-.eagle-quote-fab span{ display:inline; }
 .eagle-media-action:focus-visible{ outline:2px solid #1D9BF0; outline-offset:2px; }
 .eagle-media-action.eagle-saved{ color:#21d49a; }
 .eagle-collage-fab,.eagle-quote-fab{
@@ -2344,11 +2349,14 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     if (!btn || !btn.isConnected || !bubble) return false;
     const r = btn.getBoundingClientRect();
     if (!(r.width > 0 && r.height > 0)) return false;
-    const spacing = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--spacing")) || 4;
+    // The visual hover disk can be taller than the layout box. Measure its
+    // bottom, not the glyph bottom, with the 1–2 CSS px gap of the X reference.
+    const ring = parseFloat(getComputedStyle(btn).getPropertyValue("--eagle-ring-size")) || r.height;
+    const edge = r.top + (r.height + Math.max(r.height, ring)) / 2;
     const br = bubble.getBoundingClientRect();
     const left = Math.min(Math.max(8, r.left + r.width / 2 - br.width / 2), Math.max(8, innerWidth - br.width - 8));
     bubble.style.left = Math.round(left) + "px";
-    bubble.style.top = Math.round(r.bottom + spacing) + "px";
+    bubble.style.top = Math.round(edge + 2 + br.height <= innerHeight - 2 ? edge + 2 : Math.max(2, r.top - (Math.max(r.height, ring) - r.height) / 2 - br.height - 2)) + "px";
     return true;
   }
 
@@ -2707,226 +2715,37 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     } catch (e) { return null; }
   }
 
-  function findNativeIconPitch(shareRef, point) {
-    try {
-      if (!point || !point.parent) return 0;
-      const sr = shareRef.getBoundingClientRect();
-      const shareCenter = sr.left + sr.width / 2;
-      const maxSide = Math.max(sr.width, sr.height) * 2.6;
-      let sib = point.anchor ? point.anchor.previousElementSibling : null;
-      while (sib) {
-        if (!sib.matches(".eagle-bar-wrap")) {
-          const ctrl = sib.matches("button,a") ? sib : (sib.querySelector("button,a") || sib);
-          if (!(ctrl.textContent || "").trim()) {
-            const r = ctrl.getBoundingClientRect();
-            if (r.width > 0 && r.height > 0 && r.width <= maxSide && r.height <= maxSide) {
-              const pitch = Math.abs(shareCenter - (r.left + r.width / 2));
-              if (pitch > 0) return pitch;
-            }
-          }
-        }
-        sib = sib.previousElementSibling;
-      }
-    } catch (e) {}
-    return 0;
-  }
-
-  function glyphClientRect(owner) {
-    try {
-      const svg = owner && (owner.matches && owner.matches("svg") ? owner : owner.querySelector("svg"));
-      if (!svg) return null;
-      let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
-      const parts = svg.querySelectorAll("path,circle,line,rect,polyline,polygon,ellipse,use");
-      for (const part of parts) {
-        const r = part.getBoundingClientRect();
-        if (!(r.width > 0 && r.height > 0)) continue;
-        left = Math.min(left, r.left); top = Math.min(top, r.top);
-        right = Math.max(right, r.right); bottom = Math.max(bottom, r.bottom);
-      }
-      if (!isFinite(left)) return svg.getBoundingClientRect();
-      return { left, top, right, bottom, width: right - left, height: bottom - top };
-    } catch (e) { return null; }
-  }
-
-  function findNativeVisualGap(shareRef, point) {
-    try {
-      if (!point || !point.parent) return 0;
-      const sr = glyphClientRect(shareRef, false);
-      if (!sr || !(sr.width > 0)) return 0;
-      let sib = point.anchor ? point.anchor.previousElementSibling : null;
-      while (sib) {
-        if (!sib.matches(".eagle-bar-wrap")) {
-          const ctrl = sib.matches("button,a") ? sib : (sib.querySelector("button,a") || sib);
-          const pr = glyphClientRect(ctrl, false);
-          if (pr && pr.width > 0) {
-            const gap = sr.left - pr.right;
-            if (gap > -4 && gap < 48) return gap;
-          }
-        }
-        sib = sib.previousElementSibling;
-      }
-    } catch (e) {}
-    return 0;
-  }
-
-  // Read the layout and visual layers from the native Share control instead of
-  // hard-coding one browser's pixel values. Our buttons take the same layout
-  // footprint as the native anchor; the larger hover circle is painted by an
-  // absolutely positioned ::before so it never affects layout.
+  // Put each added action in the same flex formatting context as Share. Equal
+  // distribution now comes from the host, not repeated reads/writes of margins.
+  // A compact tail (bookmark/share) uses the native icon centers as its pitch.
   function readNativeButtonMetrics(shareRef, point) {
-    const rr = shareRef.getBoundingClientRect();
-    const ar = point && point.anchor ? point.anchor.getBoundingClientRect() : rr;
-    const slotW = ar.width > 0 ? ar.width : rr.width;
-    const slotH = ar.height > 0 ? ar.height : rr.height;
-    let gap = 0;
-    try {
-      if (point && point.parent) {
-        const cs = getComputedStyle(point.parent);
-        const g = parseFloat(cs.columnGap);
-        if (isFinite(g) && g >= 0) gap = g;
-      }
-    } catch (e) {}
-    const svg = shareRef.querySelector("svg");
-    const ir = svg ? svg.getBoundingClientRect() : null;
-    let fg = "";
-    try { fg = getComputedStyle(svg || shareRef).color || ""; } catch (e) {}
-    const icon = ir && ir.width > 0 ? ir.width : Math.min(slotW, slotH) * 0.94;
-    const nativePitch = findNativeIconPitch(shareRef, point);
-    let pitch = slotW + gap;
-    if (nativePitch >= Math.min(slotW, slotH) * 0.8 && nativePitch <= Math.max(slotW, slotH) * 2.6) pitch = nativePitch;
-    const nativeGap = findNativeVisualGap(shareRef, point);
-    let ring = Math.max(rr.width, rr.height, slotW, slotH);
-    try {
-      for (const node of shareRef.querySelectorAll("div,span")) {
-        const nr = node.getBoundingClientRect();
-        if (nr.width > 0 && nr.height > 0 && nr.width <= 96 && nr.height <= 96) {
-          ring = Math.max(ring, nr.width, nr.height);
-        }
-      }
-    } catch (e) {}
-    // Legacy X action bars paint the hover circle as an absolutely positioned
-    // child with an 8px overhang on every side. Keep that minimum even if the
-    // child is not queryable yet when the button is first injected.
-    if (!shareRef.hasAttribute("data-engagement-action")) {
-      ring = Math.max(ring, slotW + 16);
-    }
-    // Layout boxes keep X's native slot footprint (so hit areas never overlap);
-    // the larger hover circle is painted by ::before and does not affect layout.
-    const innerGap = Math.max(0, pitch - slotW);
-    const runWidth = 2 * slotW + innerGap;
-    return {
-      slotW: Math.round(slotW * 100) / 100,
-      slotH: Math.round(slotH * 100) / 100,
-      gap: Math.round(innerGap * 100) / 100,
-      pitch: Math.round(pitch * 100) / 100,
-      icon: Math.round(icon * 100) / 100,
-      ring: Math.round(ring * 100) / 100,
-      runWidth: Math.round(runWidth * 100) / 100,
-      nativeGap: Math.round(nativeGap * 100) / 100,
-      fg: fg,
-    };
+    const r = shareRef.getBoundingClientRect(), svg = shareRef.querySelector("svg");
+    const ir = svg?.getBoundingClientRect();
+    const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
+    const icon = clamp(ir?.width || 19, 14, 30);
+    const cs = getComputedStyle(point.parent), gap = parseFloat(cs.columnGap) || 0;
+    const flex = /flex/.test(cs.display) && !cs.flexDirection.startsWith("column");
+    const before = point.anchor.previousElementSibling;
+    const prior = before?.matches("button,a") ? before : before?.querySelector("button,a");
+    const pr = prior?.querySelector("svg")?.getBoundingClientRect();
+    const nativePitch = pr?.width && ir?.width ? Math.abs((ir.left + ir.width / 2) - (pr.left + pr.width / 2)) : 0;
+    const distributed = flex && /^space-(between|around|evenly)$/.test(cs.justifyContent);
+    const packed = !distributed && nativePitch >= 24 && nativePitch <= 58;
+    const ring = clamp(Math.max(icon + 12, Math.min(r.width, r.height)), 24, 44);
+    const slotW = clamp(packed ? nativePitch - gap : r.width || ring, 24, 54);
+    return { slotW, slotH:clamp(Math.max(icon + 6, r.height), 24, 44), icon, ring,
+      leading:packed ? clamp((slotW - Math.min(r.width, 54)) / 2, 0, 10) : 0,
+      flex, packed, fg:getComputedStyle(svg || shareRef).color };
   }
 
   function applyButtonMetrics(wrap, m) {
-    if (!wrap || !m) return;
-    wrap.style.removeProperty("margin-left");
-    wrap.style.removeProperty("width");
-    wrap.style.removeProperty("--eagle-run-width");
-    const second = wrap.querySelectorAll(".eagle-bar-btn")[1];
-    if (second) second.style.removeProperty("margin-left");
-    if (m.slotW > 0) wrap.style.setProperty("--eagle-slot-w", m.slotW + "px");
-    if (m.slotH > 0) wrap.style.setProperty("--eagle-slot-h", m.slotH + "px");
-    wrap.style.setProperty("--eagle-gap", m.gap + "px");
-    if (m.icon > 0) wrap.style.setProperty("--eagle-icon", m.icon + "px");
-    if (m.ring > 0) wrap.style.setProperty("--eagle-ring-size", m.ring + "px");
-    if (m.runWidth > 0) wrap.style.setProperty("--eagle-run-width", m.runWidth + "px");
-    // Use the exact color of the native icon so brightness matches X's theme.
+    wrap.dataset.eagleFlow = m.flex ? "flex" : "inline";
+    wrap.toggleAttribute("data-eagle-packed", m.packed);
+    for (const [prop, value] of Object.entries({
+      "--eagle-slot-w": m.slotW, "--eagle-slot-h": m.slotH, "--eagle-ring-size": m.ring,
+      "--eagle-icon": m.icon, "--eagle-leading": m.leading,
+    })) wrap.style.setProperty(prop, value + "px");
     if (m.fg) wrap.style.setProperty("--eagle-native-fg", m.fg);
-  }
-
-  // Optical spacing: X's own icons have different transparent margins inside
-  // their 24x24 viewBoxes, so equal DOM boxes do not mean equal visible gaps.
-  // One read/calculate/write batch; a single rAF verification handles parent
-  // flex redistribution without a synchronous layout-thrashing loop.
-  function nudgeSpacing(wrap, shareRef, point, m) {
-    try {
-      const buttons = wrap.querySelectorAll(".eagle-bar-btn");
-      const first = buttons[0], second = buttons[1];
-      if (!first) return;
-      // Read phase: no DOM writes until every geometry value is captured.
-      const sr = glyphClientRect(shareRef, false);
-      const fr = glyphClientRect(first, false);
-      const s2 = second ? glyphClientRect(second, false) : fr;
-      if (!sr || !fr || !s2 || !(sr.width > 0 && fr.width > 0 && s2.width > 0)) return;
-      const ng = findNativeVisualGap(shareRef, point) || m.nativeGap;
-      let err1, err2;
-      if (ng > 0) {
-        err1 = ng - (fr.left - sr.right);
-        err2 = second ? ng - (s2.left - fr.right) : 0;
-      } else {
-        const shareC = sr.left + sr.width / 2, eC = fr.left + fr.width / 2, sC = s2.left + s2.width / 2;
-        err1 = m.pitch - (eC - shareC);
-        err2 = second ? m.pitch - (sC - eC) : 0;
-      }
-      const wr = wrap.getBoundingClientRect();
-      const r1 = first.getBoundingClientRect();
-      const r2 = second ? second.getBoundingClientRect() : r1;
-      // Other plugins may append their own action icons after our pair. In the
-      // post detail page the row distributes free space, which made the gap
-      // after our gear far wider than the native gap. Measure that neighbour
-      // and compensate with a right margin as well.
-      let nextGap = null;
-      try {
-        let nx = wrap.nextElementSibling;
-        while (nx && nx.matches(".eagle-bar-wrap")) nx = nx.nextElementSibling;
-        if (nx) {
-          const nextCtrl = nx.matches("button,a") ? nx : (nx.querySelector("button,a") || nx);
-          const nr = glyphClientRect(nextCtrl);
-          if (nr && nr.width > 0) nextGap = nr.left - s2.right;
-        }
-      } catch (e) {}
-      const targetGap = ng > 0 ? ng : Math.max(0, m.pitch - sr.width);
-      const errNext = nextGap == null ? 0 : targetGap - nextGap;
-      const curWrapM = parseFloat(wrap.style.marginLeft) || 0;
-      const curWrapR = parseFloat(wrap.style.marginRight) || 0;
-      const curSecondM = second ? (parseFloat(getComputedStyle(second).marginLeft) || 0) : 0;
-      const clampDelta = (d) => Math.max(-24, Math.min(24, d));
-      const apply1 = Math.abs(err1) > 0.005 ? clampDelta(err1) : 0;
-      const apply2 = Math.abs(err2) > 0.005 ? clampDelta(err2) : 0;
-      const applyNext = Math.abs(errNext) > 0.005 ? clampDelta(errNext) : 0;
-      // Write phase: one margin batch plus the matching wrapper width.
-      if (apply1) wrap.style.marginLeft = (curWrapM + apply1) + "px";
-      if (apply2) second.style.marginLeft = (curSecondM + apply2) + "px";
-      if (applyNext) wrap.style.marginRight = (curWrapR + applyNext) + "px";
-      const occupied = Math.max(r1.right, r2.right) - Math.min(wr.left, r1.left) + apply2;
-      if (occupied > 0) {
-        wrap.style.width = occupied + "px";
-        wrap.style.setProperty("--eagle-run-width", occupied + "px");
-      }
-    } catch (e) {}
-  }
-
-  function alignButtonSpacing(wrap, shareRef, point, m) {
-    if (!wrap || !shareRef) return;
-    wrap.style.removeProperty("margin-left");
-    wrap.style.removeProperty("margin-right");
-    const second = wrap.querySelectorAll(".eagle-bar-btn")[1];
-    if (second) second.style.removeProperty("margin-left");
-    wrap.style.removeProperty("width");
-    wrap.style.removeProperty("--eagle-run-width");
-    nudgeSpacing(wrap, shareRef, point, m);
-    if (typeof requestAnimationFrame !== "function") return;
-    const seq = (wrap._eagleVerifySeq || 0) + 1;
-    wrap._eagleVerifySeq = seq;
-    requestAnimationFrame(() => {
-      if (!wrap.isConnected || wrap._eagleVerifySeq !== seq || document.hidden) return;
-      nudgeSpacing(wrap, shareRef, point, m);
-      // Second pass lets flex redistribution settle after the margin writes.
-      requestAnimationFrame(() => {
-        if (!wrap.isConnected || wrap._eagleVerifySeq !== seq || document.hidden) return;
-        nudgeSpacing(wrap, shareRef, point, m);
-      });
-    });
   }
 
   function refreshOneWrap(wrap) {
@@ -2949,7 +2768,6 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     const m = readNativeButtonMetrics(shareRef, point);
     if (!(m.slotW > 0 && m.slotH > 0 && m.ring > 0 && m.icon > 0)) return;
     applyButtonMetrics(wrap, m);
-    alignButtonSpacing(wrap, shareRef, point, m);
   }
 
   function refreshOwnedMetrics() {
@@ -3054,7 +2872,6 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
       wrap._eagleShare = shareRef;
       wrap._eagleAnchor = point.anchor;
       observeBarParent(point.parent);
-      alignButtonSpacing(wrap, shareRef, point, m);
     } else {
       try { bar.appendChild(wrap); } catch (e) { return; }
       existing?.remove();
@@ -3089,7 +2906,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     syncButton(state, root);
     if (!quoteFab || quoteFabScope?.root !== root) return;
     for (const c of ["eagle-busy", "eagle-pending", "eagle-waiting", "eagle-checking", "eagle-saved", "eagle-fail"]) quoteFab.classList.toggle(c, state.classList.contains(c));
-    setButtonTip(quoteFab, state.dataset.eagleTip || actionText("单独保存引用帖", "Save quoted post"));
+    setButtonTip(quoteFab, state.classList.length > 1 && state.dataset.eagleTip ? state.dataset.eagleTip : actionText("单独保存引用帖", "Save quoted post"));
   }
 
   function bindQuoteScope(root) {
@@ -3111,7 +2928,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     quoteFab.addEventListener("pointerenter", () => clearTimeout(quoteHideTimer));
     quoteFab.addEventListener("pointerleave", () => scheduleHideQuote(160));
     quoteFab.addEventListener("focusout", (ev) => {
-      if (!quoteFab.contains(ev.relatedTarget)) scheduleHideQuote(0);
+      if (quoteFab.classList.contains("show") && !quoteFab.contains(ev.relatedTarget) && !quoteFabScope?.root?.contains(ev.relatedTarget)) scheduleHideQuote(160);
     });
     quoteFab.addEventListener("click", (ev) => {
       ev.preventDefault();
@@ -3135,6 +2952,8 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     const viewportW = document.documentElement.clientWidth || innerWidth, viewportH = document.documentElement.clientHeight || innerHeight;
     const left = Math.max(0, raw.left), right = Math.min(viewportW, raw.right);
     const top = Math.max(0, raw.top), bottom = Math.min(viewportH, raw.bottom);
+    const edit = Array.from(root.querySelectorAll('button[aria-label],[role="button"][aria-label],button[title]')).find((b) => isEditPictureControl(b) && b.getClientRects().length);
+    matchEditChrome(quoteFab, edit);
     const w = quoteFab.offsetWidth || 32, h = quoteFab.offsetHeight || 32;
     // Anchor to the whole card's bottom-right edge, not the image/edit overlay.
     // If its bottom is outside the viewport, do not stick a button on mid-image.
@@ -3169,6 +2988,8 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
 
   function scheduleShowQuote(root) {
     if (!quoteAllowed() || !quoteScopeStatus.has(root)) return;
+    // Do not leave the previous post's action clickable during the next hover delay.
+    if (quoteFabScope && quoteFabScope.root !== root) hideQuoteFab();
     clearTimeout(quoteShowTimer);
     clearTimeout(quoteHideTimer);
     quoteShowTimer = setTimeout(() => showQuoteFabFor(root), 90);
@@ -3214,14 +3035,14 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
       return;
     }
     const preventResave = getCfg("preventResave");
-    let preview = wasPending ? null : beginSavePreview(quoteScopeStatus.has(article) ? article : btn, article, media.targets, "核对当前 Eagle 收藏…");
+    let preview = wasPending ? null : beginSavePreview(quoteScopeStatus.has(article) ? article : btn, article, media.targets, "核对中…");
     btn.classList.add("eagle-busy");
     try {
       await refreshLibrary(100);
       await revalidateCachedCandidates(article, media);
     } finally { btn.classList.remove("eagle-busy"); }
     if (btn.classList.contains("eagle-pending")) { flashButtonTip(btn, "等待下载完成", 1500); return; }
-    if (!preview) preview = beginSavePreview(quoteScopeStatus.has(article) ? article : btn, article, media.targets, "核对当前 Eagle 收藏…");
+    if (!preview) preview = beginSavePreview(quoteScopeStatus.has(article) ? article : btn, article, media.targets, "核对中…");
     let targets = preventResave ? unsavedTargets(article, media) : media.targets;
     if (preventResave && targets.length && library.hasMore) {
       preview.replace(targets, "核对历史收藏…");
@@ -3302,7 +3123,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
            This made saves look partial and let one slow item delay the rest.
          Submit everything first, then confirm together so one click submits all. */
     for (let i = 0; i < total; i++) {
-      preview.status(actionText("正在提交 " + (i + 1) + " / " + total, "Submitting " + (i + 1) + " / " + total));
+      preview.status(actionText("保存中", "Saving") + (total > 1 ? " " + (i + 1) + "/" + total : "…"));
       const plan = plans[i];
       const exactExisting = media.unverifiedTargets?.has(plan.url) ? null : exactAssetReceipt(plan, saveStatus?.id);
       if (preventResave && exactExisting) {
@@ -3334,7 +3155,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     const failedSubmit = results.filter((r) => r.error);
     const accepted = results.filter((r) => !r.error && !r.existing).length;
     const skipped = results.filter((r) => r.existing).length;
-    if (accepted) preview.status(actionText((skipped ? skipped + " 项已存在 · " : "") + accepted + " 项已提交 · 等待 Eagle 下载确认", (skipped ? skipped + " existing · " : "") + accepted + " submitted · awaiting Eagle import"));
+    if (accepted) preview.status(actionText("入库中", "Importing") + (accepted > 1 ? " · " + accepted : "…"));
     log("提交阶段完成：已接受 " + accepted + " / " + total + "，已有 " + skipped + "，失败或暂停 " + failedSubmit.length);
     let likeOutcome = "";
     if (getCfg("likeOnSave") && accepted) likeOutcome = likeCurrentPost(article);
@@ -3364,9 +3185,9 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     if (pendingList.length) {
       // Track accepted entries even when a sibling submit failed.
       btn.classList.add("eagle-pending");
-      const waiting = (skipped ? skipped + " 项已存在；" : "") + pendingList.length + " 项等待 Eagle 确认" + (failure ? "；" + failure : "");
+      const waiting = actionText("待入库", "Pending import") + (pendingList.length > 1 ? " · " + pendingList.length : "…") + (failure ? "；" + failure : "");
       preview.status(waiting);
-      flashButtonTip(btn, waiting, 3500);
+      setButtonTip(btn, waiting); // One preview; no duplicate tooltip covering it.
       const done = () => {
         btn.classList.remove("eagle-pending");
         syncButton(btn, article);
@@ -3590,8 +3411,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
   const COLLAGE_MAX_PIXELS = 16000000;
   const COLLAGE_MAX_BLOB_BYTES = 128 * 1024 * 1024;
   const COLLAGE_SVG = `<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-    <rect x="3" y="3" width="8" height="8" rx="1.5" fill="currentColor"/><rect x="13" y="3" width="8" height="8" rx="1.5" fill="currentColor"/>
-    <rect x="3" y="13" width="8" height="8" rx="1.5" fill="currentColor"/><rect x="13" y="13" width="8" height="8" rx="1.5" fill="currentColor"/>
+    <g fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="3.5" y="3.5" width="17" height="17" rx="3"/><path d="M11 4v16m0-9h9"/></g>
   </svg>`;
   const QUOTE_SAVE_SVG = `<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
     <path d="M12 4v11m-4-4 4 4 4-4M5 17v3h14v-3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
@@ -3746,6 +3566,26 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     return null;
   }
 
+  // Read only appearance values from the visible Edit image control (never
+  // clone listeners or SVGs). Clear the previous post's tokens on recycling.
+  function matchEditChrome(fab, edit) {
+    const vars = ["bg","fg","h","r","size","icon"];
+    if (!edit) {
+      if (fab._eagleEdit) for (const key of vars) fab.style.removeProperty("--eagle-action-" + key);
+      fab._eagleEdit = null; return;
+    }
+    fab._eagleEdit = edit;
+    const c = getComputedStyle(edit), r = edit.getBoundingClientRect(), ir = edit.querySelector("svg")?.getBoundingClientRect();
+    const values = { h:r.height >= 24 && r.height <= 44 ? r.height+"px" : "", icon:ir?.width >= 12 && ir.width <= 24 ? ir.width+"px" : "" };
+    const painted = c.backgroundColor !== "transparent" && !/^rgba\([^)]*,\s*0\)$/.test(c.backgroundColor);
+    Object.assign(values, { bg:painted ? c.backgroundColor : "", fg:painted ? c.color : "", r:painted ? c.borderRadius : "", size:parseFloat(c.fontSize) >= 11 && parseFloat(c.fontSize) <= 16 ? c.fontSize : "" });
+    for (const key of vars) {
+      const prop = "--eagle-action-"+key;
+      if (values[key] && fab.style.getPropertyValue(prop) !== values[key]) fab.style.setProperty(prop, values[key]);
+      else if (!values[key] && fab.style.getPropertyValue(prop)) fab.style.removeProperty(prop);
+    }
+  }
+
   function placeFloatingActionBesideEdit(fab, rect, edit, inset) {
     const viewportW = document.documentElement.clientWidth || innerWidth;
     const w = fab.offsetWidth || 32;
@@ -3763,7 +3603,8 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
       }
     }
     rightPos = Math.max(0, Math.min(rightPos, viewportW - rect.left - w - 4));
-    topPos = Math.min(Math.max(topPos, rect.top + 4), Math.max(rect.top + 4, rect.bottom - h - 4));
+    const edge = edit ? 0 : 4; // Keep the reference control’s vertical center when it touches an edge.
+    topPos = Math.min(Math.max(topPos, rect.top + edge), Math.max(rect.top + edge, rect.bottom - h - edge));
     fab.style.right = Math.round(rightPos) + "px";
     fab.style.top = Math.round(topPos) + "px";
     return true;
@@ -4017,7 +3858,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
 
   async function submitCollage(article, target, name, extra) {
     const anchor = firstOwnImageElement(article) || article.querySelector(".eagle-bar-wrap") || article;
-    const preview = beginSavePreview(anchor, article, [target], "正在提交拼图…");
+    const preview = beginSavePreview(anchor, article, [target], actionText("保存拼图…", "Saving collage…"));
     await ensureCurrentLibrary();
     const expectedEpoch = extra?.libraryEpoch ?? library.epoch;
     if (expectedEpoch !== library.epoch) { preview.status("Eagle 库已切换，未提交拼图", 3000); return { ok: false, error: "Eagle 库已切换" }; }
@@ -4030,7 +3871,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
       preview.status("保存拼图失败：" + String(error).slice(0, 40), 3200);
       return { ok: false, error: error };
     }
-    preview.status("拼图已提交 · Eagle 正在处理");
+    preview.status(actionText("入库中…", "Importing…"));
     if (getCfg("likeOnSave")) { try { likeCurrentPost(article); } catch (e) {} }
     const finish = (items) => {
       preview.status("拼图已保存到 Eagle", 1800);
@@ -4085,6 +3926,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     if (right - left < w + 12 || bottom - top < h + 8) { hideCollageFab(); return; }
     const clip = { left: left, top: top, right: right, bottom: bottom };
     const edit = findEditPictureButton(article, article, clip, true);
+    matchEditChrome(collageFab, edit);
     if (!placeFloatingActionBesideEdit(collageFab, clip, edit, 8)) { hideCollageFab(); return; }
     if (typeof ResizeObserver === "function") {
       if (!collageEditObserver) collageEditObserver = new ResizeObserver(scheduleCollagePosition);
@@ -4391,7 +4233,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
           return;
         }
         saveBtn.textContent = "正在保存…";
-        status.textContent = "拼图已生成（" + result.width + " × " + result.height + " px），正在提交到 Eagle…";
+        status.textContent = actionText("保存中", "Saving") + " · " + result.width + " × " + result.height;
         const sent = await submitCollage(article, target, collageName, collageExtra);
         if (!sent.ok) {
           busy = false;
@@ -4512,7 +4354,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
         return;
       }
       if (e.key !== "Tab") return;
-      const focusables = Array.from(mask.querySelectorAll('button:not([disabled]),input:not([disabled]),textarea:not([disabled]),select:not([disabled]),[tabindex]:not([tabindex="-1"])'))
+      const focusables = Array.from(mask.querySelectorAll('summary,button:not([disabled]),input:not([disabled]),textarea:not([disabled]),select:not([disabled]),[tabindex]:not([tabindex="-1"])'))
         .filter((node) => { const r = node.getBoundingClientRect(); return r.width > 0 && r.height > 0; });
       if (!focusables.length) return;
       const first = focusables[0], last = focusables[focusables.length - 1];
@@ -4547,9 +4389,20 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
 
     const body = el("div", "eagle-panel-body");
 
-    /* Card 1: which media to collect (segmented control). */
-    const card1 = el("div", "eagle-card");
-    card1.appendChild(el("div", "eagle-card-title", "收藏媒体"));
+    // Native disclosures support keyboard activation, find-in-page and narrow screens
+    // without introducing a custom tab widget. Older hosts may open several at once.
+    const section = (id, label, open = false) => {
+      const details = el("details", "eagle-card eagle-settings-group");
+      details.name = "eagle-settings-sections"; details.dataset.section = id; details.open = open;
+      const summary = el("summary", "eagle-section-title"); summary.textContent = label;
+      details.appendChild(summary);
+      const content = el("div", "eagle-section-content"); details.appendChild(content);
+      body.appendChild(details); return content;
+    };
+    const card1 = section("capture", "收藏与保存", true);
+    const cardAppearance = section("display", "外观与通知");
+    const cardFolders = section("organize", "文件夹与标签");
+    const card2 = section("names", "命名与注释");
     const seg = el("div", "eagle-seg");
     seg.setAttribute("role", "radiogroup");
     seg.setAttribute("aria-label", "收藏媒体");
@@ -4592,13 +4445,13 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
       seg.appendChild(item);
     }
     card1.appendChild(seg);
-    body.appendChild(card1);
+
 
     /* Card 2: filename template. */
-    const card2 = el("div", "eagle-card");
-    card2.appendChild(el("div", "eagle-card-title", "文件名格式"));
+
     const tpl = el("textarea", "eagle-tpl");
     tpl.spellcheck = false;
+    tpl.setAttribute("aria-label", "文件名格式");
     tpl.value = getCfg("nameTemplate") || DEFAULT_TEMPLATE;
     card2.appendChild(tpl);
 
@@ -4621,7 +4474,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     card2.appendChild(phBox);
     const preview = el("div", "eagle-preview");
     card2.appendChild(preview);
-    body.appendChild(card2);
+
 
     const switchMap = {};
     const choiceMap = {};
@@ -4631,6 +4484,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
         if (after) after(v);
       });
       switchMap[key] = row.querySelector("input");
+      switchMap[key].dataset.eagleSetting = key;
       card.appendChild(row);
     };
     const addChoice = (card, key, title, desc, options, current, after) => {
@@ -4653,39 +4507,35 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     };
 
     /* Appearance card. */
-    const cardAppearance = el("div", "eagle-card");
-    cardAppearance.appendChild(el("div", "eagle-card-title", "外观"));
+
     addSwitch(cardAppearance, "darkMode", "深色模式",
       "开启后设置面板和保存前选择文件夹面板使用深色外观；默认关闭（浅色）。",
       () => applyPanelTheme(panel));
     addChoice(cardAppearance, "actionLanguage", "浮动操作语言", "拼图、引用保存等浮动操作文字；默认简体中文。", [["zh-CN", "简体中文"], ["en", "English"]],
       () => getCfg("actionLanguage") === "en" ? "en" : "zh-CN", () => { hideCollageFab(); hideQuoteFab(); });
-    body.appendChild(cardAppearance);
 
-    /* Card 3: behavior. */
-    const card3 = el("div", "eagle-card");
-    card3.appendChild(el("div", "eagle-card-title", "收藏与浏览"));
-    addChoice(card3, "notificationMode", "保存通知", "网页通知显示实际提交与入库确认；Eagle 原生通知由客户端决定，可能因版本或设置不同。", [["custom", "仅网页"], ["official", "仅 Eagle"], ["both", "两者"]],
+
+    addChoice(cardAppearance, "notificationMode", "保存通知", "网页通知显示实际提交与入库确认；Eagle 原生通知由客户端决定，可能因版本或设置不同。", [["custom", "仅网页"], ["official", "仅 Eagle"], ["both", "两者"]],
       notificationMode, () => { if (!customNotice()) { hideSavePreview(0); hideButtonTip(); } });
-    addSwitch(card3, "hidePromoted", "隐藏广告帖子", "仅隐藏带明确广告标记的帖子；不按正文关键词过滤，可随时恢复。", refreshPromotedVisibility);
-    addSwitch(card3, "askCategory", "保存前选择文件夹", "点击后先选文件夹、标签和备注。");
-    addSwitch(card3, "preventResave", "防止重复下载",
+    addSwitch(cardAppearance, "hidePromoted", "隐藏广告帖子", "仅隐藏带明确广告标记的帖子；不按正文关键词过滤，可随时恢复。", refreshPromotedVisibility);
+    addSwitch(cardFolders, "askCategory", "保存前选择文件夹", "点击后先选文件夹、标签和备注。");
+    addSwitch(card1, "preventResave", "防止重复下载",
       "开启后，已保存的条目再次点击不会重复保存；关闭后可再次保存（便于测试）。");
-    addSwitch(card3, "catchQuoteImage", "引用帖可单独保存",
+    addSwitch(card1, "catchQuoteImage", "引用帖可单独保存",
       "开启后，引用卡内显示单独保存入口。主帖的收藏按钮只保存主帖媒体。", () => {
         for (const a of collectPostArticles()) queueArticle(a);
         scheduleSync();
         updatePreview();
       });
-    addSwitch(card3, "rememberFolder", "记住上次文件夹",
+    addSwitch(cardFolders, "rememberFolder", "记住上次文件夹",
       "自动带上上次保存的文件夹；标签不会自动选中，只按使用次数排序。");
-    addSwitch(card3, "autoOpen", "保存后打开 Eagle", "完成后跳转到 Eagle 中对应条目。");
-    addSwitch(card3, "likeOnSave", "保存时同时点赞", "保存被接受后，同时喜欢当前帖子。");
-    addSwitch(card3, "originalAndTranslation", "原文与翻译",
+    addSwitch(card1, "autoOpen", "保存后打开 Eagle", "完成后跳转到 Eagle 中对应条目。");
+    addSwitch(card1, "likeOnSave", "保存时同时点赞", "保存被接受后，同时喜欢当前帖子。");
+    addSwitch(card2, "originalAndTranslation", "原文与翻译",
       "{full-text} 使用原文；Eagle 注释（备注）自动加上翻译后的文本（X 显示翻译时）。");
-    addSwitch(card3, "authorTag", "添加作者标签", "可选：保存时添加稳定的 @用户名 标签，不修改已有收藏。");
-    addSwitch(card3, "authorFolderEnabled", "按作者自动归档", "仅新保存项目：在选定的已有根目录下按作者创建或复用子文件夹；手动选择优先。", () => refreshAuthorRootChoices());
-    addChoice(card3, "authorRootId", "作者归档根目录", "选择 Eagle 中已有文件夹。不会自动创建根目录、移动或整理历史收藏。", [["", "请选择根目录"]], () => String(getCfg("authorRootId") || ""));
+    addSwitch(cardFolders, "authorTag", "添加作者标签", "可选：保存时添加稳定的 @用户名 标签，不修改已有收藏。");
+    addSwitch(cardFolders, "authorFolderEnabled", "按作者自动归档", "仅新保存项目：在选定的已有根目录下按作者创建或复用子文件夹；手动选择优先。", () => refreshAuthorRootChoices());
+    addChoice(cardFolders, "authorRootId", "作者归档根目录", "选择 Eagle 中已有文件夹。不会自动创建根目录、移动或整理历史收藏。", [["", "请选择根目录"]], () => String(getCfg("authorRootId") || ""));
     const rootSelect = choiceMap.authorRootId.select;
     let rootChoiceLoading = false;
     async function refreshAuthorRootChoices() {
@@ -4707,7 +4557,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
       } finally { rootChoiceLoading = false; }
     }
     rootSelect.addEventListener("focus", refreshAuthorRootChoices);
-    body.appendChild(card3);
+
 
     panel.appendChild(body);
 
@@ -4729,7 +4579,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     mask.appendChild(panel);
     document.body.appendChild(mask);
     mask.setAttribute("aria-labelledby", "eagle-settings-title");
-    initDialog(mask, panel, panel.querySelector(".eagle-btn.primary") || null);
+    initDialog(mask, panel, panel.querySelector("summary") || null);
     if (getCfg("authorFolderEnabled")) refreshAuthorRootChoices();
 
     function updatePreview() {
@@ -5461,7 +5311,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
   }
 
   function boot() {
-    log("脚本已加载 v3.7.0");
+    log("脚本已加载 v3.7.1");
     injectCSS();
     loadLibraryIndex();
     runMediaScan();

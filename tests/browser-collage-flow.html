@@ -99,7 +99,7 @@ async function run(art,widths,colors,expectedW,expectedH,black=false){
   const before=performance.now();controls().querySelector('.eagle-btn.primary').click();
   try{await until(()=>sent.length===n+1,'PNG not submitted');}catch(e){throw Error(e.message+'; GETs '+(gets.length-previousGets)+'; status '+progressEl.textContent);}finally{observer.disconnect();}
   const elapsed=performance.now()-before;
-  check(progress.some(x=>x.includes(`读取原图 0 / ${widths.length}`))&&progress.some(x=>x.includes('核对原图尺寸'))&&progress.some(x=>x.includes(`合成图片 ${widths.length} / ${widths.length}`))&&progress.some(x=>x.includes('导出 PNG'))&&progress.some(x=>x.includes('正在提交到 Eagle')),'real progress phases missing: '+progress.join('|'));
+  check(progress.some(x=>x.includes(`读取原图 0 / ${widths.length}`))&&progress.some(x=>x.includes('核对原图尺寸'))&&progress.some(x=>x.includes(`合成图片 ${widths.length} / ${widths.length}`))&&progress.some(x=>x.includes('导出 PNG'))&&progress.some(x=>x.includes('保存中 · ')),'real progress phases missing: '+progress.join('|'));
   check(gets.length===previousGets+widths.length,'original requested more than once');
   check(peakReads===2&&activeReads===0,'original downloads were not limited to two active requests');
   check(/^https:\/\/x\.com\/fixture\/status\/10[12]$/.test(sent[n].website)&&sent[n].tags.includes('Eagle 拼图')&&sent[n].notification===true,'canonical collage source, marker or native notification lost');

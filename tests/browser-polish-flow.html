@@ -39,13 +39,13 @@ addEventListener('load',async()=>{
   try{
     window.__eagleMedia.setConfirmTimeout(10,5);window.__eagleMedia.rescan();
     await until(()=>button(organic),'save button absent');
-    check(!hidden(paid),'ads were hidden by default');
+    check(hidden(paid),'explicit promoted placement not hidden by default');
     window.__eagleMedia.openSettings();
     check(document.querySelector('[data-eagle-setting="notificationMode"]').value==='both','old both-notice default not migrated');
-    toggleAd();check(hidden(paid)&&!hidden(organic)&&!hidden(hashtag)&&!hidden(authorAd),'promoted detection hid ordinary content, a linked display name, or missed explicit ad');
+    check(hidden(paid)&&!hidden(organic)&&!hidden(hashtag)&&!hidden(authorAd),'promoted detection hid ordinary content, a linked display name, or missed explicit ad');
     const dynamic=post(13,'later ad',true);await until(()=>hidden(dynamic),'dynamic promoted cell not hidden');
     dynamic.querySelector('[data-testid=promotedIndicator]').remove();await until(()=>!hidden(dynamic),'reused cell stayed hidden after badge removal');
-    toggleAd();check(!hidden(paid),'ad setting not reversible');
+    toggleAd();check(!hidden(paid),'ad setting not reversible');closeSettings();window.__eagleMedia.openSettings();check(document.querySelector('[data-eagle-setting="hidePromoted"]').checked===false&&cfg.hidePromoted===false,'stored false not preserved');
     setting('notificationMode','official');closeSettings();
     button(organic).click();await until(()=>sent.length===2,'official-only submit missing');
     check(sent.every(p=>p.notification===true)&&!preview(),'official-only emitted custom notice or failed to request native');
@@ -54,7 +54,7 @@ addEventListener('load',async()=>{
     hashtag.scrollIntoView({block:'center'});button(hashtag).click();await until(()=>sent.length===4,'custom-only submit missing');
     check(sent.slice(2).every(p=>p.notification===false),'custom-only did not suppress native request');
     await until(()=>button(hashtag).classList.contains('eagle-pending'),'custom pending state missing');
-    check(preview()&&!preview().textContent.includes('已保存到 Eagle'),'unconfirmed save falsely shown complete');
+    check(preview()&&/^待入库/.test(preview().querySelector('.eagle-sp-status').textContent)&&!preview().textContent.includes('等待 Eagle'),'unconfirmed save was verbose or falsely shown complete');
     window.scrollTo(0,2500);await sleep(300);check(preview(),'preview dismissed without grace period');
     await until(()=>!preview(),'off-screen preview remained stuck');
     check(button(hashtag).classList.contains('eagle-pending'),'off-screen dismissal stopped tracking');
@@ -64,7 +64,7 @@ addEventListener('load',async()=>{
     const fab=document.querySelector('.eagle-collage-fab');check(fab.querySelector('span').textContent==='Collage','floating language not applied');
     check(getComputedStyle(fab.querySelector('span')).display==='none'&&getComputedStyle(fab.querySelector('svg')).display!=='none','normal collage trigger not icon-only');
     fab.focus();await sleep(50);if(fab.matches(':focus-visible'))check(getComputedStyle(fab.querySelector('span')).display!=='none'&&getComputedStyle(fab.querySelector('svg')).display==='none','focus trigger did not replace icon');
-    result.textContent='PASS: opt-in reversible dynamic ads only; three-way persisted notices; pending receipt after scroll grace; localized icon-only action.';
+    result.textContent='PASS: default-on reversible dynamic ads only; three-way persisted notices; pending receipt after scroll grace; localized icon-only action.';
   }catch(e){result.textContent='FAIL: '+e.message;}
 });
 </script>
