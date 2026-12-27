@@ -230,3 +230,36 @@ test("category revalidation with only duplicates and unresolved originals is nev
   await ctx.save(btn,{targets:[{url:"already"}],pending:0},{},{folderId:"chosen"},true,preview,9);
   assert.equal(states.pop().state,"duplicate");assert.equal(syncs,2);
 });
+
+
+test("native screenshot rejects foreign pages before capture and a busy gesture cannot clear active selection", async()=>{
+  const vm=require("node:vm"),src=fs.readFileSync(path.join(ext,"background.js"),"utf8");
+  const body=src.slice(src.indexOf("async function captureSnapshot("),src.indexOf("browser.runtime.onMessage.addListener(",src.indexOf("async function captureSnapshot(")));
+  const events=[],ctx={EaglePolicy:P,captures:new Set([1]),notify:async(...args)=>events.push(["error",...args]),badge:async(...args)=>events.push(["badge",...args]),
+    browser:{runtime:{id:"collector"},permissions:{contains:async()=>true}}};
+  vm.createContext(ctx);vm.runInContext(body+"\nthis.capture=captureSnapshot;this.sender=contentSender;",ctx);
+  const foreign={id:1,windowId:2,url:"https://x.com.attacker.invalid/"};
+  assert.match((await ctx.capture(foreign,{intent:"i"})).error,/不支持/);
+  assert.equal(events.length,0);
+  assert.equal(!!ctx.sender({id:"collector",frameId:0,tab:foreign,url:foreign.url}),false);
+  assert.equal(!!ctx.sender({id:"collector",frameId:1,tab:{id:1},url:"https://x.com/"}),false);
+  const tab={id:1,windowId:2,url:"https://x.com/a/status/1"};
+  assert.match((await ctx.capture(tab,{command:true})).error,/处理中/);
+  assert.equal(events.length,1);assert.equal(events[0][0],"badge");assert.ok(ctx.captures.has(1));
+  // Optional grant cannot make a third-party alias' page button a persistent capture path.
+  const alias={id:2,windowId:2,url:"https://fixupx.com/a/status/1"};
+  assert.match((await ctx.capture(alias,{intent:"i"})).error,/右键/);
+  assert.equal(events.at(-1)[0],"error");
+});
+
+test("native verification preserves precise existing guard refusal for toolbar diagnostics",()=>{
+  const vm=require("node:vm"),src=fs.readFileSync(path.join(ext,"native-snapshot.js"),"utf8");
+  const body=src.slice(src.indexOf("  function nativeVerificationError("),src.indexOf("  async function measureNative("));
+  const url="https://x.com/a/status/1",capture={rect:{x:1,y:2,width:100,height:100},scale:1};
+  const selection={article:{isConnected:true},page:url,status:{url},expires:Date.now()+10000,capture};
+  const ctx={location:{href:url},nativeStatus:()=>({url}),nativeGeometry:()=>{throw Error("原帖被裁切");},actionText:a=>a};
+  vm.createContext(ctx);vm.runInContext(body+"\nthis.verify=nativeVerificationError;this.match=nativeMatch;",ctx);
+  assert.equal(ctx.verify(selection,capture),"原帖被裁切");assert.equal(ctx.match(selection,capture),false);
+  ctx.nativeGeometry=()=>capture;assert.equal(ctx.verify(selection,capture),"");assert.equal(ctx.match(selection,capture),true);
+  assert.match(ctx.verify({...selection,expires:0},capture),/变化/);
+});
