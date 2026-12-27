@@ -638,7 +638,7 @@
   async function submitNativeSnapshot(selection,target,name,extra){
     const {token,status,article,clickEpoch,receiptKey}=selection,key=status.id;
     snapshotPending.add(key);nativeSetScreenshotState(status,"pending");
-    const finish=()=>{snapshotPending.delete(key);scheduleButtonSync();};let route=null,stage="baseline",reserved=false,writing=false;
+    const finish=()=>{snapshotPending.delete(key);scheduleButtonSync();};let route=null,stage="baseline",reserved=false,writing=false,postInvoked=false;
     try{
       await ensureCurrentLibrary();
       if(library.epoch!==clickEpoch)throw Error(actionText("Eagle 库已切换，未提交","Eagle library changed; not submitted"));
@@ -661,7 +661,8 @@
       if(!planned?.ok)throw Error(actionText("截图提交记录未确认，未重复提交","Screenshot submission record unavailable; no duplicate submitted"));
       writing=true;
       if(library.epoch!==clickEpoch)throw Error(actionText("Eagle 库已切换，未提交","Eagle library changed; not submitted"));
-      const result=await submitOne(target.url,name,{...route,snapshot:true},null);
+      const result=await submitOne(target.url,name,{...route,snapshot:true,nativePostInvoked:()=>{postInvoked=true;}},null);
+      if(result.started)postInvoked=true;
       if(!result.started)throw Error(result.error||actionText("Eagle 未接受截图","Eagle did not accept screenshot"));
       if(token===nativeNoticeToken)try{nativeToast(actionText("快照入库中…","Screenshot importing…"),{token,duration:0});}catch{}
       const resolved=items=>{finish();nativeReceipt(token,items[0]?.item,route.folderId||"",clickEpoch,status,!!route.autoOpen,receiptKey).catch(async()=>{await nativeScreenshotJournal(receiptKey,"unknown",token);if(library.epoch===clickEpoch)nativeSetScreenshotState(status,"unknown");nativeTerminal(token,"unconfirmed",actionText("18 · 快照入库待核实","18 · Snapshot receipt unconfirmed"),{failed:true});});};
@@ -669,7 +670,7 @@
       const track=()=>trackPendingSaveEntries([entry],status,excluded,resolved,timeout);
       confirmAll([entry],status,excluded).then(()=>{if(entry.item)resolved([entry]);else if(entry.error)timeout();else track();}).catch(track);
       return {ok:true,state:"submitted"};
-    }catch(error){finish();if(reserved)await nativeScreenshotJournal(receiptKey,writing?"unknown":"failed",token);if(library.epoch===clickEpoch)nativeSetScreenshotState(status,writing?"unknown":"failed");return {ok:false,error:nativeRouteFailure(String(error?.message||error),route),stage};}
+    }catch(error){finish();if(reserved)await nativeScreenshotJournal(receiptKey,writing?(postInvoked?"unknown":"not-sent"):"failed",token);if(library.epoch===clickEpoch)nativeSetScreenshotState(status,postInvoked?"unknown":"failed");return {ok:false,error:nativeRouteFailure(String(error?.message||error),route),stage};}
   }
   async function acceptNative(message){
     const selection=nativeSelection;nativeSelection=null;

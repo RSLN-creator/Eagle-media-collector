@@ -66,6 +66,9 @@ once('/ \\d{4}-\\d\\d-\\d\\dT\\d\\d-\\d\\d-\\d\\d\\.\\d{3}Z 可见内容快照$/
 once('+" 可见内容快照";','+" 原帖快照";');
 once('/ \\d{4}-\\d\\d-\\d\\dT\\d\\d-\\d\\d-\\d\\d\\.\\d{3}Z 可见内容快照$/,""','/ \\d{4}-\\d\\d-\\d\\dT\\d\\d-\\d\\d-\\d\\d\\.\\d{3}Z (?:可见内容快照|原帖快照)$/,""');
 once('    return { started: false, error: "Eagle 返回：" + JSON.stringify(r).slice(0, 120) };','    return { started: false, error: nativeRouteFailure("Eagle 返回：" + JSON.stringify(r).slice(0, 120),extra) };');
+// Native screenshot reservation is durable before the attempt, but only
+// this exact synchronous dispatch boundary marks an actual POST invoked.
+once('    return apiPost("/api/item/addFromURL", payload);','    if(extra?.snapshot&&typeof extra.nativePostInvoked==="function"){if(library.epoch!==extra.libraryEpoch)throw Error("Eagle 库已切换，本项未提交");extra.nativePostInvoked();}\n    return apiPost("/api/item/addFromURL", payload);');
 once('      return { started: false, error: e.message, rateLimited: !!e.rateLimited };','      return { started: false, error: nativeRouteFailure(e.message,extra), rateLimited: !!e.rateLimited };');
 once('    const excludedKeys = await snapshotReceiptKeys();\n    if (library.epoch !== expectedEpoch) {','    const excludedKeys = await snapshotReceiptKeys();\n    const automaticRoute=getCfg("authorFolderEnabled")&&!(extra&&Object.prototype.hasOwnProperty.call(extra,"folderId")&&!extra.autoAuthorFolder);\n    if(!excludedKeys&&automaticRoute){btn.classList.remove("eagle-busy");preview.status("无法读取 Eagle 入库基线，未创建归档目录",5000,"failed");return;}\n    if (library.epoch !== expectedEpoch) {');
 // Render settings/categories in the authenticated extension-origin modal.

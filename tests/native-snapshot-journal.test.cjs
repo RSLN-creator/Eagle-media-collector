@@ -9,7 +9,7 @@ test("native screenshot journal serializes independent tabs, persists pending/co
  assert.equal((await act("unknown",T)).ok,true);assert.deepEqual(await act("reserve",U,null,key,B),{ok:false,state:"unknown"});
  assert.equal((await act("observed",U,"receipt",key,B)).ok,true);assert.deepEqual(await act("reserve",T),{ok:false,state:"confirmed"});
  assert.equal((await act("deleted",U,"wrong",key,B)).ok,false);assert.equal((await act("deleted",U,"receipt",key,B)).ok,true);assert.equal((await act("reserve",T)).ok,true);
- assert.equal((await act("reserve",U,null,other,B)).ok,true);assert.equal((await act("failed",U,null,other,B)).ok,true);assert.equal((await act("reserve",T,null,other,A)).ok,true);
+ assert.equal((await act("reserve",U,null,other,B)).ok,true);assert.equal((await act("failed",U,null,other,B)).ok,true);assert.equal((await act("reserve",T,null,other,A)).ok,true);assert.equal((await act("writing",T,null,other,A)).ok,true);assert.equal((await act("not-sent",T,null,other,B)).ok,false);assert.equal((await act("not-sent",T,null,other,A)).ok,true);assert.equal((await act("reserve",U,null,other,B)).ok,true);
 });
 test("native exact screenshot type and canonical bare URL; photo ordinal, collage, old redraw, unrelated or deleted PNG excluded",()=>{
  const source=fs.readFileSync(path.join(__dirname,"../native-extension/native-snapshot-state.js"),"utf8"),body=source.slice(source.indexOf("  function nativeNativeSnapshotSource("),source.indexOf("  async function nativeVerifyScreenshotID(")),P=require("../native-extension/policy.js"),ctx={EaglePolicy:P,statusIdOfUrl:u=>u.match(/status\/(\d+)/)?.[1]};vm.createContext(ctx);vm.runInContext(body+"\nthis.marker=nativeNativeSnapshotMarker;this.source=nativeNativeSnapshotSource",ctx);

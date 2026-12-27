@@ -25,6 +25,7 @@ class EagleSnapshotJournal {
         next={state:"reserved",token,at:now,ownerTab:s.tab.id,ownerDocument:s.documentId};break;
       case "writing":if(!own||prev.state!=="reserved")return {ok:false};next={...prev,state:"writing",at:now};break;
       case "failed":if(!own||prev.state!=="reserved")return {ok:false};next={state:"failed",token,at:now};break;
+      case "not-sent":if(!own||prev.state!=="writing")return {ok:false};next={state:"failed",token,at:now};break;
       case "unknown":if(!own||prev.state!=="writing")return {ok:false};next={state:"unknown",token,at:now};break;
       case "confirmed":if(!own||prev.state!=="writing"||typeof id!=="string"||!id||id.length>128)return {ok:false};next={state:"confirmed",token,itemId:id,at:now};break;
       case "observed":

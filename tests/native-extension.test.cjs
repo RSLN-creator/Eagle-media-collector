@@ -160,22 +160,24 @@ test("native snapshot direct routing ignores category dialog, preserves author p
 test("native snapshot direct dispatch confirms baseline and does not claim acceptance as receipt",async()=>{
   const vm=require("node:vm"),src=fs.readFileSync(path.join(ext,"native-snapshot.js"),"utf8");
   const fn=src.slice(src.indexOf("  async function submitNativeSnapshot("),src.indexOf("  function explainNativeSnapshot("));
-  function scenario({accepted=true,epoch=1,baseline=true,receipt=false}={}){
-    let submits=0,receipts=0,terminal=[];
+  function scenario({accepted=true,epoch=1,baseline=true,receipt=false,zeroDispatch=false,switchAfterWriting=false}={}){
+    let submits=0,receipts=0,terminal=[],journal=[];
     const selection={token:"t",article:{},status:{id:"101",url:"https://x.com/fixture/status/101"},profile:{handle:"fixture"},published:{value:"2026-01-02"},capturedAt:"2026-01-03T00:00:00Z",clickEpoch:1,receiptKey:"fixture-key",options:{askCategory:true}};
     const ctx={nativeSelection:selection,nativeVerificationIssue:()=>null,EaglePolicy:{checkImage(){}},snapshotJobs:new Set(),snapshotPending:new Set(),
       snapshotFileName:()=>"name",nativeDirectRoute:async()=>({folderId:"route"}),ensureCurrentLibrary:async()=>{},library:{epoch},actionText:(a)=>a,
-      snapshotReceiptKeys:async()=>baseline?new Set():null,nativeToast(){},nativeNoticeToken:"t",nativeStartSnapshotNotice(){},nativeRouteFailure:(message)=>message,submitOne:async()=>{submits++;return {started:accepted,error:accepted?null:"fixture rejected"};},
-      nativeSetScreenshotState(){},scheduleButtonSync(){},nativeScreenshotInvalidate(){},nativeLookupScreenshot:async()=>({state:"empty",key:"fixture-key"}),nativeScreenshotJournal:async()=>({ok:true}),nativeReceipt:async()=>{receipts++},nativeTerminal:(...v)=>terminal.push(v),
+      snapshotReceiptKeys:async()=>baseline?new Set():null,nativeToast(){},nativeNoticeToken:"t",nativeStartSnapshotNotice(){},nativeRouteFailure:(message)=>message,submitOne:async(url,name,extra)=>{if(zeroDispatch)return {started:false,error:"fixture epoch changed before POST"};extra.nativePostInvoked();submits++;return {started:accepted,error:accepted?null:"fixture rejected"};},
+      nativeSetScreenshotState(){},scheduleButtonSync(){},nativeScreenshotInvalidate(){},nativeLookupScreenshot:async()=>({state:"empty",key:"fixture-key"}),nativeScreenshotJournal:async(key,op)=>{journal.push(op);if(switchAfterWriting&&op==="writing")ctx.library.epoch=2;return {ok:true};},nativeReceipt:async()=>{receipts++},nativeTerminal:(...v)=>terminal.push(v),
       confirmAll:async entries=>{if(receipt)entries[0].item={id:"actual",ext:"png"};},trackPendingSaveEntries(){}};
     vm.createContext(ctx);vm.runInContext(fn+"\nthis.accept=acceptNative;",ctx);
-    return {ctx,call:()=>ctx.accept({token:"t",capture:{},data:"private-png"}),stats:()=>({submits,receipts,terminal})};
+    return {ctx,call:()=>ctx.accept({token:"t",capture:{},data:"private-png"}),stats:()=>({submits,receipts,terminal,journal})};
   }
   const good=scenario({receipt:true});assert.equal((await good.call()).state,"submitted");await new Promise(r=>setImmediate(r));assert.equal(good.stats().receipts,1);
   const pending=scenario();assert.equal((await pending.call()).state,"submitted");assert.equal(pending.stats().receipts,0);
   const bad=scenario({accepted:false});assert.deepEqual({...await bad.call()},{ok:false,error:"fixture rejected",stage:"submit"});assert.equal(bad.stats().receipts,0);
   const switched=scenario({epoch:2});assert.equal((await switched.call()).ok,false);assert.equal(switched.stats().submits,0);
   const noBaseline=scenario({baseline:false});const absent=await noBaseline.call();assert.equal(absent.ok,false);assert.equal(absent.stage,"baseline");assert.equal(noBaseline.stats().submits,0);
+  assert.equal(bad.stats().journal.at(-1),"unknown");
+  for(const options of [{zeroDispatch:true},{switchAfterWriting:true}]){const s=scenario(options);assert.equal((await s.call()).ok,false);assert.equal(s.stats().submits,0);assert.equal(s.stats().journal.at(-1),"not-sent");}
 });
 
 test("native video posterless evidence requires complete raw single media plus exactly one visible player",()=>{
