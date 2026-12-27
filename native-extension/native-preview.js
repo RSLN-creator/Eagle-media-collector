@@ -11,24 +11,28 @@
     const badgeW=badge?.getBoundingClientRect().width||0;
     const maxHeight=box.dataset.nativeVisual==="generic"?32:Math.max(24,Math.min(thumbs.length===1?88:76,innerHeight*.18));
     const ratios=thumbs.map(t=>Number(t.dataset.nativeRatio)||1);
-    let overlap=badgeW/2,widths=[];
-    // Old 3.7.4 perched the count over the last thumbnail. Reserve only
-    // the outward part of that pill; for a very narrow final image keep
-    // at least half of it unobstructed and never cover the preceding image.
-    for(let i=0;i<5;i++){
-      const available=Math.max(1,maxRow-(badgeW-overlap)-gap*(thumbs.length-1));
+    let overlap=badgeW/2,stack=[],stackWidth=0,widths=[];
+    // Echo the old slightly stacked 3.7.4 layout without burying a narrow
+    // tile: cap each overlap at 7px and 18% of either adjacent tile. The
+    // count pill still has half its width outside the final picture.
+    for(let i=0;i<6;i++){
+      const available=Math.max(1,maxRow-(badgeW-overlap)+stackWidth);
       const maxWidth=thumbs.length===1?available:Math.max(available/thumbs.length,available*.67);
       const desired=ratios.map(r=>Math.min(maxWidth,r*maxHeight));
       const scale=Math.min(1,available/desired.reduce((a,b)=>a+b,0));
       widths=desired.map(w=>w*scale);
       const allowed=Math.min(badgeW/2,widths[widths.length-1]/2);
-      if(Math.abs(overlap-allowed)<.01){overlap=allowed;break;}
-      overlap=allowed;
+      const nextStack=widths.slice(1).map((w,j)=>Math.min(7,w*.18,widths[j]*.18));
+      const nextSum=nextStack.reduce((a,b)=>a+b,0);
+      const done=Math.abs(overlap-allowed)<.01&&Math.abs(stackWidth-nextSum)<.01;
+      overlap=allowed;stack=nextStack;stackWidth=nextSum;
+      if(done)break;
     }
     if(badge)badge.style.marginInlineStart=(-(overlap+gap)).toFixed(3)+"px";
     thumbs.forEach((thumb,i)=>{
       const w=widths[i],h=w/ratios[i];
       thumb.style.width=w.toFixed(3)+"px";thumb.style.height=h.toFixed(3)+"px";
+      thumb.style.marginInlineStart=i?(-(stack[i-1]+gap)).toFixed(3)+"px":"0px";
     });
   }
   function nativeRememberPreviewRatio(thumb,box){

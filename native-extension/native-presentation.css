@@ -29,7 +29,12 @@
   border-radius:0;overflow:visible;background:transparent;
 }
 .eagle-sp-thumb[data-placeholder="true"]{background:#1e2730;}
-.eagle-sp-thumb + .eagle-sp-thumb{margin-left:0;box-shadow:none;}
+/* Later images perch just over the previous tile. The amount is computed
+   from actual widths so narrow portrait slivers remain readable. Native
+   screenshot's single tile stays rectangular with full captured pixels. */
+.eagle-save-preview:not(.eagle-native-toast) .eagle-sp-thumb{border-radius:6px;overflow:hidden;z-index:1;}
+.eagle-save-preview:not(.eagle-native-toast) .eagle-sp-thumb + .eagle-sp-thumb{margin-left:0;box-shadow:-2px 0 5px rgba(0,0,0,.20);}
+
 .eagle-sp-thumb :is(img,canvas){width:100%;height:100%;object-fit:contain;}
 .eagle-sp-more{margin-left:0;flex:0 0 auto;}
 /* Fixed footer from the first pending frame through all terminal states. */

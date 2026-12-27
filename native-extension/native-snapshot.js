@@ -457,9 +457,16 @@
         const token=typeof message.token==="string"?message.token:null;
         // Background retains the precise reason in the toolbar. Only a
         // generic actionable description enters the X page (no folder paths).
+        const safeReasons={
+          occluded:actionText("原帖有遮挡，请移开浮层再截图","Post is occluded; move overlays before capturing"),
+          transformed:actionText("原帖旋转或变形，未安全截图","Post transformed; capture not safe"),
+          top:actionText("请将原帖顶部及完整宽度移入可见范围","Show the post top and full width"),
+          clipped:actionText("原帖被裁切，请调整后重试","Post clipped; adjust view before retrying"),
+          geometry:actionText("原帖截图尺寸或缩放未核实，请查看扩展工具栏","Capture geometry unverified; see toolbar")
+        };
         const hint=token&&token===nativeNoticeToken?
           actionText("快照保存未确认；详情见扩展工具栏","Snapshot unconfirmed; see browser toolbar"):
-          actionText("原帖截图未完成；首次请右键截图，或悬停按 Alt+Shift+S；详情见扩展工具栏","Capture incomplete; right-click post or hover and press Alt+Shift+S; see toolbar");
+          safeReasons[message.reason]||actionText("原帖截图未完成；首次请右键截图，或悬停按 Alt+Shift+S；详情见扩展工具栏","Capture incomplete; right-click post or hover and press Alt+Shift+S; see toolbar");
         if(!nativeNoticeToken||token===nativeNoticeToken)nativeToast(hint,{failed:true,token});
         return Promise.resolve(true);
       }

@@ -65,7 +65,14 @@ async function badge(tabId,text,title){
   try{await browser.action.setBadgeText({tabId,text});await browser.action.setTitle({tabId,title});}catch{}
 }
 async function notify(tab,text,token=null){
-  try{await browser.tabs.sendMessage(tab.id,{kind:"native-error",token},{frameId:0});}catch{}
+  // Only a coarse, fixed code may cross into the X page. The full reason,
+  // including any private folder/path from a failed import, stays in chrome.
+  const reason=/遮挡|重叠|overlap|covers the post/i.test(text)?"occluded":
+    /旋转|变形|transformed/i.test(text)?"transformed":
+    /顶部|top.*width/i.test(text)?"top":
+    /裁切|clipped/i.test(text)?"clipped":
+    /缩放|尺寸|zoom|scale/i.test(text)?"geometry":"generic";
+  try{await browser.tabs.sendMessage(tab.id,{kind:"native-error",token,reason},{frameId:0});}catch{}
   await badge(tab.id,"!",text);
 }
 async function captureSnapshot(tab,selection){

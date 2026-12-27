@@ -302,6 +302,9 @@ try:
    assert [x["url"] for x in got]==expected,(post,got,expected)
    assert [x["website"] for x in got if ".mp4" in x["url"]]==["https://x.com/fixture/status/"+post+"/video/"+str(i) for i in range(1,(4 if post=="314" else count+1))],got
    assert m.js("return document.querySelectorAll('video').length===2&&window.lazyActivated===0"),post
+   preview=m.js("let p=document.querySelector('.eagle-save-preview.show');return {count:p.querySelectorAll('.eagle-sp-thumb').length,badge:p.querySelector('.eagle-sp-more')?.textContent||'',state:p.dataset.previewState}")
+   assert preview["count"]==min(3,count) and preview["badge"]==("+"+str(count-3) if count>3 else ""),preview
+   if state=="failed":assert m.js("return Number(getComputedStyle(document.querySelector('.eagle-sp-cross')).opacity)>.95&&Number(getComputedStyle(document.querySelector('.eagle-sp-check')).opacity)<.05")
    if state=="failed":assert "加载视频" in m.js("return document.querySelector('.eagle-sp-announcement')?.textContent||''"),post
    print("PASS native GIF inventory",post,count,state,flush=True)
    if post=="311":
@@ -461,18 +464,21 @@ try:
    assert abs(t["dim"][0]/t["dim"][1]-82/60)<.03,t
   last=result["thumbs"][-1]["rect"];badge=result["badge"]
   assert abs(last[2]-badge[0]-(badge[2]-badge[0])/2)<.3 and badge[2]>last[2],result
-  assert all(0<=result["thumbs"][i+1]["rect"][0]-t["rect"][2]<=2.2 for i,t in enumerate(result["thumbs"][:-1]))
+  assert all(5.8<=t["rect"][2]-result["thumbs"][i+1]["rect"][0]<=7.2 for i,t in enumerate(result["thumbs"][:-1])),result
   time.sleep(.25) # wait for real opacity transition, not just DOM presence
   raw=m.call("WebDriver:TakeScreenshot",{"full":False});image=Image.open(io.BytesIO(base64.b64decode(raw.get("value") if isinstance(raw,dict) else raw))).convert("RGB")
   colors=[]
-  for t in result["thumbs"][:2]:
-   crop=image.crop(tuple(round(x*result["dpr"]) for x in t["rect"]));colors.append({rgb for _,rgb in crop.getcolors(crop.width*crop.height)})
+  for i,t in enumerate(result["thumbs"][:2]):
+   # Inspect this tile's non-overlapped area; later stacked tiles have their
+   # own unrelated edge colors and deliberately paint above the right seam.
+   rect=list(t["rect"]);rect[2]=min(rect[2],result["thumbs"][i+1]["rect"][0])
+   crop=image.crop(tuple(round(x*result["dpr"]) for x in rect));colors.append({rgb for _,rgb in crop.getcolors(crop.width*crop.height)})
   assert (255,0,0) in colors[0] and (255,255,0) not in colors[0],("portrait crop should match inline TOP",result,[(c,c in colors[0]) for c in [(255,0,0),(255,255,0),(0,0,255),(0,255,0)]],m.js("return [...document.querySelectorAll('#fixture-album img')].map(i=>[getComputedStyle(i).objectFit,getComputedStyle(i).objectPosition,i.naturalWidth,i.naturalHeight])"))
-  assert (0,0,255) in colors[1] and (0,255,0) not in colors[1],"landscape crop should match inline RIGHT"
+  assert any(b>r+90 and b>g+90 for r,g,b in colors[1]) and not any(g>r+90 and g>b+90 for r,g,b in colors[1]),("landscape crop should match inline RIGHT under the intentional seam shadow",result,[(r,g,b) for r,g,b in colors[1] if b>r+90 and b>g+90][:10])
   poll(lambda:len(sent)==old+5 and len(held)==5,15)
   assert len([h for h in hits if h[1]=="/fixture-png"])==cached_reads and all(p["url"].endswith("?name=orig") for p in sent[old:])
   rows[0:0]=list(reversed(held));held.clear();poll(lambda:m.js("return document.querySelector('.eagle-save-preview.show')?.dataset.previewState==='confirmed'"),10)
-  print("PASS actual five-media inline rendered cover crop top/right, +2 half over last, 2px seams, original URLs/no extra fetch",result,flush=True)
+  print("PASS actual five-media inline rendered cover crop top/right, +2 half over last, slight overlaps, original URLs/no extra fetch",result,flush=True)
  if os.environ.get("EAGLE_TEST_INLINE_ONLY"):
   test_inline_preview();raise SystemExit(0)
  if os.environ.get("EAGLE_TEST_TIMING_ONLY"):
@@ -842,8 +848,8 @@ try:
  assert geo["thumbs"][0]["rect"][2]-geo["thumbs"][0]["rect"][0]<geo["thumbs"][0]["rect"][3]-geo["thumbs"][0]["rect"][1]
 
  boxes=[t["rect"] for t in geo["thumbs"]];badge=geo["more"]
- assert all(not(a[0]<b[2] and a[2]>b[0] and a[1]<b[3] and a[3]>b[1]) for i,a in enumerate(boxes) for b in boxes[i+1:]),geo
- assert all(0<=boxes[i+1][0]-boxes[i][2]<=2.2 for i in range(len(boxes)-1)),geo
+ assert all(0<boxes[i][2]-boxes[i+1][0]<=min(7.2,(boxes[i][2]-boxes[i][0])*.18+.2,(boxes[i+1][2]-boxes[i+1][0])*.18+.2) for i in range(len(boxes)-1)),geo
+ assert boxes[0][2]<boxes[2][0],geo # never cover non-adjacent tile
  assert abs(boxes[-1][2]-badge[0]-(badge[2]-badge[0])/2)<.3 and badge[2]>boxes[-1][2],geo
  assert badge[0]>=boxes[-2][2],geo
 
@@ -852,9 +858,14 @@ try:
  shot=base64.b64decode(screenshot.get("value") if isinstance(screenshot,dict) else screenshot)
  im=Image.open(io.BytesIO(shot)).convert("RGB")
  edge_colors={(255,0,0),(255,255,0),(0,255,0),(0,0,255)}
- for t in geo["thumbs"]:
+ for i,t in enumerate(geo["thumbs"]):
   crop=im.crop(tuple(round(x*geo["dpr"]) for x in t["rect"]));visible={rgb for count,rgb in crop.getcolors(crop.width*crop.height) if count>=1}
-  assert edge_colors.issubset(visible),(t,edge_colors-visible)
+  # Intentional stacking covers part of a trailing edge, not the input
+  # image or its aspect. The top/bottom remain real pixels; the final
+  # tile's large side stripes remain visible above/below its count badge.
+  required={(255,0,0),(255,255,0)}
+  if i==2:required|={(0,255,0),(0,0,255)}
+  assert required.issubset(visible),(t,required-visible)
  (tmp/"synthetic-preview-uncropped.png").write_bytes(shot)
  # Hover our own gear at a position where its normal tooltip would overlap
  # the centered preview. Keep it outside, or suppress until a side is free.
@@ -891,7 +902,7 @@ try:
  print("PASS accepted seven imports stayed pending until seven real receipts; once-spin then tick, identical thumbnails/+4 and fixed frame, no visible status text",flush=True)
  assert all(p["url"].endswith("?name=orig") and p["website"].startswith("https://x.com/fixture/status/501/photo/") for p in sent[old:])
  assert len([h for h in hits if h[1]=="/fixture-png"])==cached_reads,"preview initiated extra thumbnail fetch"
- print("PASS actual fixed bottom 5% preview three exact aspect containers, half-perched +4, tiny seams, complete edges, original imports unchanged, no preview fetch",geo,flush=True)
+ print("PASS actual fixed bottom 5% preview three exact aspect containers, half-perched +4, bounded slight stacking, complete aspect, original imports unchanged, no preview fetch",geo,flush=True)
  m.js("window.scrollTo(0,0)");time.sleep(.4)
  move('#fixture-album img');poll(lambda:m.js("return !!document.querySelector('.eagle-collage-fab.show')"),5);pointer('.eagle-collage-fab')
  poll(lambda:m.js("return !!document.querySelector('.eagle-collage-stage canvas')&&document.querySelector('.eagle-collage-stage canvas').width>1"),8)
