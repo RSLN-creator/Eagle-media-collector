@@ -913,7 +913,7 @@ try:
    assert m.js("return document.querySelectorAll('video').length===2&&window.lazyActivated===0"),post
    if state=="failed":
     why=m.js("return document.querySelector('.eagle-sp-announcement')?.textContent||''")
-    assert "加载视频" in why,why
+    assert "媒体尚未就绪" in why or "原始媒体未全部就绪" in why,why
     if post in ("319","320"):assert "3" in why,why
     assert m.js("return Number(getComputedStyle(document.querySelector('.eagle-sp-cross')).opacity)>.95&&Number(getComputedStyle(document.querySelector('.eagle-sp-check')).opacity)<.05")
    print("PASS shared-wrapper ordinal/anonymous GIF",post,expected_ordinals,state,flush=True)
