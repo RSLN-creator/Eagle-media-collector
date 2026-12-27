@@ -44,7 +44,7 @@ addEventListener('load',async()=>{try{
   btn(mixed).click();await until(()=>sent.length===1,'mixed own media not submitted');await settle(mixed);
   check(sent[0].url.includes('OwnPhotoMixedAAA')&&sent[0].website==='https://x.com/linguanus/status/'+refId+'/photo/1','existing inline asset submitted or own photo was lost');
   btn(duplicate).click();await sleep(100);check(sent.length===1&&!btn(duplicate).classList.contains('eagle-pending'),'verified duplicate was submitted or entered stale pending');
-  btn(multi).click();await until(()=>sent.length===2,'unidentified multi-source asset skipped incorrectly');await settle(multi);
+  btn(multi).scrollIntoView({block:'center'});btn(multi).click();await until(()=>sent.length===2,'unidentified multi-source asset skipped incorrectly');await settle(multi);
   const notice=document.querySelector('.eagle-save-preview.show');
   check(notice?.querySelector('.eagle-sp-origin')?.textContent.includes('@multi')&&notice?.querySelector('.eagle-sp-status')?.textContent.includes('已保存'),'origin label was replaced by the changing status');
   check(sent[1].url.includes(newAsset)&&sent[1].website===multiSource+'/photo/1'&&sent[1].name.includes('multi')&&sent[1].tags.includes('@multi')&&sent[1].annotation.includes('Multi Artist (@multi)')&&sent[1].annotation.includes('引用此素材的帖子')&&sent[1].annotation.includes('https://x.com/refmulti/status/401'),'source metadata not attributed to actual owner');

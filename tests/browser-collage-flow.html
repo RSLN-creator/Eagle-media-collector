@@ -7,7 +7,8 @@
 <main id="posts"></main>
 <script>
 const result=document.querySelector('#result'), source=new Map(), rows=[], sent=[], gets=[];
-let activeReads=0,peakReads=0;
+let activeReads=0,peakReads=0,libraryPath="fixture-A.library",holdReceipt=false;
+const cfg={}, held=[];
 window.addEventListener('error',ev=>{result.textContent='FAIL '+ev.message;});
 const palette=[[220,15,25],[8,155,40],[17,53,225],[250,155,21],[140,22,160],[12,170,170],[130,100,22]];
 function imageBytes(data){const raw=atob(data.split(',')[1]); const bytes=new Uint8Array(raw.length);for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i);return bytes.buffer;}
@@ -38,7 +39,7 @@ function createPost(id,sizes,withBlack=false){
 }
 const artA=createPost(101,[[652,2048],[801,2048],[1229,2048],[862,2048],[535,2048]]);
 const artB=createPost(102,Array.from({length:7},()=>[1024,512]),true);
-window.GM_getValue=(key,otherwise)=>otherwise;
+window.GM_getValue=(key,otherwise)=>Object.hasOwn(cfg,key)?cfg[key]:otherwise;window.GM_setValue=(k,v)=>cfg[k]=v;
 window.GM_xmlhttpRequest=({method,url,data,onload,onerror,onprogress,onabort})=>{
   if(method==='GET'&&source.has(url)){
     gets.push(url);
@@ -47,10 +48,11 @@ window.GM_xmlhttpRequest=({method,url,data,onload,onerror,onprogress,onabort})=>
     return {abort(){if(done)return;done=true;clearTimeout(timer);activeReads--;onabort?.();}};
   }
   const path=new URL(url).pathname;
+  if(method==='GET'&&path==='/api/v2/library/info')return onload({status:200,responseText:JSON.stringify({status:'success',data:{path:libraryPath}})});
   if(method==='GET'&&path==='/api/item/list')return onload({status:200,responseText:JSON.stringify({status:'success',data:rows})});
   if(method==='POST'&&path==='/api/item/addFromURL'){
     const p=JSON.parse(data);sent.push(p);
-    rows.unshift({id:'fixture-'+sent.length,name:p.name,ext:'png',url:p.website,tags:p.tags});
+    (holdReceipt?held:rows).unshift({id:'fixture-'+sent.length,name:p.name,ext:'png',url:p.website,tags:p.tags});
     return onload({status:200,responseText:'{"status":"success"}'});
   }
   onerror();
@@ -92,17 +94,15 @@ async function run(art,widths,colors,expectedW,expectedH,black=false){
   assertTiles(canvas(),widths.slice().reverse(),colors.slice().reverse(),'reverse preview');reverse.click();
   const reference=controls().querySelector('.eagle-collage-hint').textContent;
   check(reference.includes(`${expectedW} × ${expectedH}`),'size hint differs from original-sized fixture');
-  const progressEl=controls().querySelector('.eagle-panel-foot .hint'), progress=[];
-  check(progressEl.getAttribute('aria-live')==='polite','progress is not announced');
-  const observer=new MutationObserver(()=>progress.push(progressEl.textContent));
-  observer.observe(progressEl,{childList:true,subtree:true,characterData:true});
-  const before=performance.now();controls().querySelector('.eagle-btn.primary').click();
-  try{await until(()=>sent.length===n+1,'PNG not submitted');}catch(e){throw Error(e.message+'; GETs '+(gets.length-previousGets)+'; status '+progressEl.textContent);}finally{observer.disconnect();}
+  const save=controls().querySelector('.eagle-btn.primary');const before=performance.now();save.click();save.click();
+  check(!controls(),'dialog must dismiss synchronously before downloads finish');
+  check(sent.length===n,'submission should await real compose');
+  check(!window.__eagleMedia.openCollage(art),'duplicate background compose allowed');
+  await until(()=>sent.length===n+1,'PNG not submitted');
   const elapsed=performance.now()-before;
-  check(progress.some(x=>x.includes(`读取原图 0 / ${widths.length}`))&&progress.some(x=>x.includes('核对原图尺寸'))&&progress.some(x=>x.includes(`合成图片 ${widths.length} / ${widths.length}`))&&progress.some(x=>x.includes('导出 PNG'))&&progress.some(x=>x.includes('保存中 · ')),'real progress phases missing: '+progress.join('|'));
   check(gets.length===previousGets+widths.length,'original requested more than once');
   check(peakReads===2&&activeReads===0,'original downloads were not limited to two active requests');
-  check(/^https:\/\/x\.com\/fixture\/status\/10[12]$/.test(sent[n].website)&&sent[n].tags.includes('Eagle 拼图')&&sent[n].notification===true,'canonical collage source, marker or native notification lost');
+  check(/^https:\/\/x\.com\/fixture\/status\/10[12]$/.test(sent[n].website)&&!(sent[n].tags||[]).length&&sent[n].name.endsWith(' 拼图')&&sent[n].notification===true,'canonical collage source, filename marker, no extra tags or notification lost');
   const out=await decodePng(sent[n].url);
   check(out.width===expectedW&&out.height===expectedH,`PNG dimensions ${out.width}x${out.height}`);
   assertTiles(out,widths,colors,'PNG');
@@ -115,6 +115,7 @@ async function run(art,widths,colors,expectedW,expectedH,black=false){
   out.width=out.height=0;
   await until(()=>!controls(),'collage panel did not close after successful submission');
   await window.__eagleMedia.refreshLibrary();
+  await until(()=>document.querySelector(".eagle-sp-status")?.textContent==="拼图已保存到 Eagle","confirmed collage terminal missing");
   check(!art.querySelector('.eagle-bar-btn:not(.eagle-gear)')?.classList.contains('eagle-saved'),'collage marker was mistaken for original collection');
   return Math.round(elapsed);
 }
@@ -123,7 +124,73 @@ addEventListener('load',async()=>{
     window.__eagleMedia.setConfirmTimeout(15,5);
     const a=await run(artA,[652,801,1229,862,535],palette.slice(0,5),4079,2048);
     const b=await run(artB,Array(7).fill(1024),palette,4096,292,true);
-    result.textContent=`PASS: 4079x2048 native stitch and 4096x292 equal-size scaled stitch; preview/reverse/PNG pixel edges, continuous stripe, opaque source black bar; 12 original GETs (peak 2), 2 submissions; simulated 40ms GET delays: ${a}ms/${b}ms.`;
+    const bad=createPost(103,[[64,64],[64,64]]);
+    bad.scrollIntoView({block:"center"});await until(()=>Array.from(bad.querySelectorAll('img')).every(i=>i.complete&&i.naturalWidth>0),'bad fixture images');
+    source.delete('https://pbs.twimg.com/media/Fixture103Tile1.png?name=orig');
+    const n=sent.length;check(window.__eagleMedia.openCollage(bad),'failure fixture dialog unavailable');controls().querySelector('.eagle-btn.primary').click();
+    check(!controls(),'failure path kept modal open');await until(()=>document.querySelector('.eagle-sp-status')?.textContent.startsWith('拼图失败'), 'no detached failure status');
+    check(sent.length===n,'partial collage submitted after failed original');
+    const detached=async(id,recycle)=>{
+      cfg.authorTag=true;holdReceipt=true;
+      const art=createPost(id,[[64,64],[96,64]]);
+      art.scrollIntoView({block:"center"});
+      await until(()=>Array.from(art.querySelectorAll("img")).every(x=>x.complete&&x.naturalWidth),"detached images not ready");
+      const n=sent.length, oldGets=gets.length;
+      check(window.__eagleMedia.openCollage(art),"detached collage selection unavailable");
+      controls().querySelector(".eagle-collage-reverse").click();
+      controls().querySelector(".eagle-btn.primary").click();check(!controls(),"detached dialog did not close");
+      // X virtualizes whole articles or reuses existing nodes for another author.
+      if(recycle){
+        art.querySelector("a[href*=status]").href="https://x.com/wrong/status/900";
+        art.querySelector("[data-testid=tweetText]").textContent="Wrong recycled content";
+        const author=document.createElement("div");author.dataset.testid="User-Name";author.innerHTML='<a href="/wrong">Wrong</a>';art.prepend(author);
+        art.querySelector(".fixtures").replaceChildren();
+      }else art.remove();
+      await until(()=>sent.length===n+1,"PNG not submitted after detach/recycle");
+      check(!document.querySelector(".eagle-save-preview.show"),"old anchor preview stuck on screen");
+      const p=sent[n];
+      check(p.website==="https://x.com/fixture/status/"+id&&p.tags?.join(",")==="@fixture"&&p.annotation.includes("Synthetic artwork "+id)&&!p.annotation.includes("Wrong"),"detached source/author/annotation changed");
+      check(p.name.endsWith(" 拼图")&&!p.name.includes("wrong"),"detached name changed");
+      check(gets.length===oldGets+2&&gets.slice(oldGets).every(url=>url.includes("Fixture"+id+"Tile")),"original detached targets replaced or duplicate GET");
+      const decoded=await decodePng(p.url);check(decoded.width===160&&decoded.height===64,"detached dimensions wrong");
+      assertTiles(decoded,[96,64],[palette[1],palette[0]],"detached reversed PNG");
+      const replacement=createPost(id,[[64,64],[96,64]]);
+      check(!window.__eagleMedia.openCollage(replacement),"pending detached collage permitted duplicate submit");
+      const status=document.querySelector("#eagle-collage-result");check(!status||!status.textContent.includes("已保存"),"submission falsely reported as confirmed");
+      rows.unshift(...held.splice(0));holdReceipt=false;
+      await window.__eagleMedia.refreshLibrary();
+      await until(()=>document.querySelector("#eagle-collage-result")?.textContent==="拼图已保存到 Eagle","receipt lost after detach/recycle");
+      check(!document.querySelector(".eagle-save-preview.show"),"detached receipt resurrected old overlay");
+      check(sent.length===n+1,"detached task duplicate writes");
+      // Clear prior live outcome before the next independent transaction.
+      document.querySelector("#eagle-collage-result").textContent="";
+      replacement.remove();art.remove();
+    };
+    await detached(104,false);
+    await detached(105,true);
+    cfg.askCategory=true;
+    const categorized=createPost(107,[[64,64],[96,64]]);
+    categorized.scrollIntoView({block:"center"});
+    await until(()=>Array.from(categorized.querySelectorAll("img")).every(i=>i.complete&&i.naturalWidth),"category images");
+    const catCount=sent.length;
+    check(window.__eagleMedia.openCollage(categorized),"category detached case unavailable");controls().querySelector(".eagle-btn.primary").click();categorized.remove();
+    await until(()=>document.querySelector("#eagle-cat-mask"),"explicit folder dialog did not open after detach");
+    const note=document.querySelector("#eagle-cat-mask textarea");check(note.value.includes("Synthetic artwork 107"),"detached category lost note");
+    const tag=document.querySelector("#eagle-cat-mask .eagle-tag-input-field");tag.value="manual";tag.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true,cancelable:true}));
+    document.querySelector("#eagle-cat-mask .eagle-btn.primary").click();await until(()=>sent.length===catCount+1,"detached category save not submitted");
+    check(sent[catCount].website==="https://x.com/fixture/status/107"&&sent[catCount].annotation.includes("Synthetic artwork 107")&&sent[catCount].tags.includes("@fixture")&&sent[catCount].tags.includes("manual"),"detached category changed metadata");
+    await until(()=>document.querySelector("#eagle-collage-result")?.textContent==="拼图已保存到 Eagle","detached category receipt missing");cfg.askCategory=false;
+    const switching=createPost(106,[[64,64],[64,64]]);
+    switching.scrollIntoView({block:"center"});
+    await until(()=>Array.from(switching.querySelectorAll("img")).every(i=>i.complete&&i.naturalWidth),"switch images");
+    const start=gets.length, submits=sent.length;
+    check(window.__eagleMedia.openCollage(switching),"switch case unavailable");controls().querySelector(".eagle-btn.primary").click();
+    await until(()=>gets.length>start,"switch task did not begin reading");libraryPath="fixture-B.library";
+    switching.remove();
+    await until(()=>document.querySelector("#eagle-collage-result")?.textContent.includes("库已切换"),"switch warning not surfaced");
+    check(sent.length===submits,"switched library received an unauthorized collage");
+    check(!document.querySelector(".eagle-save-preview.show"),"switch stuck old overlay");
+    result.textContent=`PASS: 4079x2048 native stitch and 4096x292 equal-size scaled stitch; preview/reverse/PNG pixel edges, continuous stripe, opaque source black bar; 12 original GETs (peak 2), 2 primary submissions; immediate dialog close, detached/recycled exact payload and late receipts, detached manual category, cross-library abort; simulated 40ms GET delays: ${a}ms/${b}ms.`;
   }catch(e){result.textContent='FAIL: '+e.message;}
 });
 </script>

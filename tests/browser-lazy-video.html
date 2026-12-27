@@ -1,0 +1,51 @@
+<!doctype html><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'self' file:; style-src 'unsafe-inline'; img-src data:; connect-src 'none'">
+<title>Eagle lazy video and exact original payload</title><output id="result">RUNNING</output>
+<style>article{width:420px;height:110px}button{min-height:22px}</style>
+<article id="lazy"><div data-testid="User-Name"><a href="/author">Author</a></div><a href="/author/status/101"><time>now</time></a><div data-testid="tweetText">Lazy video</div><div id="player" aria-label="Embedded video"><button id="play" aria-label="Play Video. 11 seconds long">Play</button></div><div role="group"><button data-engagement-action="reply">Reply</button></div></article>
+<article id="meta"><div data-testid="User-Name"><a href="/author">Author</a></div><a href="/author/status/102"><time>now</time></a><div data-testid="tweetText">Unrendered metadata</div><div id="gate" data-testid="mediaWarning">Sensitive media: <button id="unmask">View</button></div><div role="group"><button data-engagement-action="reply">Reply</button></div></article>
+<article id="photo"><div data-testid="User-Name"><a href="/author">Author</a></div><a href="/author/status/103"><time>now</time></a><div data-testid="tweetText">Still image</div><a href="/author/status/103/photo/1"><img id="thumb" width="40" height="35"></a><div role="group"><button data-engagement-action="reply">Reply</button></div></article>
+<script>
+const cfg={preventResave:false,authorTag:true}, result=document.querySelector('#result'), sent=[], rows=[];
+let plays=0,unmasked=0;
+window.addEventListener('error',ev=>result.textContent='FAIL: '+ev.message);
+window.GM_getValue=(k,d)=>Object.hasOwn(cfg,k)?cfg[k]:d;window.GM_setValue=(k,v)=>cfg[k]=v;
+const low='https://video.twimg.com/ext_tw_video/30001/pu/vid/320x180/low.mp4', high='https://video.twimg.com/ext_tw_video/30001/pu/vid/1280x720/high.mp4';
+const post=(id,media)=>({rest_id:String(id),core:{user_results:{result:{legacy:{screen_name:'author',name:'Author'}}}},legacy:{id_str:String(id),full_text:'Fixture',extended_entities:{media}}});
+const item=(id,url,lowUrl)=>({id_str:'30001',type:'video',expanded_url:'https://x.com/author/status/'+id+'/video/1',media_url_https:'https://pbs.twimg.com/ext_tw_video_thumb/30001/pu/img/FakePoster.jpg',video_info:{variants:[{url:lowUrl,content_type:'video/mp4',bitrate:200000},{url,content_type:'video/mp4',bitrate:2500000}]}});
+let response={data:{lazy:post(101,[item(101,high,low)]),meta:post(102,[item(102,high,low)])}};
+window.fetch=async()=>new Response(JSON.stringify(response),{headers:{'content-type':'application/json'}});
+const c=document.createElement('canvas');c.width=20;c.height=20;c.getContext('2d').fillRect(0,0,20,20);
+const thumb=document.querySelector('#thumb');const cdn='https://pbs.twimg.com/media/PhotoLazyAAA.jpg?name=small';
+thumb.srcset=c.toDataURL()+' 1x';thumb.src=cdn;Object.defineProperty(thumb,'currentSrc',{get:()=>cdn});
+document.querySelector('#play').addEventListener('click',()=>{plays++;document.querySelector('#player').innerHTML='<video poster="https://pbs.twimg.com/ext_tw_video_thumb/30001/pu/img/FakePoster.jpg"></video>'});
+document.querySelector('#unmask').addEventListener('click',()=>unmasked++);
+window.GM_xmlhttpRequest=({method,url,data,onload,onerror})=>{
+ const path=new URL(url).pathname;
+ if(method==='GET'&&path==='/api/item/list')return onload({status:200,responseText:JSON.stringify({status:'success',data:rows})});
+ if(method==='POST'&&path==='/api/item/addFromURL'){const p=JSON.parse(data);sent.push(p);return onload({status:200,responseText:'{"status":"success"}'});}onerror?.();
+};
+</script><script src="../save-twitter-media-to-eagle.user.js"></script><script>
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));async function until(f,label){for(let i=0;i<400;i++){if(f())return;await sleep(12);}throw Error(label)}
+const check=(v,l)=>{if(!v)throw Error(l)},btn=id=>document.querySelector('#'+id+' .eagle-bar-btn:not(.eagle-gear)');
+addEventListener('load',async()=>{try{
+ window.__eagleMedia.setConfirmTimeout(20,5);window.__eagleMedia.rescan();
+ await until(()=>btn('lazy')&&btn('meta'),'unloaded or gated media lacks action');
+ btn('lazy').click();btn('meta').click();await sleep(100);check(!plays&&!unmasked&&!sent.length,'clicked lazy or warning automatically');
+ check(btn('lazy').classList.contains('eagle-waiting'),'lazy availability not waiting');
+ await fetch('https://x.com/i/api/graphql/fixture/TweetDetail');await until(()=>window.__eagleMedia.videos().some(e=>e[1]===high),'metadata best variant not harvested');
+ btn('meta').click();await sleep(200);check(!sent.length&&!unmasked,'metadata bypassed warning');
+ document.querySelector('#play').click();await until(()=>window.__eagleMedia.media(document.querySelector('#lazy')).targets.some(t=>t.url===high),'original video never resolved');
+ btn('lazy').click();await until(()=>sent.length===1,'real video save not submitted');
+ check(sent[0].url===high&&sent[0].website==='https://x.com/author/status/101/video/1'&&sent[0].tags.join(',')==='@author','incorrect source, variant or extra tags');
+ rows.push({id:'video',name:sent[0].name,url:sent[0].website,ext:'mp4'});await window.__eagleMedia.refreshLibrary();
+ await until(()=>!btn('lazy').classList.contains('eagle-busy'),'video receipt did not settle');
+ await until(()=>thumb.complete&&thumb.naturalWidth,'test cached thumbnail not decoded');
+ btn('photo').click();const cue=document.querySelector('.eagle-save-preview.show');
+ check(cue?.querySelector('canvas')&&!cue.querySelector('img[src^="https:"]'),'preview not immediate or initiated remote thumbnail');
+ await until(()=>sent.length===2,'still image not submitted');
+ check(sent[1].url.includes('name=orig')&&!sent[1].url.startsWith('data:')&&sent[1].tags.join(',')==='@author','thumbnail degraded original or non-author tag');
+ rows.push({id:'photo',name:sent[1].name,url:sent[1].website,ext:'jpg'});await window.__eagleMedia.refreshLibrary();
+ result.textContent='PASS: pre-play action, explicit loading, content warning preserved, highest MP4 variant, original photo URL, immediate cached canvas cue, only author tags.';
+}catch(e){result.textContent='FAIL: '+e.message;}});
+</script>
