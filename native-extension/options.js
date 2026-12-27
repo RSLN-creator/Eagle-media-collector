@@ -21,17 +21,23 @@ document.querySelector("#import").addEventListener("click",async e=>{
 // Optional browser authorization is separate from migration/export and never
 // requested from a page script or merely because the settings page opens.
 const capturePermission={origins:["<all_urls>"]};
+const personalRequiredCapture=(browser.runtime.getManifest().host_permissions||[]).includes("<all_urls>");
 const captureEnable=document.querySelector("#capture-enable"),captureRevoke=document.querySelector("#capture-revoke");
 const captureStatus=document.querySelector("#capture-permission-status"),captureResult=document.querySelector("#capture-permission-result");
 async function refreshCapturePermission(){
   try{
     const allowed=await browser.permissions.contains(capturePermission);
+    if(personalRequiredCapture){
+      captureStatus.textContent=allowed?"个人版：浏览器安装已授予单击截图权限（所有网站权限，实际截图仅限原站），无需再点启用。":"个人版：浏览器尚未授予安装所需的截图权限，请检查浏览器扩展权限。";
+      captureEnable.disabled=true;captureRevoke.disabled=true;
+      return;
+    }
     captureStatus.textContent=allowed?"浏览器已授予单击截图权限（所有网站权限，实际截图仅限原站）。":"未授予额外权限；右键/工具栏/快捷键仍可截图。";
     captureEnable.disabled=allowed;captureRevoke.disabled=!allowed;
   }catch{captureStatus.textContent="无法检查可选权限；保持默认右键截图。";captureEnable.disabled=true;captureRevoke.disabled=true;}
 }
 captureEnable.addEventListener("click",async event=>{
-  if(!event.isTrusted)return;
+  if(!event.isTrusted||personalRequiredCapture)return;
   try{
     const granted=await browser.permissions.request(capturePermission);
     captureResult.textContent=granted?"已启用：可在 X 原帖直接点击相机截图。":"未授权：仍可使用右键截图。";
@@ -39,7 +45,7 @@ captureEnable.addEventListener("click",async event=>{
   await refreshCapturePermission();
 });
 captureRevoke.addEventListener("click",async event=>{
-  if(!event.isTrusted)return;
+  if(!event.isTrusted||personalRequiredCapture)return;
   try{
     await browser.permissions.remove(capturePermission);
     captureResult.textContent="已请求撤销；已通过右键授权的单个标签页仍按浏览器临时权限工作。";

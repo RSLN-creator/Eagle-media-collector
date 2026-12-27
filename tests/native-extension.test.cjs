@@ -5,7 +5,7 @@ function get(url,extra={}){return P.request({method:"GET",url,...extra})}
 function post(path,payload){return P.request({method:"POST",url:"http://localhost:41595"+path,data:JSON.stringify(payload)})}
 test("native permission scope and request allowlist",()=>{
   const manifest=JSON.parse(fs.readFileSync(path.join(ext,"manifest.json"),"utf8"));
-  assert.equal(manifest.version,"4.0.7");
+  assert.equal(manifest.version,"4.0.8");
   assert.equal(manifest.manifest_version,3);
   assert.equal(manifest.browser_specific_settings.gecko.strict_min_version,"128.0");
   assert.ok(manifest.permissions.includes("activeTab"));
@@ -139,9 +139,9 @@ test("native snapshot direct dispatch confirms baseline and does not claim accep
   }
   const good=scenario({receipt:true});assert.equal((await good.call()).state,"submitted");await new Promise(r=>setImmediate(r));assert.equal(good.stats().receipts,1);
   const pending=scenario();assert.equal((await pending.call()).state,"submitted");assert.equal(pending.stats().receipts,0);
-  const bad=scenario({accepted:false});assert.deepEqual({...await bad.call()},{ok:false,error:"fixture rejected"});assert.equal(bad.stats().receipts,0);
+  const bad=scenario({accepted:false});assert.deepEqual({...await bad.call()},{ok:false,error:"fixture rejected",stage:"submit"});assert.equal(bad.stats().receipts,0);
   const switched=scenario({epoch:2});assert.equal((await switched.call()).ok,false);assert.equal(switched.stats().submits,0);
-  const noBaseline=scenario({baseline:false});assert.equal((await noBaseline.call()).ok,false);assert.equal(noBaseline.stats().submits,0);
+  const noBaseline=scenario({baseline:false});const absent=await noBaseline.call();assert.equal(absent.ok,false);assert.equal(absent.stage,"baseline");assert.equal(noBaseline.stats().submits,0);
 });
 
 test("native video posterless evidence requires complete raw single media plus exactly one visible player",()=>{

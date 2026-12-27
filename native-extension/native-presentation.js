@@ -14,9 +14,10 @@
       box.style.setProperty("--eagle-notice-offset",offset+"px");
       offset+=box.getBoundingClientRect().height+8;
     }
+    nativePlaceDiagnostic();
   }
   function nativeNoticeCollision(left,top,width,height){
-    return nativeVisibleNotices().some(box=>{
+    return [...nativeVisibleNotices(),nativeDiagnosticEl].filter(box=>box?.isConnected).some(box=>{
       const r=box.getBoundingClientRect();
       return left<r.right+4&&left+width>r.left-4&&top<r.bottom+4&&top+height>r.top-4;
     });

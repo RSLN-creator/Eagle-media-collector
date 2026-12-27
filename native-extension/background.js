@@ -113,10 +113,15 @@ async function activeUnchanged(tab){
 async function badge(tabId,text,title){
   try{await browser.action.setBadgeText({tabId,text});await browser.action.setTitle({tabId,title});}catch{}
 }
-async function notify(tab,text,token=null,reasonOverride=null){
+async function notify(tab,text,token=null,reasonOverride=null,stage="generic"){
   // Only a coarse, fixed code may cross into the X page. The full reason,
   // including any private folder/path from a failed import, stays in chrome.
-  const reason=reasonOverride||(/遮挡|重叠|overlap|covers the post/i.test(text)?"occluded":
+  const reason=reasonOverride||(/Eagle 库已切换|Eagle library changed/i.test(text)?"library-changed":
+    /无法(?:读取|核对) Eagle.*基线|Cannot verify Eagle.*baseline/i.test(text)?"baseline":
+    /自动归档失败|上次目录不在|根目录|folder.*(?:failed|missing)|Previous folder not in/i.test(text)?"archive":
+    /连接失败|网络错误|network error|connection refused|HTTP\s+5\d\d/i.test(text)?"connection":
+    /Eagle 未接受|Eagle 返回|Eagle did not accept|提交失败/i.test(text)?"submit":
+    /遮挡|重叠|overlap|covers the post/i.test(text)?"occluded":
     /旋转|变形|transformed/i.test(text)?"transformed":
     /顶部|top.*width/i.test(text)?"top":
     /裁切|clipped/i.test(text)?"clipped":
@@ -125,7 +130,7 @@ async function notify(tab,text,token=null,reasonOverride=null){
     /位置已变化|切换|已变化|changed/i.test(text)?"changed":
     /找不到原帖|Post not found/i.test(text)?"not-found":
     /弹层|弹窗|模态|dialog|modal/i.test(text)?"dialog":
-    /缩放|尺寸|zoom|scale/i.test(text)?"geometry":"generic");
+    /缩放|尺寸|zoom|scale/i.test(text)?"geometry":stage);
   try{await browser.tabs.sendMessage(tab.id,{kind:"native-error",token,reason},{frameId:0});}catch{}
   await badge(tab.id,"!",text);
 }
@@ -136,7 +141,7 @@ async function captureSnapshot(tab,selection){
   // alias permission check. A second gesture must never send native-error
   // to the current capture or clear its content selection/token.
   if(captures.has(tab.id)){await badge(tab.id,"…","已有截图在处理中，请稍后");return {error:"已有截图在处理中"};}
-  let interrupted=false,token="";
+  let interrupted=false,token="",stage="selection";
   const activate=info=>{if(info.windowId===tab.windowId&&info.tabId!==tab.id)interrupted=true;};
   const update=(id,change)=>{if(id===tab.id&&(change.url||change.status==="loading"))interrupted=true;};
   const focus=id=>{if(id!==tab.windowId)interrupted=true;};
@@ -168,7 +173,7 @@ async function captureSnapshot(tab,selection){
     const zoom=await browser.tabs.getZoom(tab.id);
     const captureOptions=EaglePolicy.captureOptions(measured.capture,zoom);
     if(!await current()||interrupted)throw Error("标签页或缩放已变化，未截图，请重试");
-    let data;
+    let data;stage="capture";
     try{data=await browser.tabs.captureVisibleTab(tab.windowId,captureOptions);}
     catch(error){
       const raw=String(error?.message||"");
@@ -179,7 +184,7 @@ async function captureSnapshot(tab,selection){
       }
       throw Error("浏览器原生截图失败，未保存；请关闭弹层或恢复 100% 缩放后重试。");
     }
-    EaglePolicy.checkImage(data,measured.capture);
+    stage="verification";EaglePolicy.checkImage(data,measured.capture);
     if(Math.abs(await browser.tabs.getZoom(tab.id)-zoom)>.00001)throw Error("截图期间页面缩放已变化，未保存，请重试");
     if(!await current()||interrupted)throw Error("标签页已变化，未截图，请重试");
     const verified=await send("native-verify",{token,capture:measured.capture});
@@ -191,8 +196,12 @@ async function captureSnapshot(tab,selection){
       pendingReceipts.delete(token);
       if(latestByTab.get(tab.id)===token)badge(tab.id,"?","快照入库尚未确认，请到 Eagle 查看");
     },180000);
+    stage="submit";
     const result=await send("native-submit",{token,capture:measured.capture,data});
-    if(!result?.ok)throw Error(result?.error||"Eagle 未接受截图");
+    if(!result?.ok){
+      if(["baseline","archive","submit"].includes(result?.stage))stage=result.stage;
+      throw Error(result?.error||"Eagle 未接受截图");
+    }
     if(result.state!=="submitted")throw Error("快照状态未知，未确认入库");
     if(pendingReceipts.has(token)&&record.state==="awaiting"){
       record.state="submitted";await badge(tab.id,"…","快照入库中，尚未确认");
@@ -201,7 +210,7 @@ async function captureSnapshot(tab,selection){
   }catch(error){
     if(token)pendingReceipts.delete(token);
     const text=String(error?.message||"原生截图失败，请重新尝试").slice(0,240);
-    await notify(tab,text,token||null,error?.nativeReason||null);return {error:text};
+    await notify(tab,text,token||null,error?.nativeReason||null,stage);return {error:text};
   }finally{
     captures.delete(tab.id);
     browser.tabs.onActivated.removeListener(activate);
