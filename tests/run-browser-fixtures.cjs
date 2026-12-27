@@ -12,7 +12,7 @@ const defaultBrowser = process.platform==='win32' ? 'C:/Program Files (x86)/Micr
 const browser = process.argv[2] || process.env.EAGLE_BROWSER || defaultBrowser;
 const fixtures = process.argv.slice(3).length ? process.argv.slice(3) : [
   'browser-save-flow.html','browser-collage-flow.html','browser-polish-flow.html',
-  'browser-quote-flow.html','browser-author-folder.html','browser-inline-source.html','browser-library-identity.html','browser-action-layout.html',
+  'browser-quote-flow.html','browser-author-folder.html','browser-inline-source.html','browser-library-identity.html','browser-action-layout.html','browser-lazy-video.html',
 ];
 
 async function run(fixture) {

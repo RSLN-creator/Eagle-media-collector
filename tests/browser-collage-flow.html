@@ -92,17 +92,15 @@ async function run(art,widths,colors,expectedW,expectedH,black=false){
   assertTiles(canvas(),widths.slice().reverse(),colors.slice().reverse(),'reverse preview');reverse.click();
   const reference=controls().querySelector('.eagle-collage-hint').textContent;
   check(reference.includes(`${expectedW} × ${expectedH}`),'size hint differs from original-sized fixture');
-  const progressEl=controls().querySelector('.eagle-panel-foot .hint'), progress=[];
-  check(progressEl.getAttribute('aria-live')==='polite','progress is not announced');
-  const observer=new MutationObserver(()=>progress.push(progressEl.textContent));
-  observer.observe(progressEl,{childList:true,subtree:true,characterData:true});
-  const before=performance.now();controls().querySelector('.eagle-btn.primary').click();
-  try{await until(()=>sent.length===n+1,'PNG not submitted');}catch(e){throw Error(e.message+'; GETs '+(gets.length-previousGets)+'; status '+progressEl.textContent);}finally{observer.disconnect();}
+  const save=controls().querySelector('.eagle-btn.primary');const before=performance.now();save.click();save.click();
+  check(!controls(),'dialog must dismiss synchronously before downloads finish');
+  check(sent.length===n,'submission should await real compose');
+  check(!window.__eagleMedia.openCollage(art),'duplicate background compose allowed');
+  await until(()=>sent.length===n+1,'PNG not submitted');
   const elapsed=performance.now()-before;
-  check(progress.some(x=>x.includes(`读取原图 0 / ${widths.length}`))&&progress.some(x=>x.includes('核对原图尺寸'))&&progress.some(x=>x.includes(`合成图片 ${widths.length} / ${widths.length}`))&&progress.some(x=>x.includes('导出 PNG'))&&progress.some(x=>x.includes('保存中 · ')),'real progress phases missing: '+progress.join('|'));
   check(gets.length===previousGets+widths.length,'original requested more than once');
   check(peakReads===2&&activeReads===0,'original downloads were not limited to two active requests');
-  check(/^https:\/\/x\.com\/fixture\/status\/10[12]$/.test(sent[n].website)&&sent[n].tags.includes('Eagle 拼图')&&sent[n].notification===true,'canonical collage source, marker or native notification lost');
+  check(/^https:\/\/x\.com\/fixture\/status\/10[12]$/.test(sent[n].website)&&!(sent[n].tags||[]).length&&sent[n].name.endsWith(' 拼图')&&sent[n].notification===true,'canonical collage source, filename marker, no extra tags or notification lost');
   const out=await decodePng(sent[n].url);
   check(out.width===expectedW&&out.height===expectedH,`PNG dimensions ${out.width}x${out.height}`);
   assertTiles(out,widths,colors,'PNG');
@@ -115,6 +113,7 @@ async function run(art,widths,colors,expectedW,expectedH,black=false){
   out.width=out.height=0;
   await until(()=>!controls(),'collage panel did not close after successful submission');
   await window.__eagleMedia.refreshLibrary();
+  await until(()=>document.querySelector(".eagle-sp-status")?.textContent==="拼图已保存到 Eagle","confirmed collage terminal missing");
   check(!art.querySelector('.eagle-bar-btn:not(.eagle-gear)')?.classList.contains('eagle-saved'),'collage marker was mistaken for original collection');
   return Math.round(elapsed);
 }
@@ -123,7 +122,13 @@ addEventListener('load',async()=>{
     window.__eagleMedia.setConfirmTimeout(15,5);
     const a=await run(artA,[652,801,1229,862,535],palette.slice(0,5),4079,2048);
     const b=await run(artB,Array(7).fill(1024),palette,4096,292,true);
-    result.textContent=`PASS: 4079x2048 native stitch and 4096x292 equal-size scaled stitch; preview/reverse/PNG pixel edges, continuous stripe, opaque source black bar; 12 original GETs (peak 2), 2 submissions; simulated 40ms GET delays: ${a}ms/${b}ms.`;
+    const bad=createPost(103,[[64,64],[64,64]]);
+    bad.scrollIntoView({block:"center"});await until(()=>Array.from(bad.querySelectorAll('img')).every(i=>i.complete&&i.naturalWidth>0),'bad fixture images');
+    source.delete('https://pbs.twimg.com/media/Fixture103Tile1.png?name=orig');
+    const n=sent.length;check(window.__eagleMedia.openCollage(bad),'failure fixture dialog unavailable');controls().querySelector('.eagle-btn.primary').click();
+    check(!controls(),'failure path kept modal open');await until(()=>document.querySelector('.eagle-sp-status')?.textContent.startsWith('拼图失败'), 'no detached failure status');
+    check(sent.length===n,'partial collage submitted after failed original');
+    result.textContent=`PASS: 4079x2048 native stitch and 4096x292 equal-size scaled stitch; preview/reverse/PNG pixel edges, continuous stripe, opaque source black bar; 12 original GETs (peak 2), 2 submissions; immediate dialog close and detached failure; simulated 40ms GET delays: ${a}ms/${b}ms.`;
   }catch(e){result.textContent='FAIL: '+e.message;}
 });
 </script>

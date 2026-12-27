@@ -4,7 +4,7 @@
 <style>
 body{margin:4px;font:14px/1.2 system-ui}.row,.tail{display:flex;align-items:center}.row{justify-content:space-between;max-width:100%}.tail{gap:5px}
 .native{box-sizing:border-box;display:flex;justify-content:center;align-items:center;width:32px;height:32px;padding:0;border:0;background:transparent;color:#536471}.native svg{width:19px;height:19px}
-article{max-width:100%;padding-block:4px}.media{display:flex;position:relative;width:190px;height:60px}.media button{position:absolute;bottom:0;right:0;display:grid;place-items:center;height:28px;width:28px;padding:0;border:0;border-radius:9px;background:rgb(47,50,55);color:white;font-size:13px}.media button svg{width:14px;height:14px}
+article{max-width:100%;padding-block:4px}.media{display:flex;position:relative;width:190px;height:60px}.media img{display:block;width:95px;height:60px}.media button{position:absolute;bottom:0;right:0;display:grid;place-items:center;box-sizing:border-box;height:32px;width:36px;padding:0 10px;border:0;border-radius:999px;background:rgb(47,50,55);color:white;font-size:14px;font-weight:700;line-height:18px}.media button svg{width:16px;height:16px}
 </style>
 <main></main>
 <script>
@@ -41,19 +41,27 @@ addEventListener('load',async()=>{try{
   }
  }
  const gear=timeline.querySelector('.eagle-gear');gear.focus({preventScroll:true});await until(()=>document.querySelector('.eagle-tip-bubble.show'),'focus tooltip absent (focused '+(document.activeElement===gear)+', connected '+gear.isConnected+', label '+gear.dataset.eagleTip+', markup '+document.querySelector('.eagle-tip-bubble')?.outerHTML+')');
- await sleep(160);const tip=document.querySelector('.eagle-tip-bubble'), tr=tip.getBoundingClientRect(),gr=gear.getBoundingClientRect();
+ await sleep(160);const tip=document.querySelector('.eagle-tip-bubble'), tr=tip.getBoundingClientRect(),gr=gear.getBoundingClientRect();check(parseFloat(getComputedStyle(tip).fontSize)<=11.5,'native tooltip font is oversized');
  check(Math.abs(tr.top-gr.bottom-2)<=2&&getComputedStyle(tip).fontWeight==='400','bookmark tooltip baseline: '+JSON.stringify({gap:tr.top-gr.bottom,f:getComputedStyle(tip).fontWeight,ring:getComputedStyle(gear).getPropertyValue('--eagle-ring-size'),r:gr.toJSON(),t:tr.toJSON()}));
- const priorShare=timeline.querySelector('[data-engagement-action="share"]');let nativeClicks=0;priorShare.addEventListener('click',()=>nativeClicks++);priorShare.click();check(nativeClicks===1,'native action intercepted');
+ const priorShare=timeline.querySelector('[data-engagement-action="share"]');
+ const nativeTip=document.createElement('div');nativeTip.setAttribute('role','tooltip');nativeTip.textContent='Share';const sr=priorShare.getBoundingClientRect();
+ nativeTip.style.cssText='position:fixed;left:'+(sr.left+sr.width/2-17)+'px;top:'+(sr.bottom+2)+'px;background:rgb(42,42,42);color:white;font:400 10px/13px system-ui;border-radius:20px;padding:2px 7px';
+ document.body.appendChild(nativeTip);priorShare.focus({preventScroll:true});await sleep(800);nativeTip.remove();
+ gear.focus({preventScroll:true});await until(()=>getComputedStyle(document.querySelector('.eagle-tip-bubble')).fontSize==='10px','visible native tooltip sample not applied');
+ let nativeClicks=0;priorShare.addEventListener('click',()=>nativeClicks++);priorShare.click();check(nativeClicks===1,'native action intercepted');
  gear.click();const sections=[...document.querySelectorAll('.eagle-settings-group')];check(sections.length===4&&sections.filter(x=>x.open).length===1,'missing compact categories');
  const first=sections[0].querySelector('summary'),last=document.querySelector('.eagle-panel-foot .primary');
  first.focus();first.dispatchEvent(new KeyboardEvent('keydown',{key:'Tab',shiftKey:true,bubbles:true,cancelable:true}));check(document.activeElement===last,'summary escaped focus trap');
- const display=sections.find(x=>x.dataset.section==='display');display.querySelector('summary').click();check(display.open&&!sections[0].open,'group did not switch');
- check(document.querySelector('[data-eagle-setting="hidePromoted"]').checked===false,'explicit ad-off overwritten');
+ const display=sections.find(x=>x.dataset.section==='display');display.querySelector('summary').click();check(display.open&&sections[0].open,'categories should expand independently');
+ const ad=document.querySelector('[data-eagle-setting="hidePromoted"]');check(ad.checked===false&&ad.closest('details').dataset.section==='capture','ad-off overwritten or under wrong category');
  const theme=document.querySelector('[data-eagle-setting="darkMode"]');theme.click();check(document.querySelector('.eagle-settings').classList.contains('eagle-theme-dark'),'dark mode lost');
- last.click();timeline.dispatchEvent(new PointerEvent('pointerenter'));await until(()=>document.querySelector('.eagle-collage-fab.show'),'missing collage');
- await sleep(180);const fab=document.querySelector('.eagle-collage-fab'),edit=timeline.querySelector('[aria-label="Edit image"]');await until(()=>getComputedStyle(fab).borderRadius===getComputedStyle(edit).borderRadius&&getComputedStyle(fab).backgroundColor===getComputedStyle(edit).backgroundColor,'Edit frame not inherited');check(Math.abs(fab.getBoundingClientRect().width-edit.getBoundingClientRect().width)<1&&Math.abs(fab.getBoundingClientRect().top-edit.getBoundingClientRect().top)<1,'native frame geometry drift');
+ last.click();const photo=timeline.querySelector('.media img');const p=photo.getBoundingClientRect();photo.dispatchEvent(new PointerEvent('pointerover',{bubbles:true,clientX:p.left+3,clientY:p.top+3}));await until(()=>document.querySelector('.eagle-collage-fab.show'),'missing collage');
+ await sleep(180);const fab=document.querySelector('.eagle-collage-fab'),edit=timeline.querySelector('[aria-label="Edit image"]');await until(()=>getComputedStyle(fab).borderRadius===getComputedStyle(edit).borderRadius&&getComputedStyle(fab).backgroundColor===getComputedStyle(edit).backgroundColor,'Edit frame not inherited');check(Math.abs(fab.getBoundingClientRect().width-edit.getBoundingClientRect().width)<1&&Math.abs(fab.getBoundingClientRect().height-edit.getBoundingClientRect().height)<1&&Math.abs(fab.getBoundingClientRect().top-edit.getBoundingClientRect().top)<1&&getComputedStyle(fab).paddingLeft===getComputedStyle(edit).paddingLeft,'native frame geometry drift: '+JSON.stringify({fab:fab.getBoundingClientRect().toJSON(),edit:edit.getBoundingClientRect().toJSON(),css:fab.style.cssText,pad:getComputedStyle(fab).paddingLeft,basePad:getComputedStyle(edit).paddingLeft}));
  check(getComputedStyle(fab.querySelector('svg')).display!=='none'&&getComputedStyle(fab.querySelector('span')).display==='none','idle collage not icon only');
  fab.focus();if(fab.matches(':focus-visible'))check(getComputedStyle(fab.querySelector('svg')).display==='none'&&getComputedStyle(fab.querySelector('span')).display!=='none','focus label did not replace icon');
- result.textContent='PASS: 320/480/680px timeline and detail; worst tail pitch spread '+maxError.toFixed(1)+' CSS px; native click, tooltip, disclosure keyboard trap, stored ad-off, dark mode, Edit frame.';
+ fab.blur();const gr2=gear.getBoundingClientRect();gear.dispatchEvent(new PointerEvent('pointerover',{bubbles:true,clientX:gr2.left+3,clientY:gr2.top+3}));await sleep(150);
+ check(!fab.classList.contains('show'),'action bar triggered or retained collage');
+ gear.focus();await sleep(100);const tooltip=document.querySelector('.eagle-tip-bubble');tooltip.dispatchEvent(new PointerEvent('pointerover',{bubbles:true}));check(!fab.classList.contains('show'),'tooltip triggered collage');
+ result.textContent='PASS: 320/480/680px timeline and detail; worst tail pitch spread '+maxError.toFixed(1)+' CSS px; native click, tooltip, disclosure keyboard trap, stored ad-off, dark mode, Edit frame and media-only hover.';
 }catch(e){result.textContent='FAIL: '+e.message;}});
 </script>

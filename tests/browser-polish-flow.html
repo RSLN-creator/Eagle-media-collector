@@ -54,17 +54,19 @@ addEventListener('load',async()=>{
     hashtag.scrollIntoView({block:'center'});button(hashtag).click();await until(()=>sent.length===4,'custom-only submit missing');
     check(sent.slice(2).every(p=>p.notification===false),'custom-only did not suppress native request');
     await until(()=>button(hashtag).classList.contains('eagle-pending'),'custom pending state missing');
-    check(preview()&&/^待入库/.test(preview().querySelector('.eagle-sp-status').textContent)&&!preview().textContent.includes('等待 Eagle'),'unconfirmed save was verbose or falsely shown complete');
-    window.scrollTo(0,2500);await sleep(300);check(preview(),'preview dismissed without grace period');
-    await until(()=>!preview(),'off-screen preview remained stuck');
+    check(preview()&&preview().querySelector('.eagle-sp-status').textContent===''&&!preview().textContent.includes('等待 Eagle'),'unconfirmed save was verbose or falsely shown complete');
+    const y=preview().getBoundingClientRect().top, old=window.scrollY;
+    window.scrollTo(0,old+24);await sleep(120);const delta=scrollY-old;
+    check(preview()&&Math.abs(preview().getBoundingClientRect().top-(y-delta))<=2,'preview failed to track anchor scroll');
+    window.scrollTo(0,2500);await until(()=>!preview(),'off-screen preview remained stuck');check(!preview(),'off-screen notice stuck to viewport');
     check(button(hashtag).classList.contains('eagle-pending'),'off-screen dismissal stopped tracking');
     sent.slice(2).forEach(receipt);await window.__eagleMedia.refreshLibrary();check(!button(hashtag).classList.contains('eagle-pending'),'late receipt failed after notice dismissal');
     window.scrollTo(0,0);window.__eagleMedia.openSettings();setting('notificationMode','both');setting('actionLanguage','en');closeSettings();
-    organic.dispatchEvent(new PointerEvent('pointerenter'));await until(()=>document.querySelector('.eagle-collage-fab.show'),'collage trigger absent');
+    organic.querySelector('.media a').focus();await until(()=>document.querySelector('.eagle-collage-fab.show'),'collage trigger absent');
     const fab=document.querySelector('.eagle-collage-fab');check(fab.querySelector('span').textContent==='Collage','floating language not applied');
     check(getComputedStyle(fab.querySelector('span')).display==='none'&&getComputedStyle(fab.querySelector('svg')).display!=='none','normal collage trigger not icon-only');
     fab.focus();await sleep(50);if(fab.matches(':focus-visible'))check(getComputedStyle(fab.querySelector('span')).display!=='none'&&getComputedStyle(fab.querySelector('svg')).display==='none','focus trigger did not replace icon');
-    result.textContent='PASS: default-on reversible dynamic ads only; three-way persisted notices; pending receipt after scroll grace; localized icon-only action.';
+    result.textContent='PASS: default-on reversible dynamic ads only; three-way persisted notices; quiet pending receipt even after immediate off-screen dismissal; localized icon-only action.';
   }catch(e){result.textContent='FAIL: '+e.message;}
 });
 </script>
