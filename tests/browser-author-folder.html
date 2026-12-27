@@ -4,7 +4,7 @@
 <output id="result">RUNNING</output>
 <article><div data-testid="User-Name"><a href="/Alice">Alice 作者</a></div><a href="/Alice/status/404"><time datetime="2026-01-01">now</time></a><div data-testid="tweetText">Author folder fixture</div><a href="/Alice/status/404/photo/1"><img width="100" height="60" src="https://pbs.twimg.com/media/FakeAuthorPhotoAAA.jpg"></a><div role="group"><button data-engagement-action="reply">Reply</button></div></article>
 <script>
-const result=document.querySelector('#result'),cfg={preventResave:false},rows=[],sent=[],creates=[];
+const result=document.querySelector('#result'),cfg={preventResave:false,authorGroupEnabled:false,authorQuarterEnabled:false},rows=[],sent=[],creates=[];
 const folders=[{id:'root',name:'Selected Root',children:[]},{id:'manual',name:'Manual Folder',children:[]}];
 window.addEventListener('error',e=>result.textContent='FAIL: '+e.message);
 window.GM_getValue=(k,otherwise)=>Object.hasOwn(cfg,k)?cfg[k]:otherwise;window.GM_setValue=(k,v)=>cfg[k]=v;
