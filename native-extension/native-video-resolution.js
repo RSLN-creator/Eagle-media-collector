@@ -40,23 +40,24 @@
       if(n.matches("img")&&!n.matches(VIDEO_POSTER_SEL)&&!nativeVideoPosterMatches(n,known))continue;
       if(!n.matches("img,video")&&hints.some(m=>m!==n&&m.matches("img,video")&&(n.contains(m)||n.parentElement===m.parentElement)))continue;
       const key=[...nativeVideoIds(n,own)][0]||n;if(seen.has(key))continue;seen.add(key);
-      out.push({type:"video",previewOnly:true,previewNode:n});if(out.length>=3)break;
+      const ids=[...nativeVideoIds(n,own)],entry=known.find(e=>ids.includes(nativeVideoAssetId(e.poster||e.url)));out.push({type:"video",previewOnly:true,previewNode:n,previewPoster:n.getAttribute?.("poster")||entry?.poster||""});if(out.length>=3)break;
     }
-    return out.length?out:[{type:"video",previewOnly:true}];
+    return out.length?out:[{type:"video",previewOnly:true,previewPoster:known.length===1&&postMediaById.get(status?.id)?.complete===true?known[0].poster||"":""}];
   }
   function nativePendingVideoGated(article,status){
     return Array.from(article.querySelectorAll('[data-testid="mediaWarning"],[data-testid="contentWarning"],[data-testid="sensitiveMediaWarning"],[aria-label*="sensitive content" i]')).some(n=>!isInQuotedTweet(n,article)&&!isInForeignStatusCard(n,article,status?.id)&&nativeVisibleVideoHint(n));
   }
-  async function nativeResolvePendingMedia(article,status,epoch,deadline=Date.now()+9000){
+  async function nativeResolvePendingMedia(article,status,epoch,deadline=Date.now()+30000){
     const page=location.href;
     // Observe X's existing metadata and rendered players only. Don't force
     // autoplay, fetch private endpoints, consume an HLS playlist, or wait
     // for the entire media to download. Continue as soon as MP4 is exact.
+    const started=Date.now();
     while(Date.now()<deadline){
       if(!article.isConnected||location.href!==page||getStatusInfo(article)?.url!==status?.url||library.epoch!==epoch)return {cancelled:true,targets:[],pending:1};
       if(nativePendingVideoGated(article,status))return {gated:true,targets:[],pending:1};
       const media=collectMedia(article);if(media.targets.length||!media.pending)return media;
-      await new Promise(resolve=>setTimeout(resolve,200));
+      await new Promise(resolve=>setTimeout(resolve,Date.now()-started<4000?160:500));
     }
     return {targets:[],pending:1,expired:true};
   }

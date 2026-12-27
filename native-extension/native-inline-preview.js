@@ -1,3 +1,4 @@
+  function nativeAllowedNoticePoster(raw){try{const u=new URL(raw);return u.protocol==="https:"&&u.hostname==="pbs.twimg.com"&&!u.username&&!u.password&&!u.port&&/^(?:\/tweet_video_thumb\/|\/ext_tw_video_thumb\/|\/amplify_video_thumb\/|\/media\/)/.test(u.pathname)&&u.href.length<=2048;}catch{return false;}}
   function nativeObjectOffset(token,free,scale=1){
     const t=String(token||"").trim().toLowerCase();
     if(t==="center")return free*.5;

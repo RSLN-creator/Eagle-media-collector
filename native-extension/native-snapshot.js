@@ -1,7 +1,8 @@
 /* Inserted inside shared collector's private closure, never page scope. */
   let nativeSelection=null,nativeContext=null,nativeHover=null,nativeInlineIntent=null,nativeToastEl=null,nativeToastTimer=null,nativeNoticeToken=null,nativeDiagnosticEl=null,nativeDiagnosticTimer=null,nativeDiagnosticText="";
   let nativeSnapshotArticle=null,nativeSnapshotPostId=null,nativeDetachedSnapshot=null,nativeLastSelectionStatus=null;
-  const nativeDismissedSnapshotTokens=new Set();
+  const nativeDismissedSnapshotTokens=new Set(),nativeSnapshotVisuals=new Map(),nativeFinishedSnapshotTokens=new Set();
+  let nativeDiagnosticOwner=null;
   function nativeRememberDismissedSnapshot(token){
     if(typeof token!=="string"||!token)return;
     nativeDismissedSnapshotTokens.add(token);
@@ -50,10 +51,10 @@
     return null;
   }
   function nativeClearDiagnostic(){
-    clearTimeout(nativeDiagnosticTimer);nativeDiagnosticEl?.remove();nativeDiagnosticEl=null;
+    clearTimeout(nativeDiagnosticTimer);nativeDiagnosticEl?.remove();nativeDiagnosticEl=null;nativeDiagnosticOwner=null;
   }
   function nativePlaceDiagnostic(){
-    const tip=nativeDiagnosticEl,node=nativeToastEl;
+    const tip=nativeDiagnosticEl,node=nativeDiagnosticOwner||nativeToastEl;
     if(!tip?.isConnected)return;
     if(!node?.isConnected||node.dataset.nativeState!=="error"){nativeClearDiagnostic();return;}
     const r=node.getBoundingClientRect(),b=tip.getBoundingClientRect(),margin=8,gap=6;
@@ -70,15 +71,15 @@
     clearTimeout(nativeDiagnosticTimer);
     nativeDiagnosticTimer=setTimeout(()=>{
       const cue=node.querySelector(".eagle-sp-cue");
-      if(nativeToastEl!==node||!nativeDiagnosticEl?.isConnected)return;
+      if((nativeToastEl!==node&&nativeActiveReceipt?.node!==node)||!nativeDiagnosticEl?.isConnected)return;
       if(cue?.matches(":hover")||document.activeElement===cue||nativeDiagnosticEl.matches(":hover"))return;
       nativeClearDiagnostic();
     },400);
   }
   function nativeShowDiagnostic(node){
-    if(nativeToastEl!==node||!node?.isConnected||node.dataset.nativeState!=="error"||!nativeDiagnosticText)return;
+    if((nativeToastEl!==node&&nativeActiveReceipt?.node!==node)||!node?.isConnected||node.dataset.nativeState!=="error"||!(node.querySelector(".eagle-sp-announcement")?.textContent||nativeDiagnosticText))return;
     clearTimeout(nativeDiagnosticTimer);
-    let tip=nativeDiagnosticEl;
+    nativeDiagnosticOwner=node;let tip=nativeDiagnosticEl;
     if(!tip?.isConnected){
       tip=el("div","eagle-native-diagnostic");tip.setAttribute("aria-hidden","true");
       // The same fixed safe message is already announced by the status
@@ -88,13 +89,16 @@
       tip.style.visibility="hidden";document.body.append(tip);nativeDiagnosticEl=tip;
     }
     tip.classList.toggle("eagle-native-permission-tip",node.dataset.nativePermissionHint==="true");
-    tip.replaceChildren(document.createTextNode(nativeDiagnosticText));
+    tip.replaceChildren(document.createTextNode(node.querySelector(".eagle-sp-announcement")?.textContent||nativeDiagnosticText));
     nativePlaceDiagnostic();
   }
   function nativeClearToast(){
     clearTimeout(nativeToastTimer);nativeClearDiagnostic();nativeDiagnosticText="";
-    if(nativeDetachedSnapshot){clearTimeout(nativeDetachedSnapshot.expiry);nativeDetachedSnapshot.node?.remove();nativeDetachedSnapshot=null;}
-    nativeToastEl?.remove();nativeToastEl=null;nativeNoticeToken=null;nativeSnapshotArticle=null;nativeSnapshotPostId=null;nativePositionNotices();
+    if(nativeDetachedSnapshot){clearTimeout(nativeDetachedSnapshot.expiry);nativeDetachedSnapshot=null;}
+    // Remove only foreground paint. A submitted capture's small pixel
+    // preview remains attached to its own token until a real terminal.
+    if(nativeToastEl){nativeToastEl.classList.remove("show");nativeToastEl.remove();}
+    nativeToastEl=null;nativeNoticeToken=null;nativeSnapshotArticle=null;nativeSnapshotPostId=null;nativePositionNotices();
   }
   function nativeMaybeDismissSnapshotAway(){
     const node=nativeToastEl;
@@ -104,7 +108,7 @@
     clearTimeout(nativeToastTimer);nativeClearDiagnostic();
     const token=nativeNoticeToken;nativeRememberDismissedSnapshot(token);nativeNoticeToken=null;
     nativeSnapshotArticle=null;nativeSnapshotPostId=null;
-    const record={token,node,generation:nativeVisualGeneration,expiry:null};
+    const record={token,node,expiry:null};
     nativeDetachedSnapshot=record;record.expiry=setTimeout(()=>{if(nativeDetachedSnapshot===record){record.node.remove();nativeDetachedSnapshot=null;}},180000);
     node.classList.add("eagle-sp-away");node.classList.remove("show");
     nativeToastTimer=setTimeout(()=>{if(nativeToastEl===node&&!node.classList.contains("show")){node.remove();nativeToastEl=null;nativePositionNotices();}},820);
@@ -129,8 +133,7 @@
     const [w,h]=dimensions,ratio=Math.min(1,220/Math.max(w,h));
     const size=[Math.max(1,Math.round(w*ratio)),Math.max(1,Math.round(h*ratio))];
     let bitmap;
-    const visualCurrent=()=>nativeNoticeToken===token&&nativeToastEl===box||
-      nativeDetachedSnapshot?.token===token&&nativeDetachedSnapshot.node===box&&nativeDetachedSnapshot.generation===nativeVisualGeneration;
+    const record=nativeSnapshotVisuals.get(token);const visualCurrent=()=>!!record&&(record.node===box||record.liveNode===box);
     try{
       await new Promise(resolve=>setTimeout(resolve,0));
       if(!visualCurrent())return;
@@ -160,13 +163,15 @@
     finally{try{bitmap?.close();}catch{}}
   }
   function nativeStartSnapshotNotice(token,data,article){
-    nativeClearToast();nativeVisualGeneration++;nativeNoticeToken=token;
+    nativeClearToast();nativeNoticeToken=token;nativeResumeReceipts();
     nativeSnapshotArticle=article||null;nativeSnapshotPostId=article&&getStatusInfo(article)?.id;
     if(!document.body||!customNotice())return;
     const dimensions=EaglePolicy.pngDimensions(data);
     const text=actionText("正在保存原帖快照","Saving post screenshot");
     const box=nativeSnapshotNoticeBox(text,"capture",dimensions[0]/dimensions[1]);
     box.dataset.nativeState="pending";nativePreviewStatus(box,text,"pending");
+    const record=nativeTrackVisual({kind:"snapshot",node:box,token,done:false});nativeSnapshotVisuals.set(token,record);
+    while(nativeSnapshotVisuals.size>64){const old=nativeSnapshotVisuals.keys().next().value;if(old===token)break;nativeForgetVisual(nativeSnapshotVisuals.get(old));nativeSnapshotVisuals.delete(old);}
     nativePaintSnapshotThumb(data,box,token,dimensions);
   }
   function nativeExpireToast(node,duration){
@@ -191,6 +196,7 @@
   function nativeToast(text,{failed=false,itemId=null,epoch=null,token=null,duration=6500,permission=false,existing=false}={}){
     if(!customNotice()){nativeClearToast();return;}
     if(!document.body)return;
+    if(existing){nativeQueueSnapshotResult(token,"existing",text,{item:itemId?{id:itemId}:null,epoch,duration:1200});return;}
     // A late receipt from a previous capture may still update the browser
     // toolbar, but must not replace a newer card or its actual pixels.
     if(token&&nativeNoticeToken&&token!==nativeNoticeToken)return;
@@ -248,7 +254,7 @@
       // remove only our own transient nodes synchronously instead of waiting
       // for animation timing; their ensure() paths recreate them later.
       hideButtonTip();eagleTipEl?.remove();hideCollageFab();collageFab?.remove();
-      hideQuoteFab();quoteFab?.remove();hideSavePreview(0);savePreviewEl?.remove();
+      hideQuoteFab();quoteFab?.remove();nativeArchiveMedia();
       document.querySelector("#eagle-collage-result.show-error")?.classList.remove("show-error");nativePositionNotices();
     }catch{}
   }
@@ -407,19 +413,20 @@
       // border-image outsets, reflected/text-stroked or replaced content
       // can paint beyond getBoundingClientRect even without a transform.
       // Do not use any such node to authorize trimming the original region.
-      const ordinary=/^(?:DIV|SPAN|P|ARTICLE|SECTION|LI|HEADER|FOOTER)$/i.test(node.tagName)&&node.namespaceURI==="http://www.w3.org/1999/xhtml";
-      let bounded=(code==="occluded-paint"||code==="occluded-background")&&!hasPseudo&&ordinary&&node.childElementCount===0;
+      const ordinary=n=>/^(?:DIV|SPAN|P|ARTICLE|SECTION|LI|HEADER|FOOTER|B|I|EM|STRONG|SMALL)$/i.test(n.tagName)&&n.namespaceURI==="http://www.w3.org/1999/xhtml"&&!n.shadowRoot;
+      const clipped=v=>/^(?:hidden|clip|auto|scroll)$/.test(v||""),block=c=>/^(?:block|inline-block|flow-root|flex|inline-flex|grid|inline-grid|list-item)$/.test(c.display);
+      const rootClips=block(css)&&clipped(css.overflowX)&&clipped(css.overflowY),subtree=node.querySelectorAll("*");
+      let bounded=(code==="occluded-paint"||code==="occluded-background")&&!hasPseudo&&ordinary(node)&&subtree.length<=32&&(subtree.length===0||rootClips);
       const nonzero=v=>typeof v==="string"&&v.split(/\s+/).some(x=>{const n=parseFloat(x);return !Number.isFinite(n)||n!==0;});
-      for(let p=node;p&&bounded;p=p.parentElement){const c=getComputedStyle(p);
-        if(c.position==="fixed"||c.position==="sticky"||nativePaintTopLayer(p)||!nativeTranslationOnly(c)||c.filter&&c.filter!=="none"||c.backdropFilter&&c.backdropFilter!=="none"||c.boxShadow&&c.boxShadow!=="none"||c.outlineStyle&&c.outlineStyle!=="none"&&parseFloat(c.outlineWidth)>0||c.textShadow&&c.textShadow!=="none"||c.maskImage&&c.maskImage!=="none"||c.borderImageSource&&c.borderImageSource!=="none"||c.borderImageOutset&&nonzero(c.borderImageOutset)||c.webkitBoxReflect&&c.webkitBoxReflect!=="none"||c.webkitTextStrokeWidth&&nonzero(c.webkitTextStrokeWidth)||c.overflowClipMargin&&nonzero(c.overflowClipMargin)||c.clipPath&&c.clipPath!=="none")bounded=false;
-      }
-      if(bounded){const directText=Array.from(node.childNodes).some(n=>n.nodeType===3&&n.textContent.trim());
-        if(directText){const clipped=v=>/^(?:hidden|clip|auto|scroll)$/.test(v||"");
-          // Range rectangles do not enclose every possible glyph/decoration.
-          // Require real block-level clipping in both axes instead.
-          if(!/^(?:block|inline-block|flow-root|flex|inline-flex|grid|inline-grid|list-item)$/.test(css.display)||!clipped(css.overflowX)||!clipped(css.overflowY))bounded=false;
-        }
-      }
+      const expanded=(p,c)=>c.position==="fixed"||c.position==="sticky"||nativePaintTopLayer(p)||!nativeTranslationOnly(c)||c.filter&&c.filter!=="none"||c.backdropFilter&&c.backdropFilter!=="none"||c.boxShadow&&c.boxShadow!=="none"||c.outlineStyle&&c.outlineStyle!=="none"&&parseFloat(c.outlineWidth)>0||c.textShadow&&c.textShadow!=="none"||c.maskImage&&c.maskImage!=="none"||c.borderImageSource&&c.borderImageSource!=="none"||c.borderImageOutset&&nonzero(c.borderImageOutset)||c.webkitBoxReflect&&c.webkitBoxReflect!=="none"||c.webkitTextStrokeWidth&&nonzero(c.webkitTextStrokeWidth)||c.overflowClipMargin&&nonzero(c.overflowClipMargin)||c.clipPath&&c.clipPath!=="none";
+      for(let p=node;p&&bounded;p=p.parentElement)if(expanded(p,getComputedStyle(p)))bounded=false;
+      // A genuinely clipped ordinary inline translation/decorative subtree
+      // can have span children. Verify each cannot escape the root clip;
+      // positioned/replaced/shadow/pseudo/top-layer/expanded paint stays
+      // outside this proof. Don't infer clipping from translation class names.
+      if(bounded&&subtree.length){for(const child of subtree){const c=getComputedStyle(child);if(!ordinary(child)||!['static','relative'].includes(c.position)||expanded(child,c)||["::before","::after"].some(k=>{const q=getComputedStyle(child,k);return q.content&&q.content!=="none"&&q.content!=="normal";})){bounded=false;break;}}}
+      if(bounded){const directText=Array.from(node.childNodes).some(n=>n.nodeType===3&&n.textContent.trim());if(directText&&!rootClips)bounded=false;}
+      if(!bounded&&(code==="occluded-paint"||code==="occluded-background")&&error.nativeRawOverlap){const o=error.nativeRawOverlap;if(o.right-o.left<=1&&o.bottom-o.top<=1)error.nativeReason="occluded-paint-unbounded";}
       error.nativeEdgeTrimProof=bounded;throw error;
     };
     for(const node of nodes){
@@ -519,7 +526,7 @@
     if(document.querySelector("dialog:modal"))throw nativeOcclusion("occluded-top-layer",actionText("请关闭页面模态窗口后再截图","Close the page modal dialog before capture"),document.querySelector("dialog:modal"),null,bounds);
     nativeExternalOverlay(article,bounds);
     };
-    try{check(capture);return capture;}catch(error){const trimmed=nativeMicroEdgeTrim(capture,nativeCapturedBounds(capture),error);if(!trimmed)throw error;check(trimmed);return trimmed;}
+    let region=capture;for(let trim=0;;trim++){try{check(region);return region;}catch(error){if(trim>=2)throw error;const next=nativeMicroEdgeTrim(region,nativeCapturedBounds(region),error);if(!next)throw error;region=next;}}
   }
   function nativeIdentityIssue(selection){
     if(!selection)return {code:"stale-selection",error:actionText("截图选取已变化：没有有效原帖，请重试","Post selection changed: no active selection")};
@@ -601,7 +608,7 @@
     if(known.state==="saved"){nativeSetScreenshotState(status,"saved");nativeToast(actionText("原帖截图已存在（未重复保存）","Screenshot already saved; no duplicate"),{itemId:known.item.id,epoch:known.epoch,existing:true});return {state:"existing"};}
     if(known.state==="pending"){nativeSetScreenshotState(status,"pending");return {state:"pending"};}
     if(!known.key||!["empty","failed"].includes(known.state))throw Object.assign(Error(actionText("不能确认此原帖先前的截图状态；请核对 Eagle 或等待索引后重试，未重复提交","Prior screenshot status cannot be verified. Check Eagle or wait for indexing; no duplicate submitted")),{nativeReason:"snapshot-unverified"});
-    nativeClearOwnOverlays();
+    nativeSuspendReceipts();nativeClearOwnOverlays();
     // Existing extension-owned hover treatment fades naturally, not a page
     // mutation. A short bounded settle prevents a transient tooltip refusal.
     await new Promise(resolve=>setTimeout(resolve,160));
@@ -635,20 +642,26 @@
     const path=nativeFolderPath(foldersCache||[],extra.folderId)||"ID "+String(extra.folderId);
     return String(message||"提交失败")+actionText(" · 入库未确认，已确认目录保留："," · Import unconfirmed, folder retained: ")+path;
   }
-  function nativePulseDetachedSnapshot(token,state){
-    const record=nativeDetachedSnapshot;
-    if(!["receipt","unconfirmed"].includes(state)||!record||record.token!==token||record.generation!==nativeVisualGeneration||nativeNoticeToken||
-       nativeToastEl&&nativeToastEl!==record.node)return false;
-    clearTimeout(nativeToastTimer);clearTimeout(record.expiry);nativeDetachedSnapshot=null;
-    nativeToastEl=record.node;nativeNoticeToken=token;record.node.classList.remove("eagle-sp-away");record.node.classList.add("show");
-    if(!record.node.isConnected)document.body.append(record.node);
-    nativePositionNotices();return true;
+  function nativeQueueSnapshotResult(token,state,text,opts={}){
+    if(token&&nativeFinishedSnapshotTokens.has(token))return false;
+    if(token){nativeFinishedSnapshotTokens.add(token);if(nativeFinishedSnapshotTokens.size>128)nativeFinishedSnapshotTokens.delete(nativeFinishedSnapshotTokens.values().next().value);}
+    let record=nativeSnapshotVisuals.get(token);if(!record){record={kind:"snapshot",node:null,token,done:false};}
+    if(record.done)return false;nativeSnapshotVisuals.delete(token);
+    const actual=state==="receipt"?"confirmed":state==="existing"?"duplicate":"failed";
+    if(token&&token===nativeNoticeToken){clearTimeout(nativeToastTimer);nativeToastEl=null;nativeNoticeToken=null;nativeSnapshotArticle=null;nativeSnapshotPostId=null;}
+    if(nativeDetachedSnapshot?.token===token){clearTimeout(nativeDetachedSnapshot.expiry);nativeDetachedSnapshot=null;}
+    if(!record.node&&customNotice()){
+      const old=nativeToastEl;record.node=nativeSnapshotNoticeBox(text);record.node.remove();nativeToastEl=old;
+    }
+    if(record.node){const node=record.node;node.dataset.nativeState=actual==="confirmed"?"receipt":actual==="duplicate"?"existing":"error";const cue=node.querySelector(".eagle-sp-cue");
+      if(actual==="failed"&&cue){cue.removeAttribute("aria-hidden");cue.setAttribute("role","img");cue.setAttribute("aria-label",text);cue.title=text;cue.tabIndex=0;cue.addEventListener("pointerenter",()=>nativeShowDiagnostic(node));cue.addEventListener("focus",()=>nativeShowDiagnostic(node));cue.addEventListener("pointerleave",()=>nativeHideDiagnosticSoon(node));cue.addEventListener("blur",()=>nativeHideDiagnosticSoon(node));record.onShow=()=>{nativeDiagnosticText=text;nativeShowDiagnostic(node);};}
+      if(opts.item?.id&&actual!=="failed"){const id=opts.item.id,epoch=opts.epoch,open=el("button","eagle-native-toast-open");open.type="button";open.setAttribute("aria-label",actionText("在 Eagle 中打开此快照","Open this screenshot in Eagle"));open.addEventListener("click",async ev=>{if(!ev.isTrusted||nativeActiveReceipt?.node!==node)return;try{await ensureCurrentLibrary();nativeOpenSnapshotItem(id,epoch);}catch{}});node.append(open);}
+    }
+    return nativeQueueReceipt(record,actual,text,opts.duration||1200);
   }
   function nativeTerminal(token,state,text,opts){
-    const {folder="",detail="",source="",item,epoch}=opts||{};
-    if(token===nativeNoticeToken||nativePulseDetachedSnapshot(token,state))try{nativeSnapshotArticle=null;nativeSnapshotPostId=null;nativeToast(text,{token,failed:state!=="receipt",itemId:item?.id,epoch,duration:opts?.duration||6500});if(state!=="receipt"&&nativeToastEl?.isConnected)nativeShowDiagnostic(nativeToastEl);}catch{}
-    // Detailed receipt is visible only in the browser extension's private
-    // toolbar title. Do not expose its library folder/name to the X DOM.
+    const {folder="",detail="",source="",item,epoch,duration}=opts||{};
+    nativeQueueSnapshotResult(token,state,text,{item,epoch,duration});
     const privateText=[text,folder,detail,source].filter(Boolean).join(" · ");
     browser.runtime.sendMessage({kind:"native-terminal",token,state,text:String(privateText).slice(0,500)}).catch(()=>{});
   }
@@ -737,12 +750,13 @@
     try{
       if(message.kind==="native-settings"){openSettingsPanel(collectPostArticles()[0]||null);return Promise.resolve(true);}
       if(message.kind==="native-error"){
+        nativeResumeReceipts();
         const token=typeof message.token==="string"?message.token:null;
-        if(token&&nativeDismissedSnapshotTokens.has(token)){
+        if(token&&nativeDismissedSnapshotTokens.has(token)&&!nativeSnapshotVisuals.has(token)){
           // Only an actual job's latest detached PNG preview may reappear
           // for a concrete submission/receipt error; unrelated stale errors
           // never replace a newer operation or resurrect an old prompt.
-          if(!["archive","baseline","submit","library-changed","snapshot-unverified"].includes(message.reason)||!nativePulseDetachedSnapshot(token,"unconfirmed"))return Promise.resolve(true);
+          return Promise.resolve(true);
         }
         if(typeof nativeLastSelectionStatus!=="undefined"&&nativeLastSelectionStatus?.epoch===library.epoch&&!token&&message.reason!=="permission-granted")nativeSetScreenshotState(nativeLastSelectionStatus.status,"failed");
         const permissionArticle=nativeSelection?.article||nativeInlineIntent?.article;
@@ -768,6 +782,7 @@
           occluded:actionText("08 · 原帖有遮挡，请移开浮层。","08 · Post is occluded. Move overlays."),
           "occluded-hit":actionText("08.01 · 原帖命中检测被挡。","08.01 · Post hit test blocked."),
           "occluded-paint":actionText("08.02 · 相邻内容可能覆盖原帖。","08.02 · Nearby painted content overlaps."),
+          "occluded-paint-unbounded":actionText("08.02 · 微小相邻装饰的绘制边界无法核实。","08.02 · Tiny nearby decoration has unverified paint bounds."),
           "occluded-fixed":actionText("08.03 · 固定栏或悬浮层重叠。","08.03 · Fixed/sticky layer overlaps."),
           "occluded-dialog":actionText("08.04 · 页面弹窗重叠。","08.04 · Page dialog overlaps."),
           "occluded-top-layer":actionText("08.05 · 浏览器顶层浮窗重叠。","08.05 · Top-layer element overlaps."),
@@ -808,6 +823,10 @@
         if(/^occluded-/.test(message.reason||"")&&Array.isArray(message.overlap)&&message.overlap.length===4&&message.overlap.every(v=>Number.isFinite(v)&&v>=0&&v<=100000)){
           const [x,y,w,h]=message.overlap;hint+="\n"+actionText("交叠 ","Overlap ")+w+"×"+h+" px · "+actionText("偏移 ","Offset ")+x+", "+y;
         }
+        if(token&&nativeSnapshotVisuals.has(token)){
+          nativeQueueSnapshotResult(token,"unconfirmed",hint);return Promise.resolve(true);
+        }
+        if(nativeNoticeToken&&token!==nativeNoticeToken){nativeQueueSnapshotResult(token,"unconfirmed",hint);return Promise.resolve(true);}
         if(!nativeNoticeToken||token===nativeNoticeToken){
           const permission=message.reason==="mirror-capture";
           nativeToast(hint,{failed:true,token,permission});

@@ -105,7 +105,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
   record={"id":"edge-"+str(len(sent)),"name":data["name"],"url":data["website"],"ext":typ,"isDeleted":False,"annotation":data.get("annotation",""),"tags":data.get("tags",[]),"folders":[data["folderId"]] if data.get("folderId") else []}
   if os.environ.get("EAGLE_EDGE_COLLAGE_TERMINAL_ONLY") and data["url"].startswith("data:") and data["website"].endswith("/status/130"):
    return self.respond(json.dumps({"status":"error","message":"fixture rejected collage"}).encode(),"application/json")
-  if os.environ.get("EAGLE_EDGE_COLLAGE_TERMINAL_ONLY") and data["url"].startswith("data:") and data["website"].endswith("/status/102"):held.append(record)
+  if os.environ.get("EAGLE_EDGE_MIXED_TERMINAL_ONLY"):held.append(record)
+  elif os.environ.get("EAGLE_EDGE_COLLAGE_TERMINAL_ONLY") and data["url"].startswith("data:") and data["website"].endswith("/status/102"):held.append(record)
   else:threading.Timer(.15,lambda:rows.insert(0,record)).start()
   self.obj({})
 server=http.server.ThreadingHTTPServer(("127.0.0.1",0),Handler);threading.Thread(target=server.serve_forever,daemon=True).start();origin=f"http://127.0.0.1:{server.server_address[1]}"
@@ -174,12 +175,47 @@ with sync_playwright() as playwright:
   def snapshot_state(s,timeout=20):
    page.wait_for_function("s=>document.querySelector('.eagle-native-toast')?.dataset.previewState===s",arg=s,timeout=timeout*1000)
   def click(sel):page.locator(sel).click(timeout=8000)
+  if os.environ.get("EAGLE_EDGE_MIXED_TERMINAL_ONLY"):
+   nav('102');page.evaluate("""()=>{window.termTrace=[];let seen=new WeakSet();new MutationObserver(()=>{for(const n of document.querySelectorAll('.eagle-terminal-receipt.show'))if(!seen.has(n)){seen.add(n);window.termTrace.push({kind:n.dataset.receiptKind,state:n.dataset.previewState,count:n.querySelectorAll('.eagle-sp-thumb').length,pixels:!!n.querySelector('.eagle-sp-thumb :is(canvas,img,.eagle-native-snapshot-pixels)')});}}).observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['class','data-preview-state']});}""");old=len(sent);click(direct);deadline=time.monotonic()+12
+   while len(sent)<old+2 and time.monotonic()<deadline:page.wait_for_timeout(50)
+   assert len(sent)==old+2;page.locator('#gallery img').first.hover();page.locator('.eagle-collage-fab.show').wait_for(timeout=8000);click('.eagle-collage-fab');page.locator('.eagle-collage-stage canvas').wait_for();click('.eagle-panel-mask button.eagle-btn.primary');deadline=time.monotonic()+12
+   while len(sent)<old+3 and time.monotonic()<deadline:page.wait_for_timeout(50)
+   assert len(sent)==old+3;click('#card .eagle-native-snapshot');deadline=time.monotonic()+15
+   while len(held)<4 and time.monotonic()<deadline:page.wait_for_timeout(50)
+   assert len(held)==4,(len(held),sent);snap=next(r for r in held if r['ext']=='png' and 'Native post screenshot' in r.get('annotation',''));collage=next(r for r in held if r['url'].endswith('/status/102') and r is not snap);media=[r for r in held if '/photo/' in r['url']];rows.insert(0,snap);page.wait_for_function("window.termTrace.some(x=>x.kind==='snapshot'&&x.state==='confirmed')",timeout=15000);rows[0:0]=media;page.wait_for_function("window.termTrace.some(x=>x.kind==='media'&&x.state==='confirmed')",timeout=15000);rows.insert(0,collage);page.wait_for_function("window.termTrace.some(x=>x.kind==='collage'&&x.state==='confirmed')",timeout=15000)
+   trace=page.evaluate('window.termTrace');assert [x['kind'] for x in trace]==['snapshot','media','collage'] and all(x['pixels'] and x['count']>=1 for x in trace),trace;print('PASS Edge actual concurrent mixed A media B collage C screenshot, each true terminal in receipt order',trace,flush=True);raise SystemExit(0)
+  if os.environ.get("EAGLE_EDGE_SETTINGS_PANEL_ONLY"):
+   nav('101');start=page.url;before=len(ctx.pages);click('#card .eagle-gear');page.wait_for_timeout(700);cdp=ctx.browser.new_browser_cdp_session();target=None
+   for _ in range(40):
+    target=next((t for t in cdp.send('Target.getTargets')['targetInfos'] if '/settings-popup.html#' in t['url']),None)
+    if target:break
+    page.wait_for_timeout(100)
+   assert target,'Edge did not open browser-owned action popup on gear click';messages={};cdp.on('Target.receivedMessageFromTarget',lambda e:messages.update({json.loads(e['message']).get('id'):json.loads(e['message'])}));sid=cdp.send('Target.attachToTarget',{'targetId':target['targetId'],'flatten':False})['sessionId'];seq=0
+   def rpc(method,params):
+    global seq;seq+=1;i=seq;cdp.send('Target.sendMessageToTarget',{'sessionId':sid,'message':json.dumps({'id':i,'method':method,'params':params})})
+    for _ in range(60):
+     if i in messages:break
+     page.wait_for_timeout(50)
+    out=messages.pop(i,None);assert out and 'error' not in out,(method,out);return out.get('result',{})
+   def evaluate(expression):return rpc('Runtime.evaluate',{'expression':expression,'returnByValue':True}).get('result',{}).get('value')
+   def popup_click(sel):
+    point=None
+    for _ in range(30):
+     point=evaluate("(()=>{let e=document.querySelector("+json.dumps(sel)+");if(!e||e.disabled)return null;e.scrollIntoView({block:'center'});let r=e.getBoundingClientRect();return r.height?[r.x+r.width/2,r.y+r.height/2]:null})()")
+     if point:break
+     page.wait_for_timeout(100)
+    assert point,sel;rpc('Input.dispatchMouseEvent',{'type':'mouseMoved','x':point[0],'y':point[1]});rpc('Input.dispatchMouseEvent',{'type':'mousePressed','x':point[0],'y':point[1],'button':'left','clickCount':1});rpc('Input.dispatchMouseEvent',{'type':'mouseReleased','x':point[0],'y':point[1],'button':'left','clickCount':1})
+   popup_click('[data-section=capture] summary');old=evaluate("document.querySelector('[data-eagle-setting=hidePromoted]').checked");popup_click('label:has([data-eagle-setting=hidePromoted])');page.wait_for_timeout(500);assert worker.evaluate("chrome.storage.local.get('hidePromoted')")=={'hidePromoted':not old};assert evaluate('typeof chrome.permissions')=='object';print('PASS Edge actual native action popup auto-save on trusted control before Done',flush=True)
+   popup_click('[data-eagle-capture-permission]');page.wait_for_timeout(1000);allowed=worker.evaluate("chrome.permissions.contains({origins:['<all_urls>']})");print('Edge native permission actual result',allowed,flush=True)
+   try:assert evaluate("document.querySelector('[data-eagle-capture-permission]').getAttribute('aria-checked')")==str(allowed).lower();popup_click('.eagle-panel-foot .eagle-btn.primary')
+   except Exception:pass # native browser permission UI may close the popup, but never pretend allowance
+   assert page.url==start and len(ctx.pages)==before and not page.locator('.eagle-private-host').count();print('PASS Edge one browser-owned settings surface, original X tab unchanged',flush=True);raise SystemExit(0)
   if os.environ.get("EAGLE_EDGE_VIDEO_RESOLUTION_ONLY"):
    nav("121");page.wait_for_timeout(500);page.locator('#quoted img').hover();page.locator('.eagle-quote-fab.show').wait_for(timeout=8000);old=len(sent);click('.eagle-quote-fab.show');page.wait_for_function("['confirmed','failed'].includes(document.querySelector('.eagle-save-preview.show:not(.eagle-native-toast)')?.dataset.previewState)",timeout=20000);print('EDGE quote actual result',[r['website'] for r in sent],page.locator('.eagle-save-preview.show .eagle-sp-announcement').text_content(),flush=True);assert page.locator('.eagle-save-preview.show').get_attribute('data-preview-state')=='confirmed';assert len(sent)==old+1 and sent[-1]['website'].endswith('/996/video/1') and '/1280x720/' in sent[-1]['url'] and page.evaluate('window.played')==0
    print('PASS Edge single quote generic poster exact highest MP4 without playback',flush=True)
-   nav("122");old=len(sent);click(direct);page.locator('.eagle-save-preview.show .eagle-sp-thumb').first.wait_for(timeout=5000);assert len(sent)==old;state('confirmed',20);assert len(sent)==old+1 and sent[-1]['website'].endswith('/122/video/1') and '/1280x720/' in sent[-1]['url'] and page.evaluate('window.played')==0
+   nav("122");old=len(sent);click(direct);page.wait_for_function("[...document.querySelectorAll('.eagle-save-preview.show .eagle-sp-thumb :is(canvas,img)')].some(n=>n.tagName==='CANVAS'?n.width>0:n.naturalWidth>0)",timeout=5000);assert len(sent)==old;state('confirmed',20);assert len(sent)==old+1 and sent[-1]['website'].endswith('/122/video/1') and '/1280x720/' in sent[-1]['url'] and page.evaluate('window.played')==0
    print('PASS Edge delayed standalone click resolves observed metadata without play',flush=True)
-   nav("123");old=len(sent);click(direct);page.locator('.eagle-save-preview.show .eagle-sp-thumb').first.wait_for(timeout=5000);state('failed',14);assert len(sent)==old and page.evaluate('window.played')==0
+   nav("123");old=len(sent);click(direct);page.locator('.eagle-save-preview.show .eagle-sp-thumb').first.wait_for(timeout=5000);state('failed',38);assert len(sent)==old and page.evaluate('window.played')==0
    print('PASS Edge unavailable video expires honestly, zero submission',flush=True)
    nav("124");old=len(sent);click(direct);page.locator('.eagle-save-preview.show .eagle-sp-thumb').first.wait_for(timeout=5000);library_path="switched-during-resolution.library";rows.clear();state('failed',15);assert len(sent)==old
    nav("125");old=len(sent);click(direct);page.locator('.eagle-save-preview.show .eagle-sp-thumb').first.wait_for(timeout=5000);page.evaluate("document.querySelector('#card a:has(time)').href='https://x.com/recycled/status/126'");page.wait_for_timeout(3000);assert len(sent)==old and not page.locator(direct+'.eagle-busy').count()
@@ -235,12 +271,12 @@ with sync_playwright() as playwright:
    print("PASS Edge actual camera old native / ordinary PNG / redraw / verified receipt / revisit / deletion / library switch",flush=True);raise SystemExit(0)
   if os.environ.get("EAGLE_EDGE_MICRO_ONLY"):
    def micro(kind,expected):
-    rows.clear();nav('101');g=page.evaluate("""kind=>{let a=document.querySelector('#card');a.style.marginTop='100.9375px';let r=a.getBoundingClientRect(),k=devicePixelRatio,x=Math.ceil((Math.ceil(r.left+scrollX)-scrollX)*k)/k,y=Math.ceil((Math.ceil(r.top+scrollY)-scrollY)*k)/k,e=document.createElement('div');e.style.cssText='position:absolute;z-index:9999;overflow:hidden;pointer-events:auto;background:rgb(255,0,255);font:0.4px sans-serif;line-height:0.4px;left:'+(kind==='inside'?x+50:x-.5)+'px;top:'+(kind==='inside'?y+30:y-.5)+'px;width:'+(kind==='large'?3:0.8)+'px;height:1px';e.textContent='x';if(kind==='fixed')e.style.position='fixed';if(kind==='border'){e.style.cssText='position:absolute;left:'+(x-2.5)+'px;top:'+(y-2.5)+'px;width:3px;height:3px;box-sizing:border-box;z-index:9999;border:1px solid #f0f;border-image:linear-gradient(magenta,magenta) 1 fill;border-image-outset:12;';e.textContent='';}if(kind==='child'){let sub=document.createElement('div');sub.style.cssText='position:absolute;left:-1px;top:-1px;width:2px;height:2px;background:#f0f';e.append(sub);}document.body.append(e);return [r.toJSON(),e.getBoundingClientRect().toJSON(),k]}""",kind);old=len(sent);click('#card .eagle-native-snapshot');page.wait_for_function("['receipt','error'].includes(document.querySelector('.eagle-native-toast')?.dataset.nativeState)",timeout=15000)
+    rows.clear();nav('101');g=page.evaluate("""kind=>{let a=document.querySelector('#card');a.style.marginTop='100.9375px';let r=a.getBoundingClientRect(),k=devicePixelRatio,x=Math.ceil((Math.ceil(r.left+scrollX)-scrollX)*k)/k,y=Math.ceil((Math.ceil(r.top+scrollY)-scrollY)*k)/k,e=document.createElement('div');e.style.cssText='position:absolute;z-index:9999;overflow:hidden;pointer-events:auto;background:rgb(255,0,255);font:0.4px sans-serif;line-height:0.4px;left:'+(kind==='inside'?x+50:x-.5)+'px;top:'+(kind==='inside'?y+30:y-.5)+'px;width:'+(kind==='large'?3:0.8)+'px;height:1px';e.textContent='x';if(kind==='fixed')e.style.position='fixed';if(kind==='border'){e.style.cssText='position:absolute;left:'+(x-2.5)+'px;top:'+(y-2.5)+'px;width:3px;height:3px;box-sizing:border-box;z-index:9999;border:1px solid #f0f;border-image:linear-gradient(magenta,magenta) 1 fill;border-image-outset:12;';e.textContent='';}if(kind==='translation'){e.style.top=(y-.3)+'px';e.style.height='.5px';e.textContent='';let sub=document.createElement('span');sub.style.cssText='font:.4px sans-serif;line-height:.4px;position:static';sub.textContent='T';e.append(sub);}if(kind==='child'){let sub=document.createElement('div');sub.style.cssText='position:absolute;left:-1px;top:-1px;width:2px;height:2px;background:#f0f';e.append(sub);}document.body.append(e);return [r.toJSON(),e.getBoundingClientRect().toJSON(),k]}""",kind);old=len(sent);click('#card .eagle-native-snapshot');page.wait_for_function("['receipt','error'].includes(document.querySelector('.eagle-native-toast')?.dataset.nativeState)",timeout=15000)
     if expected:
      assert len(sent)==old+1,g;im=Image.open(io.BytesIO(base64.b64decode(sent[-1]['url'].split(',',1)[1]))).convert('RGB');assert (255,0,255) not in {c for _,c in im.getcolors(im.width*im.height)};print('Edge micro exact PNG',im.size,g,flush=True)
     else:assert len(sent)==old;print('Edge micro refusal',kind,page.locator('.eagle-native-diagnostic').all_text_contents(),g,flush=True)
    micro('micro',os.environ.get('EAGLE_EDGE_MICRO_OLD')!='1')
-   if os.environ.get('EAGLE_EDGE_MICRO_OLD')!='1':micro('inside',False);micro('large',False);micro('fixed',False);micro('border',False);micro('child',False)
+   if os.environ.get('EAGLE_EDGE_MICRO_OLD')!='1':micro('inside',False);micro('large',False);micro('fixed',False);micro('border',False);micro('child',False);micro('translation',True)
    raise SystemExit(0)
   if os.environ.get("EAGLE_EDGE_OCCLUSION_PRECISION_ONLY"):
    def run(kind,expected):

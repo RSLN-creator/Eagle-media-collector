@@ -257,16 +257,15 @@ test("native inline progress crop respects fit/position, clips only real tile, n
   const contained=crop(200,800,"contain","50% 50%");assert.ok(Math.abs(contained.width-200)<.001);assert.ok(Math.abs(contained.height-800)<.001);
   const unknown=ctx.crop({width:200,height:800},frame,frame,"cover","left 1px top 1px");assert.equal(unknown,null);
 });
-test("snapshot full private receipt only reaches browser action and serialized visual state stays generic",()=>{
+test("snapshot every exact terminal reaches the private toolbar and visual queue excludes route details",()=>{
  const vm=require("node:vm"),src=fs.readFileSync(path.join(ext,"native-snapshot.js"),"utf8");
  const part=src.slice(src.indexOf("  function nativeTerminal("),src.indexOf("  async function nativeReceipt("));
- const msgs=[],cards=[],ctx={nativeNoticeToken:"latest",nativePulseDetachedSnapshot:()=>false,nativeToast:(...v)=>cards.push(v),browser:{runtime:{sendMessage:m=>{msgs.push(m);return Promise.resolve();}}}};
+ const msgs=[],cards=[],ctx={nativeQueueSnapshotResult:(...v)=>cards.push(v),browser:{runtime:{sendMessage:m=>{msgs.push(m);return Promise.resolve();}}}};
  vm.createContext(ctx);vm.runInContext(part+"\nthis.terminal=nativeTerminal;",ctx);
- ctx.terminal("latest","receipt","快照已入库",{folder:"private folder",detail:"file name",source:"https://x.com/a/status/1",item:{id:"private item"},epoch:1});
- assert.equal(cards.length,1);assert.equal(cards[0][0],"快照已入库");assert.ok(!("folder" in cards[0][1]));assert.ok(!("detail" in cards[0][1]));
+ ctx.terminal("latest","receipt","Snapshot saved",{folder:"private folder",detail:"file name",source:"https://x.com/a/status/1",item:{id:"private item"},epoch:1});
+ assert.equal(cards.length,1);assert.equal(cards[0][2],"Snapshot saved");assert.ok(!("folder" in cards[0][3]));assert.ok(!("detail" in cards[0][3]));assert.ok(!("source" in cards[0][3]));
  assert.ok(msgs[0].text.includes("private folder")&&msgs[0].text.includes("file name"));
- ctx.terminal("older","receipt","older receipt",{folder:"other folder"});assert.equal(cards.length,1);assert.equal(msgs.length,2);
- assert.ok(!src.includes('nativeToast(text,opts)'));assert.ok(src.includes('window.location.assign("eagle://item/"+encodeURIComponent(String(id)))'));
+ ctx.terminal("older","receipt","Older receipt",{folder:"other folder"});assert.equal(cards.length,2);assert.equal(cards[1][0],"older");assert.equal(msgs.length,2);
 });
 
 test("category revalidation with only duplicates and unresolved originals is never full duplicate success",async()=>{
@@ -415,21 +414,20 @@ test("embedded private capability is one-shot, frame/document-bound, scoped and 
  await f.onMessage.fire({kind:"complete",choice:null,changes:{authorRootId:"other"}});assert.equal(stored.authorRootId,"root");
 });
 
-test("detached latest notice pulses only real terminal status and never clobbers a newer operation",()=>{
- const vm=require("node:vm"),s=fs.readFileSync(path.join(ext,"native-preview.js"),"utf8");
+test("every independent actual terminal is queued and shown in receipt order, without confusing older thumbs",()=>{
+ const vm=require("node:vm"),s=fs.readFileSync(path.join(ext,"native-preview.js"),"utf8"),seen=[],timers=[];
  const fn=s.slice(s.indexOf("  let nativePreviewArticle"),s.indexOf("  const nativeMediaAttempts"));
- const classes=new Set(["show"]),box={isConnected:true,classList:{contains:c=>classes.has(c),add:c=>classes.add(c),remove:c=>classes.delete(c)}};
- const ctx={savePreviewSeq:3,savePreviewEl:box,nativeLayoutPreview(){},nativePositionNotices(){},nativePreviewDelay:()=>1200,
-  nativePreviewStatus:(box,label,state)=>ctx.seen.push([label,state]),seen:[]};
- ctx.hideSavePreview=()=>{classes.delete("show");ctx.savePreviewSeq++;};
- vm.createContext(ctx);vm.runInContext(fn+"\nthis.detach=nativeDetachPreview;this.pulse=nativePulseDetachedPreview;this.newIntent=()=>nativeVisualGeneration++;",ctx);
- ctx.detach();assert.equal(classes.has("show"),false);
- assert.equal(ctx.pulse(3,"failed","preflight",false),false);assert.equal(ctx.pulse(3,"pending","waiting",true),false);
- assert.equal(ctx.pulse(3,"confirmed","received",true),true);assert.equal(JSON.stringify(ctx.seen),JSON.stringify([["received","confirmed"]]));
- assert.equal(ctx.pulse(3,"confirmed","again",true),false);
- classes.add("show");const token=ctx.savePreviewSeq;ctx.detach();ctx.newIntent();
- assert.equal(ctx.pulse(token,"confirmed","old completion",true),false);
+ const make=(id)=>{const classes=new Set();return {id,dataset:{},classList:{add:(...c)=>c.forEach(v=>classes.add(v)),remove:(...c)=>c.forEach(v=>classes.delete(v)),contains:v=>classes.has(v)},remove(){},querySelector:()=>null};};
+ const ctx={customNotice:()=>true,nativeToastEl:null,nativePreviewDelay:()=>1200,nativePositionNotices(){},nativeLayoutPreview(){},nativeSafeMediaFailure:v=>v,
+   nativePreviewStatus:(node,label,state)=>{node.state=state;node.label=label;},document:{body:{append:n=>{if(n.id)seen.push([n.id,n.state,n.label]);}},querySelector:()=>({textContent:""})},
+   setTimeout:fn=>{timers.push(fn);return timers.length;},clearTimeout(){},actionText:a=>a};
+ vm.createContext(ctx);vm.runInContext(fn+"\nthis.queue=nativeQueueReceipt;this.suspend=nativeSuspendReceipts;this.resume=nativeResumeReceipts;",ctx);
+ const A={kind:"media",node:make("A")},B={kind:"collage",node:make("B")},C={kind:"snapshot",node:make("C")};
+ assert.equal(ctx.queue(C,"confirmed","C",1200),true);assert.equal(ctx.queue(A,"failed","A",1200),true);assert.equal(ctx.queue(B,"duplicate","B",1200),true);
+ assert.equal(ctx.queue(A,"confirmed","duplicate terminal",1200),false);assert.equal(ctx.queue({node:make("D")},"pending","pending",1000),false);
+ assert.deepEqual(seen,[["C","confirmed","C"]]);timers.shift()();timers.shift()();timers.shift()();assert.deepEqual(seen,[["C","confirmed","C"],["A","failed","A"],["B","duplicate","B"]]);
 });
+
 test("handle archive picks strict target groups and never reuses wrong-group/direct legacy folders",async()=>{
  const vm=require("node:vm"),code=fs.readFileSync(path.join(fixtureDist(),"collector.js"),"utf8");
  const range=(a,b)=>code.slice(code.indexOf(a),code.indexOf(b,code.indexOf(a)+1));
@@ -454,7 +452,7 @@ test("handle archive picks strict target groups and never reuses wrong-group/dir
 test("missing permission uses only the ordinary camera tooltip and never a custom authorization popup",async()=>{
  const vm=require("node:vm"),source=fs.readFileSync(path.join(ext,"native-snapshot.js"),"utf8");
  const listenerSource=source.slice(source.indexOf('  browser.runtime.onMessage.addListener('));
- const toasts=[],hints=[],tips=[],camera={isConnected:true},article={},ctx={nativeDismissedSnapshotTokens:new Set(["dismissed"]),nativeSelection:"active",nativeTransfer:"active",nativeInlineIntent:"active",nativeClearToast(){},ownedWrap:()=>({querySelector:()=>camera}),flashButtonTip:(btn,text)=>tips.push(text),
+ const toasts=[],hints=[],tips=[],camera={isConnected:true},article={},ctx={nativeResumeReceipts(){},nativeSnapshotVisuals:new Map(),nativeDismissedSnapshotTokens:new Set(["dismissed"]),nativeSelection:"active",nativeTransfer:"active",nativeInlineIntent:"active",nativeClearToast(){},ownedWrap:()=>({querySelector:()=>camera}),flashButtonTip:(btn,text)=>tips.push(text),
   nativeNoticeToken:null,nativeToastEl:{isConnected:true},actionText:(a)=>a,
   nativeToast:(text,opts)=>toasts.push({text,opts}),nativeShowDiagnostic:()=>hints.push("shown"),
   browser:{runtime:{id:"self",onMessage:{addListener:fn=>{ctx.listener=fn;}}}}};

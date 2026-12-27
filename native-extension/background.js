@@ -51,7 +51,8 @@ browser.runtime.onConnect.addListener(port=>{
   if(port.name==="eagle-private-confirm-v1")return nativePrivateConfirmAttach(port);
   if(port.name==="eagle-private-source-v1")return nativeFrameSourceAttach(port);
   if(port.name==="eagle-private-frame-v1")return nativeFrameAttach(port);
-  const sender=port.sender,privateUI=nativePrivateSender(sender)||nativeAuthorizedFrame(sender);
+  if(port.name==="eagle-settings-panel-v1")return nativeSettingsPanelAttach(port);
+  const sender=port.sender,privateUI=nativePrivateSender(sender)||nativeAuthorizedFrame(sender)||!!nativeSettingsPanelSender(sender)?.port;
   if(!contentSender(sender)&&!privateUI){port.disconnect();return;}
   if(port.name==="eagle-archive-lock-v1"&&!privateUI){archiveLocks.attach(port);return;}
   if(port.name!=="eagle-api-v1"){port.disconnect();return;}
@@ -368,6 +369,7 @@ browser.runtime.onMessage.addListener((message,sender)=>{
   if(message.kind==="native-bind-capture-ack"){const r=nativeCaptureBindings.get(message.challenge);if(!r||r.documentId||sender.tab.id!==r.tabId||message.page!==r.page||!sameCaptureOrigin(sender.url,r.page)||typeof sender.documentId!=="string"||!sender.documentId)return false;r.documentId=sender.documentId;return true;}
   if(message.kind==="native-snapshot-journal")return snapshotJournal.change(message,sender).catch(()=>({ok:false}));
   if(message.kind==="native-private-settings")return nativeLaunchPrivateSettings(sender);
+  if(message.kind==="native-settings-panel")return nativeLaunchSettingsPanel(sender,message.page);
   if(message.kind==="native-private-category")return nativeLaunchPrivate(message.payload,sender);
   if(message.kind==="native-media-error"&&typeof message.text==="string"&&message.text.length<=500){
     return badge(sender.tab.id,"!",message.text).then(()=>true);
