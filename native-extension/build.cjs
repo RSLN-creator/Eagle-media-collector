@@ -131,9 +131,9 @@ if((code.match(/EagleAdapter\.subscribe\(/g)||[]).length!==1||code.indexOf("Eagl
 if(code.includes("nativeQuickActions(")||code.includes("const snapshotBtn="))throw Error("Settings quick actions unexpectedly retained");
 fs.writeFileSync(path.join(dist,"collector.js"),code);
 for(const f of ["manifest.json","policy.js","archive-lock.js","adapter.js","observer.js","background.js","options.html","options.js","migration.js"])
-  fs.copyFileSync(path.join(src,f),path.join(dist,f));
-fs.copyFileSync(path.join(root,"LICENSE"),path.join(dist,"LICENSE"));
-fs.copyFileSync(path.join(src,"README.md"),path.join(dist,"README.md"));
-fs.copyFileSync(path.join(src,"PARITY.md"),path.join(dist,"PARITY.md"));
+  fs.writeFileSync(path.join(dist,f),read(path.join(src,f)));
+fs.writeFileSync(path.join(dist,"LICENSE"),read(path.join(root,"LICENSE")));
+fs.writeFileSync(path.join(dist,"README.md"),read(path.join(src,"README.md")));
+fs.writeFileSync(path.join(dist,"PARITY.md"),read(path.join(src,"PARITY.md")));
 fs.writeFileSync(path.join(dist,"ATTRIBUTION.txt"),"Derived from Save Twitter/X Media to Eagle (Frostleaf0929), MIT; see LICENSE.\nRSLN-creator fork. Independent preview; not an Eagle or X official extension.\nNo official Eagle extension code is included.\n");
 console.log("Independent Firefox/Zen preview generated in "+dist);

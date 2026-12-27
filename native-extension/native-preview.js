@@ -4,10 +4,12 @@
     const row=box?.querySelector(".eagle-sp-thumbs");
     if(!row)return;
     const thumbs=[...row.querySelectorAll(".eagle-sp-thumb")];
-    if(!thumbs.length)return;
+    if(!thumbs.length){box.style.width="36px";return;}
     const badge=row.querySelector(".eagle-sp-more");
     const gap=parseFloat(getComputedStyle(row).columnGap)||0;
-    const maxRow=Math.min(284,Math.max(12,innerWidth-32));
+    const boxCSS=getComputedStyle(box);
+    const horizontalPadding=(parseFloat(boxCSS.paddingLeft)||0)+(parseFloat(boxCSS.paddingRight)||0);
+    const maxRow=Math.min(284,Math.max(12,innerWidth-16-horizontalPadding));
     const badgeW=badge?.getBoundingClientRect().width||0;
     const maxHeight=box.dataset.nativeVisual==="generic"?32:Math.max(24,Math.min(thumbs.length===1?88:76,innerHeight*.18));
     const ratios=thumbs.map(t=>Number(t.dataset.nativeRatio)||1);
@@ -28,6 +30,10 @@
       overlap=allowed;stack=nextStack;stackWidth=nextSum;
       if(done)break;
     }
+    // Use the actual stacked footprint for card width. An attribution or
+    // status line must not widen a narrow one-photo or extreme-ratio card.
+    const rowWidth=widths.reduce((a,b)=>a+b,0)-stackWidth+badgeW-overlap;
+    box.style.width=Math.ceil(Math.max(24,rowWidth+horizontalPadding))+"px";
     if(badge)badge.style.marginInlineStart=(-(overlap+gap)).toFixed(3)+"px";
     thumbs.forEach((thumb,i)=>{
       const w=widths[i],h=w/ratios[i];
@@ -74,7 +80,7 @@
     savePreviewSeq++;
     if(!customNotice())return;
     const box=ensureSavePreview();
-    box.replaceChildren();
+    box.replaceChildren();box.style.removeProperty("width");
     box.dataset.previewState="pending";
     savePreviewOwner=anchor&&anchor.nodeType===1?anchor:null;
     savePreviewOwnerValid=ownerValid||null;

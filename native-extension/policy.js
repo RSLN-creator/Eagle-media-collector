@@ -11,6 +11,12 @@ const EaglePolicy = (() => {
     const u = parse(value);
     return !!u && (u.protocol === "https:" && PAGE_HOSTS.has(u.hostname) && !u.port && !u.username && !u.password || FIXTURE_ORIGIN && u.origin === FIXTURE_ORIGIN);
   };
+  // Browser's optional all-sites capture permission is used only for an
+  // actual X origin and never widens our page/media/API request allowlists.
+  const directCapturePage = value => {
+    const u=parse(value);
+    return !!u&&!u.username&&!u.password&&((u.origin==="https://x.com"||u.origin==="https://twitter.com")||FIXTURE_ORIGIN&&u.origin===FIXTURE_ORIGIN);
+  };
   const source = value => {
     const u = parse(value);
     return !!u && u.origin === "https://x.com" && !u.username && !u.password && !u.search && !u.hash &&
@@ -110,6 +116,6 @@ const EaglePolicy = (() => {
       throw Error("原帖截图尺寸不符（预期约 "+Math.round(expectedW)+"×"+Math.round(expectedH)+"，实际 "+w+"×"+h+"），未保存。请恢复浏览器缩放到 100% 后重试。");
     return true;
   }
-  return Object.freeze({PAGE_HOSTS,API_ORIGIN,FIXTURE_ORIGIN,permittedPage,request,media,source,geometry,captureOptions,pngDimensions,checkImage,lockKey,RESPONSE_LIMIT});
+  return Object.freeze({PAGE_HOSTS,API_ORIGIN,FIXTURE_ORIGIN,permittedPage,directCapturePage,request,media,source,geometry,captureOptions,pngDimensions,checkImage,lockKey,RESPONSE_LIMIT});
 })();
 if(typeof module!=="undefined")module.exports=EaglePolicy;

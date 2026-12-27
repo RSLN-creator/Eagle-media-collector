@@ -386,6 +386,85 @@ try:
   result=poll(lambda:m.js("let e=[...document.querySelectorAll('menuitem')].find(e=>(e.label||'').includes('保存原帖截图到 Eagle'));return e?.id"),7)
   assert m.js("return ![...document.querySelectorAll('menuitem')].some(e=>(e.label||'').includes('Eagle 收藏设置'))"),"duplicate browser context entry"
   m.js("document.getElementById(arguments[0]).doCommand();document.getElementById('contentAreaContextMenu')?.hidePopup();",[result]);m.context("content")
+ if os.environ.get("EAGLE_TEST_PERMISSION_ONLY"):
+  # Fresh installed profile/exact host permission only. The extension has not
+  # been invoked through a browser action, context menu or command.
+  old=len(sent);cam="#card .eagle-native-snapshot";pointer(cam)
+  poll(lambda:m.js("return document.querySelector('.eagle-native-toast')?.dataset.nativeState==='error'"),8)
+  assert len(sent)==old,"direct capture unexpectedly accepted before optional grant"
+  first=m.js("let t=document.querySelector('.eagle-native-permission-tip'),c=document.querySelector('.eagle-native-toast .eagle-sp-cue');return {tip:t?.textContent,detail:c?.title,hit:getComputedStyle(c).pointerEvents}")
+  assert first["tip"] and "右键" in first["tip"] and first["hit"]=="auto",first
+  print("PASS fresh exact host alone cannot capture; one-time hint and actionable cross",first,flush=True)
+  # A second camera failure in this document doesn't repeat the large hint.
+  pointer(cam);poll(lambda:m.js("return document.querySelector('.eagle-native-toast')?.dataset.nativeState==='error'"),8)
+  assert not m.js("return !!document.querySelector('.eagle-native-permission-tip')") and len(sent)==old
+  # Native one-level menu really grants activeTab after the first camera error.
+  native_menu();poll(lambda:len(sent)==old+1,15)
+  poll(lambda:m.js("return document.querySelector('.eagle-native-toast')?.dataset.nativeState==='receipt'"),12)
+  print("PASS first genuine menu works after declined camera, receipt",flush=True)
+  # The options page is the only code path requesting wider browser access.
+  # All of this is in a temporary local-only test profile with mock Eagle.
+  m.context("chrome");url=m.js("return WebExtensionPolicy.getByID(arguments[0]).getURL('options.html')",[manifest["browser_specific_settings"]["gecko"]["id"]]);m.context("content")
+  opts=m.call("WebDriver:NewWindow",{"type":"tab"})["handle"];m.call("WebDriver:SwitchToWindow",{"handle":opts});m.call("WebDriver:Navigate",{"url":url})
+  poll(lambda:m.js("return !document.querySelector('#capture-enable').disabled"),8)
+  pointer("#export");poll(lambda:m.js("return document.querySelector('#json').value.startsWith('{')"),5)
+  baseline=json.loads(m.js("return document.querySelector('#json').value"))
+  assert baseline["schema"]==1 and "optional_host_permissions" not in baseline["values"]
+  m.js("document.querySelector('#json').value=JSON.stringify({schema:1,values:{authorTag:'not boolean',catchImage:false}})")
+  pointer("#import");poll(lambda:m.js("return document.querySelector('#result').textContent.startsWith('未修改')"),5)
+  pointer("#export");assert json.loads(m.js("return document.querySelector('#json').value"))==baseline
+  m.js("document.querySelector('#json').value=JSON.stringify({schema:1,values:{authorTag:false,optional_host_permissions:['<all_urls>']}})")
+  pointer("#import");poll(lambda:m.js("return document.querySelector('#result').textContent.includes('已导入 1 项')"),5)
+  pointer("#export");after=json.loads(m.js("return document.querySelector('#json').value"))
+  assert after["values"]=={**baseline["values"],"authorTag":False} and not m.js("return document.querySelector('#capture-enable').disabled"),after
+  # Restore the original synthetic setting before the capture test.
+  if "authorTag" in baseline["values"]:
+   m.js("document.querySelector('#json').value=arguments[0]",[json.dumps(baseline)]);pointer("#import")
+  print("PASS options real invalid import atomic, partial import preserved unrelated config, permission never imported",flush=True)
+  # Test rejection through the page's actual request button and native browser prompt.
+  def permission_prompt(allow):
+   pointer("#capture-enable");m.context("chrome")
+   state=poll(lambda:m.js("""let n=PopupNotifications.getNotification('addon-webext-permissions',gBrowser.selectedBrowser);return n?{id:n.id,message:n.message}:null"""),8)
+   print("native optional permission prompt",state,flush=True)
+   m.js("""let n=PopupNotifications.getNotification('addon-webext-permissions',gBrowser.selectedBrowser);if(arguments[0])n.mainAction.callback();else n.secondaryActions[0].callback();PopupNotifications.remove(n)""",[allow])
+   m.context("content")
+  permission_prompt(False);poll(lambda:m.js("return document.querySelector('#capture-permission-result').textContent.includes('未授权')"),8)
+  assert not m.js("return document.querySelector('#capture-enable').disabled")
+  permission_prompt(True);poll(lambda:m.js("return !document.querySelector('#capture-revoke').disabled"),8)
+  assert m.js("return document.querySelector('#capture-permission-status').textContent.includes('已授予')")
+  # Unlike the original menu-authorized tab, this brand new tab has never
+  # received a transient activeTab grant. Direct camera must now work.
+  fresh=m.call("WebDriver:NewWindow",{"type":"tab"})["handle"];m.call("WebDriver:SwitchToWindow",{"handle":fresh});m.call("WebDriver:Navigate",{"url":origin+"/?post=645"})
+  poll(lambda:m.js("return !!document.querySelector('#card .eagle-native-snapshot')"),8)
+  old=len(sent);pointer(cam);poll(lambda:len(sent)==old+1,15)
+  poll(lambda:m.js("return document.querySelector('.eagle-native-toast')?.dataset.nativeState==='receipt'"),12)
+  print("PASS optional permission from real private options prompt enables first direct camera in new tab",flush=True)
+  # The same loopback server under a DIFFERENT origin is outside fixture
+  # allowlist and content injection patterns (never visit external sites).
+  outside=m.call("WebDriver:NewWindow",{"type":"tab"})["handle"];m.call("WebDriver:SwitchToWindow",{"handle":outside});m.call("WebDriver:Navigate",{"url":origin.replace("127.0.0.1","localhost")+"/?post=645"})
+  time.sleep(.35);old=len(sent);assert m.js("return !document.querySelector('.eagle-native-snapshot')&&typeof EagleAdapter==='undefined'")
+  pointer("#card",button=2);m.context("chrome")
+  assert not m.js("return [...document.querySelectorAll('menuitem')].some(e=>(e.label||'').includes('保存原帖截图到 Eagle')&&!e.hidden&&getComputedStyle(e).display!=='none')")
+  m.js("document.getElementById('contentAreaContextMenu')?.hidePopup()");m.context("content");assert len(sent)==old
+  print("PASS optional broad grant does not inject UI/menu or submit on a different origin",flush=True)
+  # Repeat a temporary developer add-on reload in the same disposable profile;
+  # normal browser restart still unloads an unsigned temporary installation.
+  m.context("chrome");m.call("Addon:Install",{"path":str(addon),"temporary":True});url=m.js("return WebExtensionPolicy.getByID(arguments[0]).getURL('options.html')",[manifest["browser_specific_settings"]["gecko"]["id"]]);m.context("content")
+  opts=m.call("WebDriver:NewWindow",{"type":"tab"})["handle"];m.call("WebDriver:SwitchToWindow",{"handle":opts});m.call("WebDriver:Navigate",{"url":url})
+  poll(lambda:m.js("return !document.querySelector('#capture-revoke').disabled"),8)
+  rel=m.call("WebDriver:NewWindow",{"type":"tab"})["handle"];m.call("WebDriver:SwitchToWindow",{"handle":rel});m.call("WebDriver:Navigate",{"url":origin+"/?post=645"})
+  poll(lambda:m.js("return !!document.querySelector('#card .eagle-native-snapshot')"),8);old=len(sent);pointer(cam);poll(lambda:len(sent)==old+1,15)
+  poll(lambda:m.js("return document.querySelector('.eagle-native-toast')?.dataset.nativeState==='receipt'"),12)
+  print("PASS optional permission survives developer reinstall/reload within same profile; no new right-click",flush=True)
+  # Revocation from actual options without touching existing menu grants.
+  m.call("WebDriver:SwitchToWindow",{"handle":opts});pointer("#capture-revoke");poll(lambda:m.js("return !document.querySelector('#capture-enable').disabled"),8)
+  revoked=m.call("WebDriver:NewWindow",{"type":"tab"})["handle"];m.call("WebDriver:SwitchToWindow",{"handle":revoked});m.call("WebDriver:Navigate",{"url":origin+"/?post=645"})
+  poll(lambda:m.js("return !!document.querySelector('#card .eagle-native-snapshot')"),8);old=len(sent);pointer(cam)
+  poll(lambda:m.js("return document.querySelector('.eagle-native-toast')?.dataset.nativeState==='error'"),8)
+  assert len(sent)==old
+  native_menu();poll(lambda:len(sent)==old+1,15)
+  print("PASS revoke restores transient grant requirement for a fresh tab; right-click still works",flush=True)
+  raise SystemExit(0)
  def move(selector):
   pt=m.js("let r=document.querySelector(arguments[0]).getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]",[selector])
   m.call("WebDriver:PerformActions",{"actions":[{"type":"pointer","id":"mouse","parameters":{"pointerType":"mouse"},"actions":[{"type":"pointerMove","duration":0,"origin":"viewport","x":int(pt[0]),"y":int(pt[1])}]}]})
@@ -449,6 +528,13 @@ try:
   print("PASS real quote and collage pointer/outer-card leave; scrolling cancels stationary marker; exact recycled quote target, removal, nested scroll, new movement",flush=True)
  if os.environ.get("EAGLE_TEST_HOVER_ONLY"):
   test_hover();raise SystemExit(0)
+ def test_notice_center(selector=".eagle-save-preview.show"):
+  result=m.js("""let p=document.querySelector(arguments[0]),r=p.getBoundingClientRect(),f=p.querySelector('.eagle-sp-footer').getBoundingClientRect(),l=p.querySelector('.eagle-sp-status').getBoundingClientRect(),c=p.querySelector('.eagle-sp-cue').getBoundingClientRect();let tiles=[...p.querySelectorAll('.eagle-sp-thumb,.eagle-sp-more')].map(t=>t.getBoundingClientRect());return {state:p.dataset.previewState,frame:[r.left,r.top,r.right,r.bottom],loader:[(l.left+l.right)/2,(l.top+l.bottom)/2],cue:[(c.left+c.right)/2,(c.top+c.bottom)/2],footer:[(f.left+f.right)/2,(f.top+f.bottom)/2],insets:[Math.min(...tiles.map(t=>t.left))-r.left,r.right-Math.max(...tiles.map(t=>t.right))] }""",[selector])
+  assert max(abs(result["loader"][i]-result["cue"][i]) for i in (0,1))<.1,result
+  assert max(abs(result["cue"][i]-result["footer"][i]) for i in (0,1))<.1,result
+  assert abs((result["frame"][0]+result["frame"][2])/2-result["cue"][0])<.1,result
+  assert abs(result["insets"][0]-result["insets"][1])<=1 and min(result["insets"])>=4,result
+  return result
  def test_snapshot_notice():
   from PIL import Image
   def geom():
@@ -457,7 +543,7 @@ try:
   poll(lambda:m.js("return !!document.querySelector('#card .eagle-native-snapshot')"),8);old=len(sent)
   native_menu();poll(lambda:len(sent)==old+1 and len(held)==1,15)
   poll(lambda:m.js("return document.querySelector('.eagle-native-toast')?.dataset.nativeVisual==='pixels'"),8)
-  before=geom();assert before["state"]=="pending" and before["previewState"]=="pending" and not before["open"],before
+  before=geom();cue_before=test_notice_center(".eagle-native-toast");assert before["state"]=="pending" and before["previewState"]=="pending" and not before["open"],before
   assert max(abs(before["center"]),abs(before["bottom"]))<=2,before
   assert m.js("return !document.querySelector('.eagle-native-toast .eagle-native-snapshot-pixels').shadowRoot&&!document.querySelector('.eagle-native-toast img[src^=data]')&&document.querySelector('.eagle-native-toast .eagle-sp-status').textContent===''")
   raw=sent[-1]["url"];image=Image.open(io.BytesIO(base64.b64decode(raw.split(",",1)[1]))).convert("RGB")
@@ -469,7 +555,7 @@ try:
   assert {(252,252,252),(0,225,161),(255,232,130)}.issubset(colors),(before,colors)
   assert (207,17,0) not in colors and (17,34,204) not in colors
   rows[0:0]=held;held.clear();poll(lambda:m.js("return document.querySelector('.eagle-native-toast')?.dataset.nativeState==='receipt'"),10)
-  after=geom();assert after["frame"]==before["frame"] and after["thumb"]==before["thumb"] and after["open"],(before,after)
+  after=geom();cue_after=test_notice_center(".eagle-native-toast");assert cue_before["cue"]==cue_after["cue"];assert after["frame"]==before["frame"] and after["thumb"]==before["thumb"] and after["open"],(before,after)
   assert "快照已入库" in after["text"] and "Root /" not in after["text"] and sent[-1]["name"] not in after["text"]
   assert m.js("return !document.querySelector('.eagle-native-toast').outerHTML.includes('folder-3')&&!document.querySelector('.eagle-native-toast').outerHTML.includes('eagle://item/')&&getComputedStyle(document.querySelector('.eagle-native-toast .eagle-sp-spin')).animationIterationCount==='1'")
   time.sleep(.65);assert m.js("return Number(getComputedStyle(document.querySelector('.eagle-native-toast .eagle-sp-check')).opacity)>.95")
@@ -479,7 +565,7 @@ try:
   print("PASS actual private snapshot visual/receipt same 5% fixed frame, exact PNG payload and no private folder/ID DOM",before,after,flush=True)
   m.call("WebDriver:Navigate",{"url":origin+"/?post=652"});poll(lambda:m.js("return !!document.querySelector('#card .eagle-native-snapshot')"),8)
   old=len(sent);native_menu();poll(lambda:len(sent)==old+1,12);poll(lambda:m.js("return document.querySelector('.eagle-native-toast')?.dataset.nativeState==='error'"),8)
-  fail=geom();assert fail["previewState"]=="failed" and not fail["open"] and fail["visual"]=="pixels",fail
+  fail=geom();test_notice_center(".eagle-native-toast");assert fail["previewState"]=="failed" and not fail["open"] and fail["visual"]=="pixels",fail
   assert m.js("return Number(getComputedStyle(document.querySelector('.eagle-native-toast .eagle-sp-cross')).opacity)>.95&&Number(getComputedStyle(document.querySelector('.eagle-native-toast .eagle-sp-check')).opacity)<.05")
   print("PASS accepted native capture but Eagle rejects: same thumbnail/cross only",fail,flush=True)
   # Move modes by real isolated settings panel; only "official" suppresses
@@ -592,6 +678,15 @@ try:
   Image.open(io.BytesIO(png)).convert("RGB").crop(tuple(round(v*meta["dpr"]) for v in meta["rect"])).save(out/("preview-"+variant+".png"))
   (out/("viewport-"+variant+".png")).write_bytes(png)
   (out/("metrics-"+variant+".json")).write_text(json.dumps(meta,ensure_ascii=False),encoding="utf8")
+  if os.environ.get("EAGLE_COMPARE_RECEIPT"):
+   poll(lambda:len(held)==count,15);rows[0:0]=list(reversed(held));held.clear()
+   poll(lambda:m.js("return document.querySelector('.eagle-save-preview.show')?.dataset.previewState==='confirmed'"),10);time.sleep(.65)
+   terminal=m.js("""let p=document.querySelector('.eagle-save-preview.show'),r=p.getBoundingClientRect(),c=p.querySelector('.eagle-sp-cue').getBoundingClientRect();return {rect:[r.left,r.top,r.right,r.bottom],cue:[(c.left+c.right)/2,(c.top+c.bottom)/2],dpr:devicePixelRatio}""")
+   assert terminal["rect"]==meta["rect"],(meta,terminal)
+   raw=m.call("WebDriver:TakeScreenshot",{"full":False});received=base64.b64decode(raw.get("value") if isinstance(raw,dict) else raw)
+   Image.open(io.BytesIO(received)).convert("RGB").crop(tuple(round(v*terminal["dpr"]) for v in terminal["rect"])).save(out/("receipt-"+variant+".png"))
+   (out/("receipt-metrics-"+variant+".json")).write_text(json.dumps(terminal),encoding="utf8")
+   print("PASS comparison receipt geometry",terminal,flush=True)
   print("PASS actual comparison",variant,meta,flush=True)
   raise SystemExit(0)
  if os.environ.get("EAGLE_TEST_PIXEL_ONLY"):
@@ -943,12 +1038,20 @@ try:
  assert len(held)==7 and m.js("return document.querySelector('.eagle-save-preview.show')?.dataset.previewState==='pending'"),"HTTP acceptance prematurely marked success"
  assert m.js("return getComputedStyle(document.querySelector('.eagle-sp-status'),'::after').animationName==='eagle-quiet-progress'")
  pending_geo=preview_geometry()
+ pending_cue=test_notice_center()
+ # Long origin attribution (e.g. from @) may ellipsize but cannot stretch
+ # the dark card after the final badge. This modifies fixture DOM only.
+ m.js("let p=document.querySelector('.eagle-save-preview.show'),t=p.querySelector('.eagle-sp-origin');if(!t){t=document.createElement('div');t.className='eagle-sp-label eagle-sp-origin';p.append(t)}t.textContent='Fixture source '.repeat(50)")
+ assert test_notice_center()["frame"][2]-test_notice_center()["frame"][0]==pending_cue["frame"][2]-pending_cue["frame"][0]
+ m.js("document.querySelector('.eagle-save-preview.show .eagle-sp-origin').textContent='From @fixture'")
+ # A real narrow tile must not be hidden by the status/attribution.
+ pending_geo=preview_geometry();pending_cue=test_notice_center()
  assert m.js("return getComputedStyle(document.querySelector('.eagle-sp-cue')).visibility==='hidden'")
  rows[0:0]=list(reversed(held));held.clear()
  poll(lambda:m.js("return document.querySelector('.eagle-save-preview.show')?.dataset.previewState==='confirmed'"),10)
  assert m.js("return document.querySelector('.eagle-save-preview .eagle-sp-status').textContent===''&&document.querySelector('.eagle-sp-announcement').textContent.includes('已保存')")
  assert m.js("return getComputedStyle(document.querySelector('.eagle-sp-spin')).animationIterationCount==='1'")
- confirmed_geo=preview_geometry()
+ confirmed_geo=preview_geometry();confirmed_cue=test_notice_center();assert confirmed_cue["cue"]==pending_cue["cue"],(pending_cue,confirmed_cue)
  assert pending_geo["thumbs"]==confirmed_geo["thumbs"] and pending_geo["more"]==confirmed_geo["more"] and pending_geo["moreText"]==confirmed_geo["moreText"] and pending_geo["frame"]==confirmed_geo["frame"],(pending_geo,confirmed_geo)
  assert max(abs(pending_geo[k]-confirmed_geo[k]) for k in ("center","bottom"))<=.1,(pending_geo,confirmed_geo)
  time.sleep(.65)
@@ -982,14 +1085,16 @@ try:
  poll(lambda:m.js("return !!document.querySelector(arguments[0])",[direct]),8);old=len(sent);pointer(direct)
  poll(lambda:m.js("return document.querySelector('.eagle-save-preview.show')?.dataset.previewState==='duplicate'"),8)
  assert len(sent)==old and m.js("return Number(getComputedStyle(document.querySelector('.eagle-sp-duplicate')).opacity)>.95&&Number(getComputedStyle(document.querySelector('.eagle-sp-check')).opacity)<.05")
- print("PASS duplicate distinct neutral cue without new write",flush=True)
+ test_notice_center()
+ print("PASS duplicate distinct neutral cue without new write, centered cue",flush=True)
  for id in ("502","503"):
   m.call("WebDriver:Navigate",{"url":origin+"/?post="+id});poll(lambda:m.js("return [...document.querySelectorAll('#fixture-album img')].filter(i=>i.complete&&i.naturalWidth>0).length===arguments[0]",[1 if id=="502" else 2]),15)
   poll(lambda:m.js("return !!document.querySelector(arguments[0])",[direct]),8)
   pointer(direct);poll(lambda:m.js("return document.querySelector('.eagle-save-preview.show')?.dataset.previewState==='pending'"),5)
-  before=m.js("let r=document.querySelector('.eagle-save-preview').getBoundingClientRect();return [r.width,r.height]")
+  fail_before=test_notice_center();before=m.js("let r=document.querySelector('.eagle-save-preview').getBoundingClientRect();return [r.width,r.height]")
   poll(lambda:m.js("return document.querySelector('.eagle-save-preview.show')?.dataset.previewState==='failed'"),10)
   after=m.js("let r=document.querySelector('.eagle-save-preview').getBoundingClientRect();return [r.width,r.height]")
+  fail_after=test_notice_center();assert all(abs((fail_before["cue"][i]-fail_before["frame"][i])-(fail_after["cue"][i]-fail_after["frame"][i]))<.1 for i in (0,1)),(fail_before,fail_after)
   assert before==after,(id,before,after)
   assert m.js("return Number(getComputedStyle(document.querySelector('.eagle-sp-cross')).opacity)>.95&&Number(getComputedStyle(document.querySelector('.eagle-sp-check')).opacity)<.05&&document.querySelector('.eagle-sp-status').textContent===''")
   reason=m.js("return document.querySelector('.eagle-sp-announcement').textContent");assert "fixture rejected" in reason,reason

@@ -5,13 +5,16 @@ function get(url,extra={}){return P.request({method:"GET",url,...extra})}
 function post(path,payload){return P.request({method:"POST",url:"http://localhost:41595"+path,data:JSON.stringify(payload)})}
 test("native permission scope and request allowlist",()=>{
   const manifest=JSON.parse(fs.readFileSync(path.join(ext,"manifest.json"),"utf8"));
-  assert.equal(manifest.version,"4.0.6");
+  assert.equal(manifest.version,"4.0.7");
   assert.equal(manifest.manifest_version,3);
   assert.equal(manifest.browser_specific_settings.gecko.strict_min_version,"128.0");
   assert.ok(manifest.permissions.includes("activeTab"));
   assert.equal(manifest.commands["save-native-post"].suggested_key.default,"Alt+Shift+S");
   assert.ok(!manifest.permissions.includes("tabs")&&!manifest.permissions.includes("cookies")&&!manifest.permissions.includes("webRequest"));
-  assert.ok(!JSON.stringify(manifest).includes("<all_urls>"));
+  assert.deepEqual(manifest.optional_host_permissions,["<all_urls>"]);
+  assert.ok(!JSON.stringify({...manifest,optional_host_permissions:[]}).includes("<all_urls>"));
+  assert.ok(P.directCapturePage("https://x.com/fixture/status/101")&&P.directCapturePage("https://twitter.com/a/status/1"));
+  for(const u of ["https://x.com.attacker.invalid/","https://fixupx.com/","https://not-x.invalid/","https://x.com:81/","https://a@x.com/"]){assert.equal(!!P.directCapturePage(u),false,u);}
   assert.ok(P.permittedPage("https://x.com/fixture/status/101"));
   assert.ok(!P.permittedPage("https://x.com.attacker.invalid/"));
   assert.ok(!P.permittedPage("http://localhost:41595"));

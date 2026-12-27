@@ -1,5 +1,5 @@
 /* Inserted inside shared collector's private closure, never page scope. */
-  let nativeSelection=null,nativeContext=null,nativeHover=null,nativeInlineIntent=null,nativeToastEl=null,nativeToastTimer=null,nativeNoticeToken=null;
+  let nativeSelection=null,nativeContext=null,nativeHover=null,nativeInlineIntent=null,nativeToastEl=null,nativeToastTimer=null,nativeNoticeToken=null,nativePermissionHintShown=false;
   const NATIVE_CAMERA='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 5.5h4l1.35-2h4.3l1.35 2h4A2.5 2.5 0 0 1 22 8v11a2.5 2.5 0 0 1-2.5 2.5h-15A2.5 2.5 0 0 1 2 19V8a2.5 2.5 0 0 1 2.5-2.5Zm0 2a.5.5 0 0 0-.5.5v11c0 .28.22.5.5.5h15a.5.5 0 0 0 .5-.5V8a.5.5 0 0 0-.5-.5h-5.07l-1.35-2h-2.16l-1.35 2H4.5ZM12 9a4.5 4.5 0 1 1 0 9 4.5 4.5 0 0 1 0-9Zm0 2a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5Z"/></svg>';
   function nativeStatus(article){
     if(!article?.isConnected)return null;
@@ -132,6 +132,12 @@
     }
     node.dataset.nativeState=failed?"error":itemId?"receipt":"pending";
     nativePreviewStatus(node,text,failed?"failed":itemId?"confirmed":token?"pending":"hint");
+    if(failed){
+      const cue=node.querySelector(".eagle-sp-cue");
+      if(cue){
+        cue.removeAttribute("aria-hidden");cue.setAttribute("role","img");cue.setAttribute("aria-label",text);cue.tabIndex=0;
+      }
+    }
     if(itemId&&!failed&&!node.querySelector(".eagle-native-toast-open")){
       // Item ID stays in this isolated closure; neither it nor its private
       // folder path/filename is written into a data attribute, title or DOM.
@@ -310,11 +316,19 @@
     nativeExternalOverlay(article,card);
     return capture;
   }
-  function nativeMatch(selection,capture){
+  function nativeVerificationError(selection,capture){
+    const changed=actionText("原帖位置或状态已变化，请重新截图","Post changed; capture again");
     if(!selection||Date.now()>selection.expires||!selection.article.isConnected||location.href!==selection.page||
-       nativeStatus(selection.article)?.url!==selection.status.url)return false;
-    try{return JSON.stringify(nativeGeometry(selection.article))===JSON.stringify(capture)&&JSON.stringify(selection.capture)===JSON.stringify(capture);}catch{return false;}
+       nativeStatus(selection.article)?.url!==selection.status.url)return changed;
+    try{
+      return JSON.stringify(nativeGeometry(selection.article))===JSON.stringify(capture)&&JSON.stringify(selection.capture)===JSON.stringify(capture)?"":changed;
+    }catch(error){
+      // Report the exact existing geometry guard's bounded diagnostic,
+      // rather than silently collapsing it into a generic red cross.
+      return String(error?.message||changed).slice(0,240);
+    }
   }
+  function nativeMatch(selection,capture){return !nativeVerificationError(selection,capture);}
   async function measureNative(selection){
     nativeSelection=null;
     let article=null;
@@ -462,19 +476,38 @@
           transformed:actionText("原帖旋转或变形，未安全截图","Post transformed; capture not safe"),
           top:actionText("请将原帖顶部及完整宽度移入可见范围","Show the post top and full width"),
           clipped:actionText("原帖被裁切，请调整后重试","Post clipped; adjust view before retrying"),
-          geometry:actionText("原帖截图尺寸或缩放未核实，请查看扩展工具栏","Capture geometry unverified; see toolbar")
+          geometry:actionText("原帖截图尺寸或缩放未核实，请查看扩展工具栏","Capture geometry unverified; see toolbar"),
+          "too-large":actionText("原帖过大，超出截图尺寸限制；未保存。","Post exceeds capture size limit; not saved."),
+          complex:actionText("页面内容过多，请刷新后再截图。","Page too complex; reload before capturing."),
+          changed:actionText("原帖位置或状态已变化，请重新截图。","Post position or state changed; capture again."),
+          "not-found":actionText("找不到原帖，请在帖子内容内右键截图。","Post not found; right-click its content."),
+          dialog:actionText("请关闭页面弹层或模态窗口后再截图。","Close overlays or dialogs before capture."),
+          permission:actionText("首次需在原帖内右键截图，或悬停按 Alt+Shift+S；扩展选项可启用单击截图。","First capture: right-click the post or hover and press Alt+Shift+S; enable direct capture in extension options."),
+          "inline-capture":actionText("相机截图未完成，请在原帖内右键重试；仍失败请查看扩展工具栏。","Camera capture incomplete; right-click the post, then check the toolbar if it still fails.")
         };
         const hint=token&&token===nativeNoticeToken?
           actionText("快照保存未确认；详情见扩展工具栏","Snapshot unconfirmed; see browser toolbar"):
           safeReasons[message.reason]||actionText("原帖截图未完成；首次请右键截图，或悬停按 Alt+Shift+S；详情见扩展工具栏","Capture incomplete; right-click post or hover and press Alt+Shift+S; see toolbar");
-        if(!nativeNoticeToken||token===nativeNoticeToken)nativeToast(hint,{failed:true,token});
+        if(!nativeNoticeToken||token===nativeNoticeToken){
+          nativeToast(hint,{failed:true,token});
+          if(!nativePermissionHintShown&&["permission","inline-capture"].includes(message.reason)&&nativeToastEl?.isConnected){
+            // Only the first declined camera gesture needs a visible
+            // actionable hint. It floats above the fixed card, never widens
+            // the thumbnails or leaks a raw/private exception.
+            nativePermissionHintShown=true;
+            const tip=el("div","eagle-native-permission-tip");tip.textContent=safeReasons[message.reason];tip.setAttribute("aria-hidden","true");nativeToastEl.append(tip);
+          }
+        }
         return Promise.resolve(true);
       }
       if(message.kind==="native-measure"){
         if(location.href!==message.expectedPage||!EaglePolicy.permittedPage(location.href))throw Error(actionText("页面已切换，请重新截图","Page changed; capture again"));
         return measureNative(message.selection).catch(error=>({error:String(error?.message||error)}));
       }
-      if(message.kind==="native-verify")return Promise.resolve(nativeSelection?.token===message.token&&nativeMatch(nativeSelection,message.capture));
+      if(message.kind==="native-verify"){
+        if(nativeSelection?.token!==message.token)return Promise.resolve(false);
+        const error=nativeVerificationError(nativeSelection,message.capture);return Promise.resolve(error?{error}:true);
+      }
       if(message.kind==="native-submit")return acceptNative(message).catch(error=>({ok:false,error:String(error?.message||error)}));
     }catch(error){return Promise.resolve({error:String(error?.message||error)});}
     return undefined;

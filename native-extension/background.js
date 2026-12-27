@@ -64,21 +64,37 @@ async function activeUnchanged(tab){
 async function badge(tabId,text,title){
   try{await browser.action.setBadgeText({tabId,text});await browser.action.setTitle({tabId,title});}catch{}
 }
-async function notify(tab,text,token=null){
+async function notify(tab,text,token=null,reasonOverride=null){
   // Only a coarse, fixed code may cross into the X page. The full reason,
   // including any private folder/path from a failed import, stays in chrome.
-  const reason=/遮挡|重叠|overlap|covers the post/i.test(text)?"occluded":
+  const reason=reasonOverride||(/遮挡|重叠|overlap|covers the post/i.test(text)?"occluded":
     /旋转|变形|transformed/i.test(text)?"transformed":
     /顶部|top.*width/i.test(text)?"top":
     /裁切|clipped/i.test(text)?"clipped":
-    /缩放|尺寸|zoom|scale/i.test(text)?"geometry":"generic";
+    /原帖过大|截图限制/i.test(text)?"too-large":
+    /内容过多|too complex/i.test(text)?"complex":
+    /位置已变化|切换|已变化|changed/i.test(text)?"changed":
+    /找不到原帖|Post not found/i.test(text)?"not-found":
+    /弹层|弹窗|模态|dialog|modal/i.test(text)?"dialog":
+    /缩放|尺寸|zoom|scale/i.test(text)?"geometry":"generic");
   try{await browser.tabs.sendMessage(tab.id,{kind:"native-error",token,reason},{frameId:0});}catch{}
   await badge(tab.id,"!",text);
 }
 async function captureSnapshot(tab,selection){
   if(!Number.isInteger(tab?.id)||!Number.isInteger(tab.windowId))return {error:"浏览器标签页不可用"};
   if(!EaglePolicy.permittedPage(tab.url))return {error:"当前页面不支持 X 原帖截图"};
-  if(captures.has(tab.id)){await notify(tab,"已有截图在处理中，请稍后");return {error:"已有截图在处理中"};}
+  // With the optional all-sites authorization, an in-page request is still
+  // limited to the actual X origins. Browser-native menu/command gestures
+  // retain their previous exact host allowlist and temporary authorization.
+  if(selection.intent&&!EaglePolicy.directCapturePage(tab.url)){
+    const widened=await browser.permissions.contains({origins:["<all_urls>"]}).catch(()=>true);
+    if(widened){
+      await notify(tab,"此站点请使用右键截图，不使用可选单击截图权限。",null,"inline-capture");return {error:"此站点请使用右键截图"};
+    }
+  }
+  // A second menu/camera gesture must not send native-error to the current
+  // capture; that would clear the active content selection/token mid-flight.
+  if(captures.has(tab.id)){await badge(tab.id,"…","已有截图在处理中，请稍后");return {error:"已有截图在处理中"};}
   let interrupted=false,token="";
   const activate=info=>{if(info.windowId===tab.windowId&&info.tabId!==tab.id)interrupted=true;};
   const update=(id,change)=>{if(id===tab.id&&(change.url||change.status==="loading"))interrupted=true;};
@@ -94,8 +110,8 @@ async function captureSnapshot(tab,selection){
     if(!await current())throw Error("标签页已变化，未截图，请重试");
     const send=(kind,extra={})=>browser.tabs.sendMessage(tab.id,{kind,...extra},{frameId:0});
     // The browser native menu/command/toolbar grants activeTab. A trusted
-    // in-page button can only reuse an existing activeTab grant; Firefox
-    // rejects capture if one is absent. No permission escalation/fallback.
+    // in-page button can reuse that grant or the user's explicit optional
+    // capture authorization. Never request permissions from this path.
     const measured=await send("native-measure",{selection,expectedPage:tab.url});
     if(!measured?.token||!measured.capture)throw Error(measured?.error||"找不到原帖，请在帖子内容内右键或悬停按 Alt+Shift+S");
     token=measured.token;
@@ -106,14 +122,19 @@ async function captureSnapshot(tab,selection){
     let data;
     try{data=await browser.tabs.captureVisibleTab(tab.windowId,captureOptions);}
     catch(error){
-      if(selection.intent)throw Error("浏览器未授权或未能完成单击截图：首次请在原帖内右键截图，或悬停按 Alt+Shift+S；同标签页授权后可单击截图图标。");
+      const raw=String(error?.message||"");
+      if(selection.intent){
+        const missing=/permission|activeTab|not allowed|access denied/i.test(raw);
+        const failure=Error(missing?"浏览器尚未授予此标签页截图权：请在原帖内右键截图或悬停按 Alt+Shift+S；同标签页授权后可单击相机。":"浏览器未能完成单击截图：请在原帖内右键截图重试；若仍失败，查看扩展工具栏提示。");
+        failure.nativeReason=missing?"permission":"inline-capture";throw failure;
+      }
       throw Error("浏览器原生截图失败，未保存；请关闭弹层或恢复 100% 缩放后重试。");
     }
     EaglePolicy.checkImage(data,measured.capture);
     if(Math.abs(await browser.tabs.getZoom(tab.id)-zoom)>.00001)throw Error("截图期间页面缩放已变化，未保存，请重试");
     if(!await current()||interrupted)throw Error("标签页已变化，未截图，请重试");
     const verified=await send("native-verify",{token,capture:measured.capture});
-    if(verified!==true||!await current()||interrupted)throw Error("原帖位置已变化，请重新截图");
+    if(verified!==true||!await current()||interrupted)throw Error(verified?.error||"原帖位置已变化，请重新截图");
     const record={tabId:tab.id,at:Date.now(),state:"awaiting"};
     pendingReceipts.set(token,record);latestByTab.set(tab.id,token);
     setTimeout(()=>{
@@ -131,7 +152,7 @@ async function captureSnapshot(tab,selection){
   }catch(error){
     if(token)pendingReceipts.delete(token);
     const text=String(error?.message||"原生截图失败，请重新尝试").slice(0,240);
-    await notify(tab,text,token||null);return {error:text};
+    await notify(tab,text,token||null,error?.nativeReason||null);return {error:text};
   }finally{
     captures.delete(tab.id);
     browser.tabs.onActivated.removeListener(activate);
