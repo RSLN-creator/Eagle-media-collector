@@ -1,19 +1,31 @@
-  function nativeMediaClickRecord(article){
-    const status=getStatusInfo(article);if(!article?.isConnected||!status?.id||!status?.url)return null;
-    const quote=quoteScopeStatus.has(article),owner=quote?nativeTopArticle(article):article,ownerStatus=owner&&getStatusInfo(owner);
-    if(!owner?.isConnected||!ownerStatus?.url||quote&&(owner===article||!owner.contains(article)||ownerStatus.id===status.id))return null;
-    const record={article,status:{...status},owner,ownerStatus:{...ownerStatus},quote,page:location.href,epoch:library.epoch,identity:library.identity};
-    return nativeMediaClickStill(record)?Object.freeze(record):null;
+  function nativeMediaClickRecord(article) {
+    const status = getStatusInfo(article);
+    if (!article?.isConnected || !status?.id || !status.url) return null;
+    const quote = quoteScopeStatus.has(article);
+    const owner = quote ? nativeTopArticle(article) : article;
+    const ownerStatus = quote ? owner && getStatusInfo(owner) : status;
+    if (!owner?.isConnected || !ownerStatus?.url) return null;
+    if (quote && (owner === article || !owner.contains(article) || ownerStatus.id === status.id)) return null;
+
+    const record = {
+      article, status: { ...status }, owner, ownerStatus: { ...ownerStatus },
+      quote, page: location.href, epoch: library.epoch, identity: library.identity,
+    };
+    return nativeMediaClickStill(record) ? Object.freeze(record) : null;
   }
-  function nativeMediaClickStill(record){
-    if(!record?.article?.isConnected||location.href!==record.page||library.epoch!==record.epoch||record.identity!==undefined&&library.identity!==record.identity||
-      !record.owner?.isConnected||getStatusInfo(record.owner)?.url!==record.ownerStatus.url||getStatusInfo(record.article)?.url!==record.status.url)return false;
-    if(!record.quote)return record.owner===record.article;
-    if(!record.owner.contains(record.article)||!quoteScopeStatus.has(record.article))return false;
-    // The quote scope map can be stale after X recycles the card. Re-read
-    // the actual foreign permalink in the current DOM, not only its cache.
-    const current=cardStatus(record.article,record.ownerStatus.id);
-    return !!current&&current.id===record.status.id&&canonicalPost(current.id,current.handle)?.url===record.status.url;
+  function nativeMediaClickStill(record) {
+    if (!record?.article?.isConnected || !record.owner?.isConnected ||
+        location.href !== record.page || library.epoch !== record.epoch ||
+        (record.identity !== undefined && library.identity !== record.identity)) return false;
+    // Never cache this across awaits. For an ordinary post, owner and target are the same DOM node.
+    const ownerURL = getStatusInfo(record.owner)?.url;
+    if (ownerURL !== record.ownerStatus.url) return false;
+    if (!record.quote) return record.owner === record.article && ownerURL === record.status.url;
+    if (getStatusInfo(record.article)?.url !== record.status.url ||
+        !record.owner.contains(record.article) || !quoteScopeStatus.has(record.article)) return false;
+    // X can recycle a quote while its scope map still holds the old permalink.
+    const live = cardStatus(record.article, record.ownerStatus.id);
+    return !!live && live.id === record.status.id && canonicalPost(live.id, live.handle)?.url === record.status.url;
   }
   function nativeMediaClickAbort(btn,preview){
     btn?.classList.remove("eagle-busy","eagle-waiting");
