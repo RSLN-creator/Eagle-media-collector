@@ -19,5 +19,5 @@ const EagleBrowser=(()=>{
   const runtime={id:c.runtime.id,getManifest:()=>c.runtime.getManifest(),getURL:path=>c.runtime.getURL(path),connect:(...args)=>c.runtime.connect(...args),
     sendMessage:(...args)=>c.runtime.sendMessage(...args),onMessage:event,onInstalled:c.runtime.onInstalled,onConnect:c.runtime.onConnect};
   return Object.freeze({runtime,storage:c.storage,permissions:c.permissions,tabs:c.tabs,windows:c.windows,action:c.action,commands:c.commands,
-    menus:c.contextMenus});
+    menus:c.contextMenus,dom:c.dom});
 })();

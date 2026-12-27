@@ -1,3 +1,4 @@
+  function nativeNoticePosterURL(raw){try{const u=new URL(raw);if(u.protocol!=="https:"||u.hostname!=="pbs.twimg.com"||u.username||u.password||u.port||! /^(?:\/tweet_video_thumb\/|\/ext_tw_video_thumb\/|\/amplify_video_thumb\/|\/media\/)/.test(u.pathname)||u.href.length>2048)return "";if(u.pathname.startsWith("/media/")||u.searchParams.has("name")){u.pathname=u.pathname.replace(/:(?:orig|large|medium|small|thumb)$/i,"");u.searchParams.set("name","small");}return u.href;}catch{return "";}}
   function nativeObjectOffset(token,free,scale=1){
     const t=String(token||"").trim().toLowerCase();
     if(t==="center")return free*.5;
@@ -58,6 +59,7 @@
     return {frame,clip,fit:css.objectFit,position:css.objectPosition,sx,sy};
   }
   function nativeAppendInlinePreview(parent,model,article){
+    if(model.gated||model.type==="video"&&article&&nativePendingVideoGated(article,getStatusInfo(article)))return false;
     const node=model.el,w=node?.naturalWidth||node?.videoWidth||0,h=node?.naturalHeight||node?.videoHeight||0;
     // Generated collage data and unavailable/unloaded elements retain the
     // old cached whole-image/placeholder fallback, never fetch or play.

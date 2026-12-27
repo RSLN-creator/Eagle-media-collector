@@ -240,3 +240,28 @@
     if(!change.url&&change.status!=="loading")return;
     for(const record of nativeFrameRequests.values())if(record.source.sender.tab.id===id)nativeFrameFinish(record);
   });
+
+  // One browser-owned settings surface, not a confirmation layered over a
+  // webpage. It is non-WAR and the per-tab capability cannot be claimed by
+  // arbitrary website frames or normal extension tabs.
+  const nativeSettingsPanels=new Map(),nativeSettingsPanelURL=()=>browser.runtime.getURL("settings-popup.html");
+  let nativeSettingsWriteTail=Promise.resolve();
+  function nativeSettingsWrite(values){
+    const changes=nativeFrameChanges("settings",values);if(!changes||!Object.keys(changes).length)return Promise.resolve(false);
+    if((Object.hasOwn(changes,"authorFolderEnabled")||Object.hasOwn(changes,"authorRootId"))&&(!Object.hasOwn(changes,"authorFolderEnabled")||!Object.hasOwn(changes,"authorRootId")||changes.authorFolderEnabled&&!changes.authorRootId))return Promise.resolve(false);
+    const task=nativeSettingsWriteTail.then(()=>browser.storage.local.set(changes));nativeSettingsWriteTail=task.catch(()=>{});return task.then(()=>true,()=>false);
+  }
+  function nativeSettingsPanelSender(sender){const u=sender?.url||"";const token=u.startsWith(nativeSettingsPanelURL()+"#")?u.slice(nativeSettingsPanelURL().length+1):"";if(sender?.id!==browser.runtime.id||sender.tab||! /^[a-f0-9-]{36}$/i.test(token))return null;return [...nativeSettingsPanels.values()].find(r=>r.token===token&&r.expires>Date.now())||null;}
+  async function nativeReleaseSettingsPanel(record){if(!record||nativeSettingsPanels.get(record.tabId)!==record)return;nativeSettingsPanels.delete(record.tabId);clearTimeout(record.timer);const port=record.port;record.port=null;try{port?.disconnect();}catch{}try{const popup=await browser.action.getPopup({tabId:record.tabId});if(popup===nativeSettingsPanelURL()+"#"+record.token)await browser.action.setPopup({tabId:record.tabId,popup:""});}catch{}}
+  async function nativeLaunchSettingsPanel(sender,page){try{
+    const tab=await browser.tabs.get(sender.tab.id);if(!sameCaptureOrigin(sender.url,page)||tab.url!==page||!await activeUnchanged(tab))return false;
+    const prior=nativeSettingsPanels.get(tab.id);if(prior)await nativeReleaseSettingsPanel(prior);
+    const record={tabId:tab.id,windowId:tab.windowId,page,token:crypto.randomUUID(),expires:Date.now()+180000,port:null,timer:null};nativeSettingsPanels.set(tab.id,record);record.timer=setTimeout(()=>nativeReleaseSettingsPanel(record),180000);
+    await browser.action.setPopup({tabId:tab.id,popup:"settings-popup.html#"+record.token});
+    try{await browser.action.openPopup({windowId:tab.windowId});return {opened:true};}catch{return {opened:false};}
+  }catch{return false;}}
+  function nativeSettingsPanelAttach(port){const record=nativeSettingsPanelSender(port.sender);if(!record||record.port){port.disconnect();return;}let claimed=false;port.onDisconnect.addListener(()=>{if(record.port===port){record.port=null;nativeReleaseSettingsPanel(record);}});
+    port.onMessage.addListener(async msg=>{if(msg?.kind==="claim"&&!claimed){claimed=true;try{const [tab]=await browser.tabs.query({active:true,lastFocusedWindow:true});if(tab?.id!==record.tabId||tab.url!==record.page||nativeSettingsPanels.get(record.tabId)!==record){port.postMessage({kind:"unavailable"});return;}record.port=port;const values=await browser.storage.local.get([...nativeFrameConfigKeys]);if(record.port===port)port.postMessage({kind:"grant",values});}catch{port.disconnect();}return;}if(msg?.kind==="save"&&record.port===port&&typeof msg.requestId==="string"&&/^[a-f0-9-]{36}$/i.test(msg.requestId)){const ok=await nativeSettingsWrite(msg.values);try{port.postMessage({kind:"saved",requestId:msg.requestId,ok});}catch{}return;}if(msg?.kind==="done"&&record.port===port)nativeReleaseSettingsPanel(record);});
+  }
+  browser.tabs.onRemoved.addListener(id=>nativeReleaseSettingsPanel(nativeSettingsPanels.get(id)));
+  browser.tabs.onUpdated.addListener((id,change)=>{if(change.url||change.status==="loading")nativeReleaseSettingsPanel(nativeSettingsPanels.get(id));});

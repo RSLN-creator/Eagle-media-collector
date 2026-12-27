@@ -3,6 +3,7 @@
   function nativeSafeMediaFailure(value){
     const raw=String(value||"");
     const hint=actionText("；详情见扩展工具栏","; see extension toolbar");
+    if(/媒体有内容提示|Media warning|sensitive content/i.test(raw))return actionText("媒体有内容提示，请先在 X 内主动显示","Media warning: reveal it in X first")+hint;
     if(/library changed|库已切换|图库已切换/i.test(raw))return actionText("Eagle 库已切换，未确认保存","Eagle library changed; save unconfirmed")+hint;
     if(/folder|归档|目录|文件夹/i.test(raw))return actionText("归档或文件夹处理失败","Folder routing failed")+hint;
     if(/HTTP\s*429|rate.?limit|限流|暂停提交/i.test(raw))return actionText("Eagle 请求暂缓","Eagle request paused")+hint;
@@ -23,29 +24,57 @@
     browser.runtime.sendMessage({kind:"native-media-error",text}).catch(()=>{});
   }
   let nativePreviewArticle=null,nativePreviewPostId=null,nativePreviewHydration=null;
-  let nativeVisualGeneration=0,nativeDetachedPreview=null;
+  let nativeMediaForeground=null;
+  // Pending jobs own their visual node, independent of which click is most
+  // recent. Terminal outcomes use one bounded, serial shared pulse queue.
+  const nativeVisualRecords=new Set(),nativeTerminalQueue=[],nativeTerminalHistory=[];
+  let nativeActiveReceipt=null,nativeReceiptTimer=0,nativeReceiptBlockTimer=0,nativeReceiptBlocked=false,nativeReceiptOverflow={confirmed:0,failed:0,duplicate:0};
+  function nativeTrackVisual(record){
+    nativeVisualRecords.add(record);
+    if(nativeVisualRecords.size>32){for(const old of nativeVisualRecords){if(old===record||old===nativeMediaForeground||old.node===nativeToastEl)continue;old.node?.remove();old.node=null;nativeVisualRecords.delete(old);break;}}
+    return record;
+  }
+  function nativeForgetVisual(record){if(!record)return;nativeVisualRecords.delete(record);record.node?.remove();record.node=null;}
+  function nativeArchiveMedia(){
+    clearTimeout(savePreviewTimer);nativeResetPreviewAnchor();
+    if(savePreviewEl){savePreviewEl.classList.remove("show");savePreviewEl.remove();}
+    savePreviewEl=null;savePreviewOwner=null;savePreviewOwnerValid=null;nativeMediaForeground=null;savePreviewSeq++;
+  }
   function nativeDetachPreview(){
     const box=savePreviewEl;if(!box?.classList.contains("show"))return;
-    nativeDetachedPreview={box,token:savePreviewSeq,after:savePreviewSeq+1,generation:nativeVisualGeneration};
     box.classList.add("eagle-sp-away");hideSavePreview(0);
   }
-  function nativePulseDetachedPreview(token,state,label,started){
-    const record=nativeDetachedPreview;
-    if(!record||record.token!==token||record.after!==savePreviewSeq||record.generation!==nativeVisualGeneration||
-       record.box!==savePreviewEl||!record.box.isConnected||!(state==="confirmed"||state==="duplicate"||state==="failed"&&started))return false;
-    nativeDetachedPreview=null;
-    const box=record.box;
-    box.classList.remove("eagle-sp-away");nativePreviewStatus(box,label,state);box.classList.add("show");
-    nativeLayoutPreview(box);nativePositionNotices();hideSavePreview(nativePreviewDelay(state,0));
-    return true;
+  function nativeMakeFallbackReceipt(){const box=el("div","eagle-save-preview"),row=el("div","eagle-sp-thumbs"),thumb=el("div","eagle-sp-thumb single");thumb.dataset.placeholder="true";thumb.setAttribute("aria-hidden","true");row.append(thumb);box.append(row);nativePreviewFooter(box,"");return box;}
+  function nativeQueueReceipt(record,state,label,delay){
+    if(!record||record.done||!["confirmed","failed","duplicate"].includes(state))return false;
+    record.done=true;nativeVisualRecords.delete(record);if(record===nativeMediaForeground)nativeArchiveMedia();
+    const safe=record.kind==="snapshot"?String(label||"").slice(0,500):state==="failed"?nativeSafeMediaFailure(label):String(label||"").slice(0,500);
+    nativeTerminalHistory.push({kind:record.kind||"media",state,text:safe,at:Date.now()});if(nativeTerminalHistory.length>64)nativeTerminalHistory.shift();
+    if(!customNotice()){nativeForgetVisual(record);return false;}
+    if(nativeTerminalQueue.length>=32){nativeReceiptOverflow[state]++;nativeForgetVisual(record);nativeAnnounceReceipt(safe);return true;}
+    const box=record.node||nativeMakeFallbackReceipt();record.node=null;record.liveNode=box;box.remove();box.classList.remove("show","eagle-sp-away");box.classList.add("eagle-terminal-receipt");box.dataset.receiptKind=record.kind||"media";
+    nativePreviewStatus(box,safe,state,true);nativeTerminalQueue.push({record,node:box,state,label:safe,duration:Math.max(600,nativePreviewDelay(state,delay)||1200),onShow:record.onShow});nativePumpReceipts();return true;
   }
-  function nativeReplaceDerivedPreview(token,target){
-    const detached=nativeDetachedPreview,box=token===savePreviewSeq?savePreviewEl:detached?.token===token&&detached.after===savePreviewSeq&&detached.generation===nativeVisualGeneration?detached.box:null;
-    if(!box?.isConnected||!target?.previewThumb||!/^data:image\/png;base64,/.test(target.previewThumb)||target.previewThumb.length>1024*1024)return false;
-    const row=box.querySelector(".eagle-sp-thumbs");if(!row)return false;
-    nativeStopPreviewHydration();const thumb=el("div","eagle-sp-thumb single"),img=document.createElement("img");img.src=target.previewThumb;img.alt="";img.decoding="async";thumb.setAttribute("aria-hidden","true");thumb.append(img);
+  function nativeAnnounceReceipt(text){let live=document.querySelector("#eagle-receipt-history");if(!live){live=el("div",null);live.id="eagle-receipt-history";live.setAttribute("role","status");live.setAttribute("aria-live","polite");live.style.cssText="position:fixed;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);pointer-events:none";document.body.append(live);}live.textContent=text;}
+  function nativePumpReceipts(){
+    if(nativeReceiptBlocked||nativeActiveReceipt||!customNotice())return;
+    let next=nativeTerminalQueue.shift();if(!next){if(!Object.values(nativeReceiptOverflow).some(Boolean))return;const {confirmed,failed,duplicate}=nativeReceiptOverflow;nativeReceiptOverflow={confirmed:0,failed:0,duplicate:0};
+      const label=actionText(`另有 ${confirmed} 项成功 · ${failed} 项失败 · ${duplicate} 项已存在`,`Additional ${confirmed} saved · ${failed} failed · ${duplicate} existing`),box=el("div","eagle-save-preview eagle-terminal-receipt eagle-receipt-aggregate");box.dataset.receiptKind="aggregate";box.dataset.previewState="hint";box.setAttribute("role","status");box.setAttribute("aria-live","polite");box.style.cssText="width:max-content;max-width:min(284px,calc(100vw - 16px));white-space:normal;text-align:center;font-size:12px;line-height:1.4";box.textContent=label;next={node:box,record:{liveNode:box},state:"hint",label,duration:2500};
+    }
+    nativeActiveReceipt=next;const box=next.node;document.body.append(box);box.classList.add("show");nativeLayoutPreview(box);nativePositionNotices();next.onShow?.(box);
+    nativeReceiptTimer=setTimeout(()=>{if(nativeActiveReceipt!==next)return;box.remove();next.record.liveNode=null;nativeActiveReceipt=null;nativePositionNotices();nativePumpReceipts();},next.duration);
+  }
+  function nativeSuspendReceipts(){clearTimeout(nativeReceiptBlockTimer);nativeReceiptBlocked=true;
+    const releaseExpired=()=>{if(!nativeReceiptBlocked)return;const until=nativeSelection?.expires||0;if(until>Date.now()){nativeReceiptBlockTimer=setTimeout(releaseExpired,Math.max(25,Math.min(12000,until-Date.now()+25)));return;}nativeSelection=null;nativeTransfer=null;nativeResumeReceipts();};nativeReceiptBlockTimer=setTimeout(releaseExpired,12000);if(nativeActiveReceipt){clearTimeout(nativeReceiptTimer);nativeActiveReceipt.node.remove();nativeTerminalQueue.unshift(nativeActiveReceipt);nativeActiveReceipt=null;}nativePositionNotices();}
+  function nativeResumeReceipts(){clearTimeout(nativeReceiptBlockTimer);nativeReceiptBlocked=false;nativePumpReceipts();}
+  function nativeClearQueuedReceipts(){clearTimeout(nativeReceiptTimer);if(nativeActiveReceipt){nativeActiveReceipt.node.remove();nativeActiveReceipt.record.liveNode=null;}nativeActiveReceipt=null;for(const r of nativeTerminalQueue){r.node.remove();r.record.liveNode=null;}nativeTerminalQueue.length=0;nativeReceiptOverflow={confirmed:0,failed:0,duplicate:0};}
+  function nativeSetDerivedPreview(record,target){
+    if(record)record.kind="collage";
+    const box=record?.node;if(!box||!target?.previewThumb||!/^data:image\/png;base64,/.test(target.previewThumb)||target.previewThumb.length>1024*1024)return false;
+    const row=box.querySelector(".eagle-sp-thumbs");if(!row)return false;if(record===nativeMediaForeground)nativeStopPreviewHydration();
+    const thumb=el("div","eagle-sp-thumb single"),img=document.createElement("img");img.src=target.previewThumb;img.alt="";img.decoding="async";thumb.setAttribute("aria-hidden","true");thumb.append(img);
     if(target.previewWidth>0&&target.previewHeight>0)thumb.dataset.nativeRatio=String(target.previewWidth/target.previewHeight);
-    row.replaceChildren(thumb);nativeRememberPreviewRatio(thumb,box);if(box.classList.contains("show")){nativeLayoutPreview(box);nativePositionNotices();}return true;
+    row.replaceChildren(thumb);nativeRememberPreviewRatio(thumb,box);if(box.isConnected&&box.classList.contains("show")){nativeLayoutPreview(box);nativePositionNotices();}return true;
   }
   const nativeMediaAttempts=new Map();
   function nativePreviewVisible(article,id){
@@ -118,7 +147,7 @@
     });
     observer.observe(article,{subtree:true,childList:true,attributes:true,attributeFilter:["src","srcset","poster"]});
     article.addEventListener("load",schedule,true);article.addEventListener("loadeddata",schedule,true);
-    timer=setTimeout(stop,20000);nativePreviewHydration=stop;
+    timer=setTimeout(stop,32000);nativePreviewHydration=stop;
     schedule();
   }
   // Layout only the already cached, decoded media. Keep each container at
@@ -191,9 +220,9 @@
     announcement.textContent=label||actionText("正在保存","Saving");
     box.append(announcement);cue.title=announcement.textContent;
   }
-  function nativePreviewStatus(box,label,state){
+  function nativePreviewStatus(box,label,state,alreadySafe=false){
     const announcement=box.querySelector(".eagle-sp-announcement"),cue=box.querySelector(".eagle-sp-cue");
-    const message=state==="failed"&&!box.classList.contains("eagle-native-toast")?nativeSafeMediaFailure(label):label||actionText("正在保存","Saving");
+    const message=state==="failed"&&!alreadySafe&&!box.classList.contains("eagle-native-toast")?nativeSafeMediaFailure(label):label||actionText("正在保存","Saving");
     if(announcement&&announcement.textContent!==message)announcement.textContent=message;
     if(cue){
       cue.title=message;
@@ -204,17 +233,8 @@
     }
     box.dataset.previewState=["pending","confirmed","failed","duplicate","hint"].includes(state)?state:"pending";
   }
-  function showSavePreview(anchor, article, targets, label, ownerValid) {
-    clearTimeout(savePreviewTimer);nativeResetPreviewAnchor();nativeDetachedPreview=null;nativeVisualGeneration++;
-    savePreviewSeq++;
-    if(!customNotice())return;
-    const box=ensureSavePreview();
-    box.replaceChildren();box.style.removeProperty("width");box.classList.remove("eagle-sp-away");
-    box.dataset.previewState="pending";
-    savePreviewOwner=anchor&&anchor.nodeType===1?anchor:null;
-    savePreviewOwnerValid=ownerValid||null;
-    nativePreviewArticle=article||anchor?.closest?.("article")||null;
-    nativePreviewPostId=nativePreviewArticle&&getStatusInfo(nativePreviewArticle)?.id;
+  function nativeRenderMediaPreview(box,article,targets,label){
+    box.replaceChildren();box.style.removeProperty("width");box.classList.remove("eagle-sp-away");box.dataset.previewState="pending";
     // Only three previews can be shown. Resolve cached DOM nodes for those
     // three, not every member of a large album; the complete submission and
     // count still use the untouched target array.
@@ -237,8 +257,30 @@
     const authors=uniq(targets.map(t=>t.sourceStatus?.handle).filter(Boolean));
     if(authors.length)box.append(el("div","eagle-sp-label eagle-sp-origin",escapeHtml(actionText("原始素材：","Original media: ")+authors.map(h=>"@"+h).join(" · "))));
     nativePreviewFooter(box,label);
+    return slots;
+  }
+  function showSavePreview(anchor, article, targets, label, ownerValid) {
+    clearTimeout(savePreviewTimer);nativeResetPreviewAnchor();
+    savePreviewSeq++;
+    if(!customNotice())return;
+    const box=ensureSavePreview();
+    savePreviewOwner=anchor&&anchor.nodeType===1?anchor:null;savePreviewOwnerValid=ownerValid||null;
+    nativePreviewArticle=article||anchor?.closest?.("article")||null;nativePreviewPostId=nativePreviewArticle&&getStatusInfo(nativePreviewArticle)?.id;
+    const slots=nativeRenderMediaPreview(box,article,targets,label);
     hideButtonTip();box.classList.add("show");placeSavePreview(savePreviewOwner);
     if(box.classList.contains("show"))nativeHydratePreview(article,box,slots,savePreviewSeq,nativePreviewPostId);
+  }
+  function nativeBeginOwnedPreview(anchor,article,targets,label,ownerValid){
+    if(!customNotice())return {current:()=>false,replace(){},status(){},started(){},derived(){},cancel(){}};
+    const attempt=nativeBeginMediaAttempt(article);nativeArchiveMedia();showSavePreview(anchor,article,targets,label,ownerValid);
+    const record=nativeTrackVisual({node:savePreviewEl,kind:quoteScopeStatus.has(article)?"quote":targets.some(t=>t.type==="video")?"video":"media",done:false,started:false});nativeMediaForeground=record;
+    const current=()=>record===nativeMediaForeground&&!!record.node?.classList.contains("show");
+    return {current,started(){record.started=true;},derived(target){return nativeSetDerivedPreview(record,target);},cancel(){if(record.done)return;record.done=true;if(record===nativeMediaForeground)nativeArchiveMedia();nativeForgetVisual(record);},
+      replace(next,text){if(record.done||!customNotice())return;if(current())showSavePreview(anchor,article,next,text,ownerValid);else if(record.node)nativeRenderMediaPreview(record.node,article,next,text);},
+      status(text,delay,state="pending"){nativeMediaAttemptStatus(attempt,state,text);if(record.done)return;
+        if(["confirmed","failed","duplicate"].includes(state)){nativeQueueReceipt(record,state,text,delay);return;}
+        if(current()){updateSavePreview(text,state);if(delay!=null)hideSavePreview(delay);}else if(record.node)nativePreviewStatus(record.node,text,state);
+      }};
   }
   function updateSavePreview(label,state="pending") {
     if(!savePreviewEl?.isConnected)return;

@@ -6,6 +6,7 @@
     const current = () => nativeMediaClickStill(clickRecord);
     const anchor = () => quoteScopeStatus.has(article) ? article : btn;
     let media = collectMedia(article);
+    if(nativePendingVideoGated(article,clickRecord.status)&&(!media.targets.length||media.targets.some(t=>t.type==="video"))){const reason=actionText("媒体有内容提示，请先在 X 内主动显示","Media warning: reveal it in X first");const gatedPreview=beginSavePreview(anchor(),article,[{type:"video",previewOnly:true,gated:true}],reason);gatedPreview.status(reason,2500,"failed");nativeReportPrivateError(reason);return;}
     let resolutionPreview = null;
     if (media.pending > 0 && !media.targets.length) {
       btn.classList.add("eagle-busy","eagle-waiting");
@@ -48,7 +49,7 @@
       await revalidateCachedCandidates(article, media);
       if (!current()) return nativeMediaClickAbort(btn, preview);
     } finally { btn.classList.remove("eagle-busy"); }
-    if (btn.classList.contains("eagle-pending")) return;
+    if (btn.classList.contains("eagle-pending")) {preview?.cancel?.();return;}
     if (!preview) preview = beginSavePreview(anchor(), article, media.targets, "");
     let targets = preventResave ? unsavedTargets(article, media) : media.targets;
     if (preventResave && targets.length && library.hasMore) {
@@ -72,7 +73,8 @@
       } finally { btn.classList.remove("eagle-busy"); }
     }
     if (!targets.length) {
-      if (preview) preview.status(media.pending ? waitingTitle(media) : "已存在于 Eagle（未重复下载）", 1200,media.pending?"pending":"duplicate");
+      if (preview) preview.status(media.pending ? waitingTitle(media) : "已存在于 Eagle（未重复下载）", media.pending?2500:1200,media.pending?"failed":"duplicate");
+      if(media.pending)nativeReportPrivateError(waitingTitle(media));
       syncButton(btn, article);
       flashButtonTip(btn, media.pending ? waitingTitle(media) : "已存在于 Eagle（未重复下载）", 1800);
       return;
@@ -84,7 +86,7 @@
       const first = targets[0];
       const previewName = targets.length === 1
         ? targetFileNameFor(article, first, media.targets.indexOf(first), media.targets.length) : "";
-      if (!preview || preview.current()) hideSavePreview(0);
+      preview?.cancel?.();
       preview = null; // A later submit from the category panel is a new user action.
       openCategoryPanel(targets, article, save, previewName);
     } else {

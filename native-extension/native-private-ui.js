@@ -10,7 +10,9 @@
     else {input.disabled=true;status.textContent="请在浏览器的扩展原生选项中操作。";}
   }
   function nativeFramedPage(){return typeof EagleFrame!=="undefined"&&EagleFrame.active()&&location.href===browser.runtime.getURL("frame.html");}
-  function nativePrivatePage(){return nativeFramedPage()||location.href.split("#")[0]===browser.runtime.getURL("private.html");}
+  function nativeSettingsPopup(){return typeof EagleSettingsPanel!=="undefined"&&EagleSettingsPanel.active()&&location.href.split("#")[0]===browser.runtime.getURL("settings-popup.html");}
+  function nativeSettingsAutosave(){return nativeSettingsPopup()||location.href===browser.runtime.getURL("private.html")+"#settings"&&window===top;}
+  function nativePrivatePage(){return nativeSettingsPopup()||nativeFramedPage()||location.href.split("#")[0]===browser.runtime.getURL("private.html");}
   let nativeFrameSource=null;const nativeFrameFallback=new Map();
   function nativeOpenEmbeddedPrivate(mode,category=null){
     if(nativeFrameSource||!EaglePolicy.directCapturePage(location.href))return Promise.resolve({unavailable:true});
@@ -80,7 +82,7 @@
   }
   function nativeOpenPrivateSettings(){
     if(nativePrivatePage()){nativePrivateSettingsPanel(null);return;}
-    nativePrivateDialog("settings").catch(()=>{});
+    browser.runtime.sendMessage({kind:"native-settings-panel",page:location.href}).then(result=>{if(!result?.opened){const gear=document.querySelector(".eagle-gear:hover")||document.activeElement;if(gear?.classList?.contains("eagle-gear"))flashButtonTip(gear,actionText("点击浏览器工具栏 Eagle 图标打开收藏设置","Open collector settings from the browser toolbar"),2500);}}).catch(()=>{});
   }
   function nativeOpenPrivateCategory(targets,article,onConfirm,previewName,snapshot){
     const postId=article&&getStatusInfo(article)?.id;
@@ -113,6 +115,7 @@
     injectCSS();
     const status=document.querySelector("#native-private-status");
     try{
+      if(nativeSettingsPopup()){nativePrivateSettingsPanel(null);return;}
       if(nativeFramedPage()){
         if(EagleFrame.mode()==="settings"){nativePrivateSettingsPanel(null);return;}
         const request=EagleFrame.category();if(!request)throw Error("No active private selection");
@@ -134,6 +137,8 @@
   }
 
   async function nativeFinishSettings(commit){
+    if(nativeSettingsAutosave()&&!await EagleAdapter.flushPanel())return false;
+    if(nativeSettingsPopup()){EagleSettingsPanel.close();return true;}
     if(nativeFramedPage()){
       if(!commit){EagleFrame.cancel();return true;}
       return EagleFrame.complete(null,EagleAdapter.frameChanges(),{folderLabel:String(document.querySelector("[data-eagle-setting=authorRootId]")?.selectedOptions?.[0]?.textContent||"").trim().slice(0,512)});
