@@ -11,9 +11,39 @@
     }
     return article;
   }
+  function nativeTranslationOnly(css){
+    if(css.scale&&css.scale!=="none"&&!/^1(?: 1){0,2}$/.test(css.scale))return false;
+    if(css.rotate&&css.rotate!=="none"&&css.rotate!=="0deg")return false;
+    if(!css.transform||css.transform==="none")return true;
+    try{const m=new DOMMatrixReadOnly(css.transform);return m.is2D&&Math.abs(m.a-1)<.0001&&Math.abs(m.d-1)<.0001&&Math.abs(m.b)<.0001&&Math.abs(m.c)<.0001;}catch{return false;}
+  }
+  function nativeExternalOverlay(article,card){
+    const nodes=document.querySelectorAll("body *");
+    if(nodes.length>20000)throw Error("Page too complex to verify capture region");
+    const nonTransparent=value=>value&&value!=="transparent"&&value!=="rgba(0, 0, 0, 0)"&&!/rgba\([^)]*,\s*0(?:\.0+)?\s*\)$/.test(value);
+    const overlap=r=>r.width>0&&r.height>0&&r.right>card.left&&r.left<card.right&&r.bottom>card.top&&r.top<card.bottom;
+    for(const node of nodes){
+      if(article.contains(node)||node.contains(article))continue;
+      const r=node.getBoundingClientRect();if(!overlap(r))continue;
+      const css=getComputedStyle(node);
+      if(css.display==="none"||css.visibility!=="visible"||Number(css.opacity)<=0)continue;
+      // A sibling may paint over the card despite pointer-events:none or
+      // missing semantic markers; do not rely only on sampled hit tests.
+      const hasText=Array.from(node.childNodes).some(n=>n.nodeType===3&&n.textContent.trim());
+      const border=["Top","Right","Bottom","Left"].some(side=>parseFloat(css["border"+side+"Width"])>0&&nonTransparent(css["border"+side+"Color"]));
+      const pseudo=["::before","::after"].some(kind=>{const p=getComputedStyle(node,kind);return p.content&&p.content!=="none"&&p.content!=="normal";});
+      const visual=hasText||border||pseudo||nonTransparent(css.backgroundColor)||(css.backgroundImage&&css.backgroundImage!=="none")||
+        (css.boxShadow&&css.boxShadow!=="none")||(css.outlineStyle&&css.outlineStyle!=="none"&&parseFloat(css.outlineWidth)>0)||
+        /^(?:IMG|VIDEO|CANVAS|IFRAME|SVG|INPUT|TEXTAREA|BUTTON|SELECT|OBJECT|EMBED)$/i.test(node.tagName)||
+        (css.backdropFilter&&css.backdropFilter!=="none");
+      if(visual||css.position==="fixed"||css.position==="sticky"||css.pointerEvents==="none"&&css.position==="absolute")
+        throw Error("A separate rendered element overlaps the post");
+    }
+  }
   function nativeGeometry(article){
     if(!article?.isConnected||document.querySelector(".eagle-panel-mask"))throw Error(actionText("请关闭浮层后再截图","Close overlays before capture"));
     const card=article.getBoundingClientRect();
+    if(!nativeTranslationOnly(getComputedStyle(article)))throw Error("Transformed post geometry cannot be verified");
     const capture=EaglePolicy.geometry({
       left:card.left,top:card.top,right:card.right,bottom:card.bottom,
       scrollX:window.scrollX,scrollY:window.scrollY,viewportWidth:document.documentElement.clientWidth,viewportHeight:document.documentElement.clientHeight,
@@ -25,7 +55,7 @@
     if(!clipped||clipped.left>card.left+.1||clipped.right<card.right-.1||clipped.top>card.top+.1||clipped.bottom<card.bottom-.1)throw Error("Post is clipped");
     for(let p=article.parentElement;p;p=p.parentElement){
       const css=getComputedStyle(p),r=p.getBoundingClientRect();
-      if(css.display==="none"||css.visibility!=="visible"||Number(css.opacity)<=0||css.clipPath&&css.clipPath!=="none"||css.filter&&css.filter!=="none"||css.maskImage&&css.maskImage!=="none")
+      if(!nativeTranslationOnly(css)||css.display==="none"||css.visibility!=="visible"||Number(css.opacity)<=0||css.clipPath&&css.clipPath!=="none"||css.filter&&css.filter!=="none"||css.maskImage&&css.maskImage!=="none")
         throw Error("Post visibility cannot be verified");
       if(/hidden|clip|scroll|auto/.test(css.overflowX)&&(card.left<r.left-.1||card.right>r.right+.1)||
         /hidden|clip|scroll|auto/.test(css.overflowY)&&(card.top<r.top-.1||card.bottom>r.bottom+.1))throw Error("Post is clipped");
@@ -42,6 +72,7 @@
       if(r.width&&r.height&&css.visibility==="visible"&&css.display!=="none"&&Number(css.opacity)>0&&r.right>card.left&&r.left<card.right&&r.bottom>card.top&&r.top<card.bottom)
         throw Error("Another overlay intersects the post");
     }
+    nativeExternalOverlay(article,card);
     return capture;
   }
   function nativeMatch(selection,capture){
@@ -88,11 +119,12 @@
           const preview=beginSavePreview(valid()?article:null,null,[],"",valid);
           await submitVisibleSnapshot(article,data,target,snapshotFileName(choice.name||name,capturedAt),{...extra,...choice},preview);
         },name,extra);
+        return {ok:true,state:"category-pending"};
       }else{
         const preview=beginSavePreview(valid()?article:null,null,[],"",valid);
-        await submitVisibleSnapshot(article,data,target,name,extra,preview);
+        if(!await submitVisibleSnapshot(article,data,target,name,extra,preview))throw Error("Eagle did not accept the snapshot.");
       }
-      return {ok:true};
+      return {ok:true,state:"submitted"};
     }finally{snapshotJobs.delete(key);}
   }
   // The settings button only explains the native browser menu, never invokes

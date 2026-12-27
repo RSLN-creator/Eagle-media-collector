@@ -22,6 +22,7 @@ test("native permission scope and request allowlist",()=>{
     assert.throws(()=>get(endpoint,{responseType:"arraybuffer"}));
   }
   assert.doesNotThrow(()=>get("https://pbs.twimg.com/media/a.jpg?name=orig",{responseType:"arraybuffer"}));
+  assert.doesNotThrow(()=>get("https://pbs.twimg.com/card_img/1234/abc.jpg?name=orig",{responseType:"arraybuffer"}));
   assert.throws(()=>get("https://pbs.twimg.com/media/a.jpg"));
 });
 test("write endpoints validate source, media domain, data and fields",()=>{
@@ -64,4 +65,24 @@ test("generated extension shares collector logic, strips redraw and untrusted pu
   assert.ok(fs.readFileSync(path.join(dist,"LICENSE"),"utf8").includes("Frostleaf0929"));
   assert.ok(fs.readFileSync(path.join(dist,"ATTRIBUTION.txt"),"utf8").includes("No official Eagle extension code"));
   for(const file of ["collector.js","policy.js","adapter.js","observer.js","background.js","options.js","migration.js"])execFileSync(process.execPath,["--check",path.join(dist,file)]);
+});
+
+test("native snapshot dispatch distinguishes category pending, accepted submission and failure",async()=>{
+  const vm=require("node:vm"),src=fs.readFileSync(path.join(ext,"native-snapshot.js"),"utf8");
+  const fn=src.slice(src.indexOf("  async function acceptNative("),src.indexOf("  // The settings button"));
+  function scenario({category=false,accepted=true,epoch=1}={}){
+    let submits=0,opened=false;
+    const selection={token:"t",article:{},status:{id:"101",url:"https://x.com/fixture/status/101"},profile:{handle:"fixture"},published:{value:"2026-01-02"},capturedAt:"2026-01-03T00:00:00Z",clickEpoch:1,options:{askCategory:category}};
+    const ctx={nativeSelection:selection,nativeMatch:()=>true,EaglePolicy:{checkImage(){}},snapshotJobs:new Set(),snapshotPending:new Set(),
+      snapshotFileName:()=>"name",sameCollagePost:()=>true,ensureCurrentLibrary:async()=>{},library:{epoch},
+      openCategoryPanel(targets,article,confirm){opened=true;assert.equal(targets[0].url,"");ctx.confirm=confirm;},
+      beginSavePreview:()=>({}),submitVisibleSnapshot:async()=>{submits++;return accepted;}};
+    vm.createContext(ctx);vm.runInContext(fn+"\nthis.accept=acceptNative;",ctx);
+    return {ctx,call:()=>ctx.accept({token:"t",capture:{},data:"private-png"}),stats:()=>({submits,opened})};
+  }
+  const good=scenario();assert.equal((await good.call()).state,"submitted");assert.deepEqual(good.stats(),{submits:1,opened:false});
+  const bad=scenario({accepted:false});await assert.rejects(bad.call(),/did not accept/);assert.deepEqual(bad.stats(),{submits:1,opened:false});
+  const pending=scenario({category:true});assert.equal((await pending.call()).state,"category-pending");assert.deepEqual(pending.stats(),{submits:0,opened:true});
+  await pending.ctx.confirm({});assert.equal(pending.stats().submits,1);
+  const switched=scenario({epoch:2});await assert.rejects(switched.call(),/library changed/);assert.equal(switched.stats().submits,0);
 });

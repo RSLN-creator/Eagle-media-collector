@@ -55,5 +55,6 @@ fs.writeFileSync(path.join(dist,"collector.js"),code);
 for(const f of ["manifest.json","policy.js","adapter.js","observer.js","background.js","options.html","options.js","migration.js"])
   fs.copyFileSync(path.join(src,f),path.join(dist,f));
 fs.copyFileSync(path.join(root,"LICENSE"),path.join(dist,"LICENSE"));
+fs.copyFileSync(path.join(src,"README.md"),path.join(dist,"README.md"));
 fs.writeFileSync(path.join(dist,"ATTRIBUTION.txt"),"Derived from Save Twitter/X Media to Eagle (Frostleaf0929), MIT; see LICENSE.\nRSLN-creator fork. Independent preview; not an Eagle or X official extension.\nNo official Eagle extension code is included.\n");
 console.log("Independent Firefox/Zen preview generated in "+dist);

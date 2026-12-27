@@ -14,7 +14,7 @@ browser.runtime.onInstalled.addListener(()=>initMenus().catch(()=>{}));
 // granted host. A page postMessage cannot reach this port.
 browser.runtime.onConnect.addListener(port=>{
   const sender=port.sender;
-  if(port.name!=="eagle-api-v1"||sender?.id!==browser.runtime.id||(sender.frameId!==undefined&&sender.frameId!==0)||
+  if(port.name!=="eagle-api-v1"||sender?.id!==browser.runtime.id||sender.frameId!==0||!Number.isInteger(sender.tab?.id)||
     !EaglePolicy.permittedPage(sender.url)){port.disconnect();return;}
   let used=false,closed=false,controller=new AbortController();
   port.onDisconnect.addListener(()=>{closed=true;controller.abort();});
@@ -91,6 +91,9 @@ async function captureSnapshot(tab,selection){
     if(verified!==true||!await current()||interrupted)throw Error("Post geometry changed; no screenshot saved.");
     const result=await send("native-submit",{token:measured.token,capture:measured.capture,data});
     if(!result?.ok)throw Error(result?.error||"Screenshot was not accepted by the collector.");
+    // An open category dialog is neither an Eagle acceptance nor a receipt.
+    if(result.state==="category-pending")return;
+    if(result.state!=="submitted")throw Error("Screenshot submission state unknown.");
     await browser.action.setBadgeText({tabId:tab.id,text:""});
     await browser.action.setTitle({tabId:tab.id,title:"Eagle X Collector — settings (preview)"});
   }catch(error){await notify(tab,String(error?.message||"Native capture failed").slice(0,240));}
@@ -105,14 +108,7 @@ browser.menus.onClicked.addListener(async (info,tab)=>{
   if(info.frameId!==undefined&&info.frameId!==0)return;
   const expected=info.pageUrl||tab?.url;
   if(!EaglePolicy.permittedPage(expected))return;
-  // Firefox may omit the Tab object without tabs permission. Recover only the
-  // single active tab; its exact page URL and fresh browser menu target must
-  // then be proved by the receiving content script before any pixels are read.
-  if(!Number.isInteger(tab?.id)){
-    const matches=await browser.tabs.query({active:true,lastFocusedWindow:true});
-    if(matches.length!==1)return;
-    tab=matches[0];
-  }
+  // No proven browser tab descriptor means no screenshot; never guess a tab.
   if(!Number.isInteger(tab?.id)||!Number.isInteger(tab.windowId)||tab.url&&tab.url!==expected)return;
   if(info.menuItemId===menuIds.snapshot&&Number.isInteger(info.targetElementId))captureSnapshot({...tab,url:expected},{targetElementId:info.targetElementId});
   else if(info.menuItemId===menuIds.settings)browser.tabs.sendMessage(tab.id,{kind:"native-settings"},{frameId:0}).catch(()=>{});

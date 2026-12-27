@@ -13,13 +13,13 @@ const EaglePolicy = (() => {
   };
   const source = value => {
     const u = parse(value);
-    return !!u && u.origin === "https://x.com" && !u.hash &&
+    return !!u && u.origin === "https://x.com" && !u.username && !u.password && !u.search && !u.hash &&
       /^\/(?:[A-Za-z0-9_]+|i\/web)\/status\/[0-9]+(?:\/(?:photo|video)\/[1-9]\d*)?$/.test(u.pathname);
   };
   const media = value => {
     const u = parse(value);
     return !!u && u.protocol === "https:" && !u.port && !u.username && !u.password &&
-      (u.hostname === "pbs.twimg.com" && /^\/(?:media|(?:ext_tw_video|tweet_video|amplify_video)_thumb)\//.test(u.pathname) ||
+      (u.hostname === "pbs.twimg.com" && /^\/(?:media|card_img|(?:ext_tw_video|tweet_video|amplify_video)_thumb)\//.test(u.pathname) ||
        u.hostname === "video.twimg.com" && /^\/(?:ext_tw_video|tweet_video|amplify_video)\//.test(u.pathname));
   };
   const png = value => typeof value === "string" && value.length <= REQUEST_LIMIT &&
