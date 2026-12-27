@@ -36,6 +36,9 @@
       const rows=await nativeV2URLRows(exact);
       if(!rows||!nativeV2LibraryMatches(exact))throw Error("Exact receipt baseline unavailable");
       exact.baseline=new Set(rows.map(r=>r.id));
+      // itemKeyOf() uses the same string ID when present. Exclude old exact
+      // records from the shared V1 and pending fallback sets as well.
+      for(const id of exact.baseline)excludedKeys.add(id);
       excludedKeys.nativeExact=exact;
     }catch{nativeV2UnavailableEpoch=epoch;}
   }

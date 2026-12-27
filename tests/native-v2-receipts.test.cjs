@@ -13,7 +13,7 @@ function harness(){
 }
 test("bounded exact V2 receipt excludes older IDs and returns one verified ID only; discarded fields never escape",async()=>{
  const h=harness();h.results.push(response([row("old")]));await h.ctx.prepare([entry],status,h.keys,7);
- assert.ok(h.keys.nativeExact);assert.equal(h.keys.nativeExact.baseline.has("old"),true);
+ assert.ok(h.keys.nativeExact);assert.equal(h.keys.nativeExact.baseline.has("old"),true);assert.equal(h.keys.has("old"),true);
  h.results.push(response([row("old")]));assert.equal((await h.ctx.read([entry],"123",h.keys)).length,0);
  h.results.push(response([row("old"),row("new")]),response([row("new")]));
  const actual=await h.ctx.read([entry],"123",h.keys);assert.equal(actual[0].id,"new");assert.equal(actual[0].annotation,undefined);

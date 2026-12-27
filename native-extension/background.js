@@ -250,7 +250,10 @@ async function captureSnapshot(tab,selection){
     }
     const record={tabId:tab.id,at:Date.now(),state:"awaiting"};
     pendingReceipts.set(token,record);latestByTab.set(tab.id,token);
-    if(edge)await persistEdgeReceipts();
+    if(edge){
+      await persistEdgeReceipts();
+      if(!await current()||interrupted)throw Error("标签页已变化，未提交截图，请重试");
+    }
     setTimeout(()=>{
       if(pendingReceipts.get(token)!==record)return;
       pendingReceipts.delete(token);
@@ -269,6 +272,7 @@ async function captureSnapshot(tab,selection){
         offset+=part.length;
         if(!ack?.ok||ack.offset!==offset)throw Error("Incomplete screenshot transfer");
       }
+      if(!await current()||interrupted)throw Error("标签页已变化，未提交截图，请重试");
       result=await send("native-submit-finish",{token});
     }else result=await send("native-submit",{token,capture:measured.capture,data});
     if(!result?.ok){

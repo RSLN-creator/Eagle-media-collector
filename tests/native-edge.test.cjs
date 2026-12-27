@@ -47,3 +47,53 @@ test("Edge large POST transport bounds and acknowledges parts before one result"
  const bad=uploadHarness();bad.ctx.open({method:"POST",url:P.API_ORIGIN+"/api/item/addFromURL",data,onerror:e=>errors.push(e)});
  bad.send({kind:"upload-ack",offset:42});assert.equal(bad.sends.length,1);assert.equal(errors.at(-1).code,"image-stream");
 });
+
+test("Edge snapshot stops before submit after journal await or final chunk acknowledgement if active tab changed",async()=>{
+ const src=fs.readFileSync(path.join(__dirname,"../native-extension/background.js"),"utf8");
+ const body=src.slice(src.indexOf("async function captureSnapshot("),src.indexOf("function contentSender("));
+ const tab={id:5,windowId:2,url:"https://x.com/fixture/status/1"},selection={intent:"trusted",documentId:"doc"};
+ const big="x".repeat(8*1024*1024+11),small="png",capture={};
+ async function probe(interruptAt,data){
+  const handlers=new Set(),events=[],errors=[],receipts=new Map();
+  const listeners={addListener(){},removeListener(){}},
+    activation={addListener(fn){handlers.add(fn);},removeListener(fn){handlers.delete(fn);}};
+  const interruption=()=>{for(const fn of handlers)fn({tabId:6,windowId:2});};
+  const ctx={EaglePolicy:{...P,checkImage:()=>{}},EaglePlatform:{chromium:true},captures:new Set(),
+    activeUnchanged:async()=>true,pendingReceipts:receipts,latestByTab:new Map(),edgeReceiptReady:Promise.resolve(),
+    persistEdgeReceipts:async()=>{if(interruptAt==="journal")interruption();},
+    edgeCropVisiblePNG:async()=>data,setTimeout:()=>{},notify:async(t,msg)=>errors.push(msg),badge:async()=>{},
+    browser:{tabs:{onActivated:activation,onUpdated:listeners,onZoomChange:listeners,getZoom:async()=>1,
+      captureVisibleTab:async()=>"privileged full viewport",sendMessage:async(id,msg,options)=>{
+       assert.equal(id,tab.id);assert.equal(options.documentId,selection.documentId);
+       events.push(msg.kind);
+       if(msg.kind==="native-measure")return {token:"one",capture};
+       if(msg.kind==="native-verify")return true;
+       if(msg.kind==="native-submit-start")return {ok:true,offset:0};
+       if(msg.kind==="native-submit-part"){
+        const offset=msg.offset+msg.data.length;
+        if(interruptAt==="final-ack"&&offset===data.length)interruption();
+        return {ok:true,offset};
+       }
+       if(msg.kind==="native-submit-finish"||msg.kind==="native-submit")return {ok:true,state:"submitted"};
+       throw Error("Unexpected message");
+      }},windows:{onFocusChanged:listeners}}};
+  vm.createContext(ctx);vm.runInContext(body+"\nthis.capture=captureSnapshot;",ctx);
+  const result=await ctx.capture(tab,selection);
+  assert.equal(handlers.size,0);
+  return {events,errors,receipts,result};
+ }
+ for(const data of [small,big]){
+  const afterJournal=await probe("journal",data);
+  assert.equal(afterJournal.events.some(x=>x.startsWith("native-submit")),false);
+  assert.equal(afterJournal.receipts.size,0);assert.match(afterJournal.result.error,/未提交截图/);
+ }
+ const afterAck=await probe("final-ack",big);
+ assert.ok(afterAck.events.includes("native-submit-start"));assert.ok(afterAck.events.includes("native-submit-part"));
+ assert.equal(afterAck.events.includes("native-submit-finish"),false);assert.equal(afterAck.receipts.size,0);
+ assert.match(afterAck.result.error,/未提交截图/);
+ for(const data of [small,big]){
+  const valid=await probe(null,data);
+  assert.equal(valid.result.ok,true);assert.equal(valid.errors.length,0);assert.equal(valid.receipts.get("one").state,"submitted");
+  assert.equal(valid.events.at(-1),data===small?"native-submit":"native-submit-finish");
+ }
+});

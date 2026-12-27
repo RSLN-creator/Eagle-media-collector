@@ -88,6 +88,33 @@ test("generated extension shares collector logic, strips redraw and untrusted pu
 });
 
 
+test("a pre-write exact old ID reappearing in V1 fallback cannot be claimed or confirmed",async()=>{
+  execFileSync(process.execPath,[path.join(ext,"build.cjs")]);
+  const vm=require("node:vm"),code=fs.readFileSync(path.join(ext,"dist","collector.js"),"utf8");
+  const exactSource=code.slice(code.indexOf("  const NATIVE_V2_RECEIPT_LIMIT"),code.indexOf("  const pendingSaveGroups"));
+  const keySource=code.slice(code.indexOf("  function itemKeyOf("),code.indexOf("  function forgetItem("));
+  const url="https://x.com/fixture/status/123/photo/1",status={id:"123",url:"https://x.com/fixture/status/123"};
+  const row=(id,extra={})=>({id,name:"fixture",url,ext:"jpg",isDeleted:false,...extra});
+  const old=row("old-outside-recent100"),deleted=row("preexisting-deleted",{isDeleted:true}),claims=[],reads=[];
+  const result={status:"success",data:{total:2,data:[old,deleted]}};
+  const responses=[result,new Error("V2 suddenly unavailable")];
+  const library={identityMode:"v2",identity:"test-lib",epoch:7},keys=new Set();keys.libraryEpoch=7;
+  const ctx={library,EaglePolicy:{source:()=>true},mediaWebsite:()=>url,mediaPermalink:()=>({id:"123",mediaKind:"photo",mediaIndex:1}),
+    apiGet:async()=>{const next=responses.shift();if(next instanceof Error)throw next;return next;},
+    ensureCurrentLibrary:async()=>{},itemMatchesSaveEntry:(e,r)=>r.url===url&&r.ext==="jpg"&&!r.isDeleted,
+    nativeReceiptClaimed:id=>claims.includes(id),nativeRecordReceiptClaim:id=>claims.push(id),indexItem:()=>{},
+    refreshLibrary:async limit=>(reads.push(limit),[old,{...deleted,isDeleted:false}]),normalizeNameKey:v=>v,mediaKey:()=>null,
+    savedIds:new Set(),rememberAssetReceipt:()=>{},CONFIRM_TIMEOUT_MS:0,PENDING_MARK:"pending"};
+  vm.createContext(ctx);vm.runInContext(keySource+exactSource+"\nthis.prepare=nativePrepareExactReceipt;this.confirm=confirmAll;",ctx);
+  const entry={type:"image",name:"fixture"};
+  await ctx.prepare([entry],status,keys,7);
+  assert.ok(keys.has(old.id)&&keys.has(deleted.id));
+  await ctx.confirm([entry],status,keys);
+  assert.equal(entry.pending,"pending");assert.equal(entry.item,undefined);
+  assert.equal(claims.length,0);assert.deepEqual(reads,[100]);assert.equal(keys.nativeExact.active,false);
+});
+
+
 test("archive coordinator serializes same folder across independent extension ports and refuses ambiguous retries",()=>{
   const Locks=require("../native-extension/archive-lock");
   function fake(){
