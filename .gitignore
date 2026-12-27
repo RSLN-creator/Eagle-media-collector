@@ -23,3 +23,11 @@ zen-eagle-original-drag-previous/
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# Generated independent extension preview (build.cjs).
+native-extension/dist/
+
+# Local native-extension test bytecode.
+native-extension/__pycache__/
+
+native-extension/dist-edge/
