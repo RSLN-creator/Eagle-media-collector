@@ -2,7 +2,7 @@
 // @name         Save Twitter/X Media to Eagle
 // @name:zh-CN   Twitter/X 媒体收藏到 Eagle
 // @namespace    https://github.com/Frostleaf0929/Eagle-media-collector
-// @version      3.6.9.6
+// @version      3.6.9.7
 // @description  Add an Eagle button to the tweet action bar: one click saves the original video/images into Eagle. Visual settings panel, custom filename template with sequence numbers, optional categorize dialog, jump-to-Eagle links.
 // @description:zh-CN  在推文操作栏加 Eagle 按钮，一键把原视频/原图存进 Eagle；可视化设置面板、自定义文件名与序号、可选分类面板、可跳转 Eagle
 // @author       Frostleaf0929
@@ -1261,7 +1261,7 @@
         // callbacks to a complete lightweight index; hidden tabs pause.
         const arr = await fetchLibraryPage(0, limit);
         for (const it of arr) { try { indexItem(it); } catch (e) {} }
-        resolvePendingSaveGroups();
+        resolvePendingSaveGroups(arr.slice(0, 100));
         library.nextPage = 1;
         library.hasMore = arr.length === limit;
         library.loaded = true;
@@ -1334,7 +1334,7 @@
       try {
         const arr = await fetchLibraryPage(0, Math.min(limit || 100, 500));
         for (const it of arr) { try { indexItem(it); } catch (e) {} }
-        resolvePendingSaveGroups();
+        resolvePendingSaveGroups(arr.slice(0, 100));
         library.lastRefresh = Date.now();
         return arr;
       } catch (e) {}
@@ -1358,32 +1358,21 @@
     const { targets, pending } = media;
     const items = Array.from(library.status.get(getStatusInfo(article)?.id)?.values() || [])
       .filter((it) => !it.url.endsWith(COLLAGE_LINK_HASH));
-    const unmatched = [];
-    const matchedTypes = new Set();
-    for (let index = 0; index < targets.length; index++) {
-      const target = targets[index];
+    // A renamed drag-save proves membership for a post, not which photo
+    // in a multi-photo post it represents. Never infer identity by counting files.
+    return targets.filter((target, index) => {
       const key = mediaKey(target.url);
+      const direct = key && library.mediaItems.get(key);
+      if (key && (savedIds.has(key) || (direct && (!direct.ext || itemMediaType(direct) === target.type)))) return false;
       const name = normalizeNameKey(targetFileNameFor(article, target, index, targets.length));
-      const inItems = !!(key && (savedIds.has(key) || library.mediaItems.has(key)));
-      const byItemName = items.some((it) => normalizeNameKey(it.name) === name && itemMediaType(it) === target.type);
-      const legacy = library.nameItems.get(name);
-      const legacyMatch = !!(legacy && !statusIdOfUrl(legacy.url) && !mediaKey(legacy.url) &&
-        (!legacy.ext || itemMediaType(legacy) === target.type));
-      const singleUntypedMatch = !pending && targets.length === 1 && items.some((it) => !it.ext);
-      if (inItems || byItemName || legacyMatch || singleUntypedMatch) matchedTypes.add(target.type);
-      else unmatched.push(target);
-    }
-    // Official drag saves can use arbitrary titles. Use a type-level fallback
-    // only when no item for that type matched an individual target; otherwise
-    // one saved image with an alternate title could hide another missing image.
-    const savedTypes = new Set();
-    for (const type of ["image", "video"]) {
-      if (matchedTypes.has(type)) continue;
-      const expected = targets.filter((target) => target.type === type).length + (type === "video" ? pending : 0);
-      const names = new Set(items.filter((it) => itemMediaType(it) === type).map((it) => normalizeNameKey(it.name)).filter(Boolean));
-      if (expected && names.size >= expected) savedTypes.add(type);
-    }
-    return unmatched.filter((target) => !savedTypes.has(target.type));
+      if (name && items.some((it) => normalizeNameKey(it.name) === name && itemMediaType(it) === target.type)) return false;
+      const legacy = name && library.nameItems.get(name);
+      if (legacy && /^https?:\/\/(?:www\.)?(?:twitter|x)\.com\/home(?:[/?#]|$)/i.test(legacy.url) &&
+          itemMediaType(legacy) === target.type) return false;
+      const onlyOfType = targets.filter((t) => t.type === target.type).length === 1 &&
+        !(target.type === "video" && pending);
+      return !(onlyOfType && items.some((it) => itemMediaType(it) === target.type));
+    });
   }
 
   function isArticleSaved(article, media) {
@@ -2068,6 +2057,26 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     else hide();
   }
 
+  // Only the request that painted this preview may replace its contents or
+  // schedule its dismissal. A later click owns the shared panel immediately.
+  function beginSavePreview(anchor, article, targets, label) {
+    showSavePreview(anchor, article, targets, label);
+    let token = savePreviewSeq;
+    return {
+      current: () => token === savePreviewSeq,
+      replace(next, text) {
+        if (token !== savePreviewSeq) return;
+        showSavePreview(anchor, article, next, text);
+        token = savePreviewSeq;
+      },
+      status(text, delay) {
+        if (token !== savePreviewSeq) return;
+        updateSavePreview(text);
+        if (delay != null) hideSavePreview(delay);
+      },
+    };
+  }
+
   function makeBarButton(article, hasMedia) {
     const wrap = el("div", "eagle-bar-wrap");
 
@@ -2659,9 +2668,10 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
       return;
     }
     const preventResave = getCfg("preventResave");
+    let preview;
     let targets = preventResave ? unsavedTargets(article, media) : media.targets;
     if (preventResave && targets.length && library.hasMore) {
-      showSavePreview(btn, article, targets, "核对历史收藏…");
+      preview = beginSavePreview(btn, article, targets, "核对历史收藏…");
       btn.classList.add("eagle-busy");
       flashButtonTip(btn, "核对历史收藏…", 1500);
       try { await waitForLibraryHistory(); } finally { btn.classList.remove("eagle-busy"); }
@@ -2669,66 +2679,50 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
       targets = unsavedTargets(article, media);
     }
     if (!targets.length) {
-      if (savePreviewOwner === btn) {
-        updateSavePreview(media.pending ? WAITING_TITLE : "已保存到 Eagle");
-        hideSavePreview(1200);
-      }
+      if (preview) preview.status(media.pending ? WAITING_TITLE : "已保存到 Eagle", 1200);
       syncButton(btn, article);
       flashButtonTip(btn, media.pending ? WAITING_TITLE : "已保存到 Eagle", 1800);
       return;
     }
-    const save = (extra) => doSaveAll(btn, media, article, extra, preventResave);
+    const save = (extra) => doSaveAll(btn, media, article, extra, preventResave, preview);
     if (getCfg("askCategory")) {
       const first = targets[0];
       const previewName = targets.length === 1
         ? targetFileName(buildName(article, first.url), media.targets.indexOf(first), media.targets.length) : "";
-      hideSavePreview(0);
+      if (!preview || preview.current()) hideSavePreview(0);
+      preview = null; // A later submit from the category panel is a new user action.
       openCategoryPanel(targets, article, save, previewName);
     } else {
-      showSavePreview(btn, article, targets, "正在保存…");
       await save(null);
     }
   }
 
-  async function doSaveAll(btn, media, article, extra, preventResave) {
+  async function doSaveAll(btn, media, article, extra, preventResave, preview) {
     if (btn.classList.contains("eagle-busy")) return;
     btn.classList.add("eagle-busy");
     btn.classList.remove("eagle-checking", "eagle-waiting", "eagle-saved");
-    showSavePreview(btn, article, media.targets, "正在保存…");
+    if (preview) preview.replace(media.targets, "正在保存…");
+    else preview = beginSavePreview(btn, article, media.targets, "正在保存…");
     flashButtonTip(btn, preventResave && library.hasMore ? "历史核对未完成，正在保存…" : "正在保存…", 1500);
     if (!library.loaded) { try { await loadLibraryIndex(); } catch (e) {} }
     const targets = preventResave ? unsavedTargets(article, media) : media.targets;
     if (!targets.length) {
       btn.classList.remove("eagle-busy");
-      updateSavePreview("已保存到 Eagle");
-      hideSavePreview(1200);
+      preview.status("已保存到 Eagle", 1200);
       syncButton(btn, article);
       return;
     }
-    if (targets.length !== media.targets.length) showSavePreview(btn, article, targets, "正在保存…");
+    if (targets.length !== media.targets.length) preview.replace(targets, "正在保存…");
     const total = targets.length;
     const results = [];
     const saveStatus = getStatusInfo(article);
-    let excludedKeys = new Set(library.status.get(saveStatus?.id)?.keys());
+    const excludedKeys = await snapshotReceiptKeys();
     const plans = targets.map((t) => ({
       url: t.url,
       type: t.type,
       name: extra?.name && total === 1 ? targetFileName(extra.name, 0, 1)
         : targetFileName(buildName(article, t.url), media.targets.indexOf(t), media.targets.length),
     }));
-    for (const plan of plans) {
-      for (const it of [library.mediaItems.get(mediaKey(plan.url)), library.nameItems.get(normalizeNameKey(plan.name))]) {
-        if (it) excludedKeys.add(itemKeyOf(it, normalizeNameKey(it.name)));
-      }
-    }
-    // Re-saving may use a name already in the library but absent from the local index.
-    if (!preventResave) {
-      try {
-        const recent = await fetchLibraryPage(0, 100, 1200);
-        for (const it of recent) excludedKeys.add(itemKeyOf(it, normalizeNameKey(it.name)));
-      } catch (e) { excludedKeys = null; }
-    }
-
     /* Phase 1: submit each item separately.
        Submission and confirmation stay separate:
          awaiting confirmation inside the loop would block later items up to 45s per item.
@@ -2759,47 +2753,40 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
       ? ((likeOutcome === "clicked" || likeOutcome === "already") ? "已喜欢" : "点赞未确认")
       : "";
 
-    if (badList.length) {
-      // Only an explicit submit failure counts as a real failure.
+    const reason = String(badList[0]?.error || "未知原因").replace(/\s+/g, " ").trim().slice(0, 36);
+    const failure = badList.length ? badList.length + " 项提交失败：" + reason : "";
+    if (failure) {
       btn.classList.add("eagle-fail");
-      const reason = badList[0] && (badList[0].error || "未知原因");
-      const shortReason = String(reason).replace(/\s+/g, " ").trim().slice(0, 36);
-      updateSavePreview("保存失败：" + shortReason);
-      hideSavePreview(3200);
-      flashButtonTip(btn, "保存失败：" + shortReason + (badList.length > 1 ? "（" + badList.length + " 项）" : ""), 5000);
-      log("保存失败：" + String(reason).slice(0, 160) + "（" + badList.length + " 项）");
+      log(failure);
       setTimeout(() => { btn.classList.remove("eagle-fail"); syncButton(btn, article); }, 5000);
-    } else if (pendingList.length) {
-      // Accepted by Eagle but not indexed yet: keep the button pending until confirmed.
+    }
+    if (pendingList.length) {
+      // Track accepted entries even when a sibling submit failed.
       btn.classList.add("eagle-pending");
-      updateSavePreview("已提交 · Eagle 正在下载…");
-      const previewSeq = savePreviewSeq;
-      trackPendingSaveEntries(pendingList, saveStatus, excludedKeys, (resolved) => {
+      const waiting = pendingList.length + " 项等待 Eagle 确认" + (failure ? "；" + failure : "");
+      preview.status(waiting);
+      flashButtonTip(btn, waiting, 3500);
+      const done = () => {
         btn.classList.remove("eagle-pending");
-        if (savePreviewSeq === previewSeq) {
-          updateSavePreview("已保存到 Eagle");
-          hideSavePreview(1800);
-        }
         syncButton(btn, article);
-        const first = resolved.find((entry) => entry.item && entry.item.id);
+      };
+      trackPendingSaveEntries(pendingList, saveStatus, excludedKeys, (resolved) => {
+        done();
+        preview.status(failure ? "部分已保存；" + failure : "已保存到 Eagle", failure ? 4500 : 1800);
+        const first = resolved.find((entry) => entry.item?.id);
         if (getCfg("autoOpen") && first) setTimeout(() => openEagleItem(first.item.id), 300);
       }, () => {
-        btn.classList.remove("eagle-pending");
-        syncButton(btn, article);
-        if (savePreviewSeq === previewSeq) {
-          updateSavePreview("Eagle 尚未确认，请到 Eagle 查看");
-          hideSavePreview(6000);
-        }
-      });
-      flashButtonTip(btn, "等待下载完成" + (likeNote ? " · " + likeNote : ""), 2500);
+        done();
+        preview.status("Eagle 尚未确认，请到 Eagle 查看" + (failure ? "；" + failure : ""), 6000);
+      }, results);
+    } else if (failure) {
+      preview.status(failure, 3200);
+      flashButtonTip(btn, failure, 5000);
     } else {
       syncButton(btn, article);
-      updateSavePreview("已保存到 Eagle");
-      hideSavePreview(1800);
+      preview.status("已保存到 Eagle", 1800);
       if (likeNote && btn.classList.contains("eagle-saved")) flashButtonTip(btn, "已保存 · " + likeNote, 3000);
-      if (getCfg("autoOpen") && okItems[0] && okItems[0].id) {
-        setTimeout(() => openEagleItem(okItems[0].id), 700);
-      }
+      if (getCfg("autoOpen") && okItems[0]?.id) setTimeout(() => openEagleItem(okItems[0].id), 700);
     }
   }
 
@@ -2820,6 +2807,15 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
   // This is pending, not failed; large files or a busy Eagle commonly need more time.
   const PENDING_MARK = Symbol("eagle-pending");
 
+  // Compare the same newest-items window before and after submission. A
+  // failed baseline cannot prove freshness; the save may still be accepted.
+  async function snapshotReceiptKeys() {
+    try {
+      const page = await fetchLibraryPage(0, 100, 2000);
+      return new Set(page.map((it) => itemKeyOf(it, normalizeNameKey(it.name))));
+    } catch (e) { return null; }
+  }
+
   // Poll until submitted media are confirmed in the Eagle library.
   async function confirmAll(results, statusInfo, excludedKeys) {
     const entries = results.filter((r) => !r.error);
@@ -2839,10 +2835,10 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
         const found = recent.find((it) => available(it) && itemMatchesSaveEntry(entry, it, statusId, false));
         if (found) claim(entry, found);
       }
-      // Eagle can sanitize a filename. Use the post and type when only one target of that type remains.
+      // Eagle can sanitize a filename. Use the post and type when the submission has just one target of that type.
       const pending = entries.filter((r) => !r.item);
       for (const entry of pending) {
-        const found = recent.find((it) => available(it) && itemMatchesSaveEntry(entry, it, statusId, true, pending));
+        const found = recent.find((it) => available(it) && itemMatchesSaveEntry(entry, it, statusId, true, results));
         if (found) claim(entry, found);
       }
       if (entries.every((e) => e.item) || Date.now() >= deadline) break;
@@ -2860,32 +2856,31 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
   function itemMatchesSaveEntry(entry, it, statusId, allowTypeFallback, pendingEntries) {
     const isCollage = String(it.url || "").endsWith(COLLAGE_LINK_HASH);
     if (statusId && !!entry.collage !== isCollage) return false;
+    const type = itemMediaType(it);
+    if (it.ext && type !== entry.type) return false;
     const key = entry.mediaKey !== undefined ? entry.mediaKey : mediaKey(entry.url);
-    if (key && mediaKey(it.url) === key) return true;
+    const storedKey = mediaKey(it.url);
+    if (storedKey) return !!key && key === storedKey;
+    // Without a permalink, a recent file of the same type alone is not a
+    // receipt. Allow only an exact typed name, without another source URL.
+    const itemStatus = statusIdOfUrl(it.url);
+    if (statusId ? itemStatus !== statusId : !!it.url) return false;
     const itemName = normalizeNameKey(it.name);
     const name = normalizeNameKey(entry.name);
-    const sanitizedName = normalizeNameKey(entry.name.replace(/%/g, ""));
-    // Stateless quote saves omit website; Eagle still exposes their filename.
-    const nameMatches = !!name && (itemName === name || itemName === sanitizedName);
-    if (!statusId) {
-      if (nameMatches) return true;
-    } else {
-      if (statusIdOfUrl(it.url) !== statusId) return false;
-      if (nameMatches) return true;
-    }
-    if (!allowTypeFallback || entry.collage || !pendingEntries) return false;
-    const sameType = pendingEntries.filter((r) => !r.item && r.type === entry.type);
-    return sameType.length === 1 && (!it.ext || itemMediaType(it) === entry.type);
+    const sanitized = normalizeNameKey(String(entry.name || "").replace(/%/g, ""));
+    if (name && type === entry.type && (itemName === name || itemName === sanitized)) return true;
+    if (!statusId || !allowTypeFallback || entry.collage || !pendingEntries || type !== entry.type) return false;
+    return pendingEntries.filter((r) => r.type === entry.type).length === 1;
   }
 
-  function resolvePendingSaveGroups() {
+  function resolvePendingSaveGroups(items) {
     if (!pendingSaveGroups.size) return;
     let changed = false;
-    const items = Array.from(library.items.values());
+    // Hydrated history is not evidence of a new download.
     for (const group of Array.from(pendingSaveGroups)) {
       const available = (it) => {
         const key = itemKeyOf(it, normalizeNameKey(it.name));
-        return !group.excludedKeys.has(key) && !pendingClaimedItemKeys.has(key);
+        return group.excludedKeys !== null && !group.excludedKeys.has(key) && !pendingClaimedItemKeys.has(key);
       };
       const claim = (entry, it) => {
         const key = itemKeyOf(it, normalizeNameKey(it.name));
@@ -2904,14 +2899,16 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
       }
       const pending = group.entries.filter((entry) => !entry.item);
       for (const entry of pending) {
-        const found = items.find((it) => available(it) && itemMatchesSaveEntry(entry, it, group.statusId, true, pending));
+        const found = items.find((it) => available(it) && itemMatchesSaveEntry(entry, it, group.statusId, true, group.allTypes));
         if (found) claim(entry, found);
       }
       if (group.entries.every((entry) => entry.item)) {
         pendingSaveGroups.delete(group);
+        clearTimeout(group.timeout);
         try { group.onResolved(group.entries); } catch (e) {}
       } else if (Date.now() - group.created > PENDING_SAVE_TIMEOUT_MS) {
         pendingSaveGroups.delete(group);
+        clearTimeout(group.timeout);
         try { if (group.onTimeout) group.onTimeout(); } catch (e) {}
       }
     }
@@ -2919,21 +2916,28 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     if (changed) scheduleButtonSync();
   }
 
-  function trackPendingSaveEntries(entries, statusInfo, excludedKeys, onResolved, onTimeout) {
+  function trackPendingSaveEntries(entries, statusInfo, excludedKeys, onResolved, onTimeout, allEntries = entries) {
     if (!entries || !entries.length) return;
-    pendingSaveGroups.add({
+    const group = {
       entries: entries.map((entry) => ({
         type: entry.type, name: entry.name, collage: !!entry.collage,
         item: entry.item || null, error: entry.error || null,
         mediaKey: entry.mediaKey !== undefined ? entry.mediaKey : mediaKey(entry.url),
       })),
       statusId: statusInfo?.id || null,
-      excludedKeys: new Set(excludedKeys || []),
+      allTypes: allEntries.map(({ type }) => ({ type })),
+      excludedKeys: excludedKeys === null ? null : new Set(excludedKeys),
       onResolved: onResolved,
       onTimeout: onTimeout,
       created: Date.now(),
-    });
-    resolvePendingSaveGroups();
+    };
+    pendingSaveGroups.add(group);
+    group.timeout = setTimeout(() => {
+      if (!pendingSaveGroups.delete(group)) return;
+      if (!pendingSaveGroups.size) pendingClaimedItemKeys.clear();
+      if (group.onTimeout) group.onTimeout();
+    }, PENDING_SAVE_TIMEOUT_MS);
+    // The next fresh poll can resolve these entries; never scan cached history here.
   }
 
   /* =========================== 8b. Image collages =========================== */
@@ -3237,36 +3241,26 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
 
   async function submitCollage(article, target, name, extra) {
     const anchor = firstOwnImageElement(article) || article.querySelector(".eagle-bar-wrap") || article;
-    showSavePreview(anchor, article, [target], "正在提交拼图…");
-    const previewSeq = savePreviewSeq;
+    const preview = beginSavePreview(anchor, article, [target], "正在提交拼图…");
     const statusInfo = getStatusInfo(article);
-    const excludedKeys = new Set(library.status.get(statusInfo && statusInfo.id)?.keys() || []);
-    const existing = library.nameItems.get(normalizeNameKey(name));
-    if (existing) excludedKeys.add(itemKeyOf(existing, normalizeNameKey(existing.name)));
+    const excludedKeys = await snapshotReceiptKeys();
     const entry = { url: target.url, type: "image", name: name, item: null, error: null, collage: true };
     const sent = await submitOne(target.url, name, { ...extra, collage: true }, article);
     if (!sent.started) {
       const error = sent.error || "提交失败";
-      updateSavePreview("保存拼图失败：" + String(error).slice(0, 40));
-      hideSavePreview(3200);
+      preview.status("保存拼图失败：" + String(error).slice(0, 40), 3200);
       return { ok: false, error: error };
     }
-    updateSavePreview("拼图已提交 · Eagle 正在处理");
+    preview.status("拼图已提交 · Eagle 正在处理");
     if (getCfg("likeOnSave")) { try { likeCurrentPost(article); } catch (e) {} }
     const finish = (items) => {
-      if (savePreviewSeq === previewSeq) {
-        updateSavePreview("拼图已保存到 Eagle");
-        hideSavePreview(1800);
-      }
+      preview.status("拼图已保存到 Eagle", 1800);
       if (getCfg("autoOpen") && items[0] && items[0].item && items[0].item.id) {
         setTimeout(() => openEagleItem(items[0].item.id), 300);
       }
     };
     const timedOut = () => {
-      if (savePreviewSeq === previewSeq) {
-        updateSavePreview("拼图状态未确认，请到 Eagle 查看");
-        hideSavePreview(6000);
-      }
+      preview.status("拼图状态未确认，请到 Eagle 查看", 6000);
     };
     confirmAll([entry], statusInfo, excludedKeys).then(() => {
       if (entry.item) finish([entry]);
@@ -4521,7 +4515,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
   }
 
   function boot() {
-    log("脚本已加载 v3.6.9.6");
+    log("脚本已加载 v3.6.9.7");
     injectCSS();
     loadLibraryIndex();
     runMediaScan();
