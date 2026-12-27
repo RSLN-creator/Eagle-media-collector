@@ -290,7 +290,28 @@ try:
   move('#fixture-album a:nth-of-type(2) img');poll(lambda:shown("collage"),5)
   m.js("document.querySelector('#fixture-scroll').scrollTop=20");poll(lambda:hidden("collage"),2)
   m.js("document.querySelector('#fixture-scroll').scrollTop=0");time.sleep(.25);assert hidden("collage")
-  move('#fixture-album img');poll(lambda:shown("collage"),5);m.js("document.querySelector('#fixture-album').remove()");poll(lambda:hidden("collage"),2)
+  m.js("document.querySelector('#fixture-album').style.minHeight='90px'")
+  move('#fixture-album img');poll(lambda:shown("collage"),5)
+  # Same post ID and same connected media container; React can remove one
+  # or both images in place, not necessarily delete/recycle the outer root.
+  m.js("window.secondTile=document.querySelector('#fixture-album a:nth-of-type(2)');window.secondTile.remove()")
+  assert m.js("return document.querySelector('#fixture-album').isConnected&&document.querySelectorAll('#fixture-album img').length===1")
+  poll(lambda:hidden("collage"),2)
+  m.js("document.querySelector('#fixture-album').append(window.secondTile)")
+  move('#fixture-album a:nth-of-type(2) img');poll(lambda:shown("collage"),5)
+  m.js("window.firstTile=document.querySelector('#fixture-album a:nth-of-type(1)');window.firstTile.remove();window.secondTile.remove()")
+  assert m.js("return document.querySelector('#fixture-album').isConnected&&document.querySelectorAll('#fixture-album img').length===0")
+  poll(lambda:hidden("collage"),2)
+  m.js("document.querySelector('#fixture-album').append(window.firstTile,window.secondTile)")
+  move('#fixture-album img');poll(lambda:shown("collage"),5)
+  # Still two tiles; a URL/source replacement in place also invalidates the
+  # prior hover selection, until a genuine movement finds the fresh album.
+  m.js("document.querySelector('#fixture-album a:nth-of-type(2) img').src='https://pbs.twimg.com/media/FixturePreview004.jpg'")
+  poll(lambda:hidden("collage"),2)
+  time.sleep(.25);assert hidden("collage")
+  move('#fixture-album a:nth-of-type(2) img');poll(lambda:shown("collage"),5)
+  m.js("document.querySelector('#fixture-album').remove()");poll(lambda:hidden("collage"),2)
+  print("PASS same-ID connected collage container 2 to 1, 2 to 0, 2 to 2 URL replacement",flush=True)
   print("PASS real quote and collage pointer/outer-card leave; scrolling cancels stationary marker; exact recycled quote target, removal, nested scroll, new movement",flush=True)
  if os.environ.get("EAGLE_TEST_HOVER_ONLY"):
   test_hover();raise SystemExit(0)

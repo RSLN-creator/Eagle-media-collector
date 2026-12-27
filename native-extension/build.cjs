@@ -46,7 +46,7 @@ once("    if (collagePointer) {\n      const hit = document.elementFromPoint(col
 once("      const scope = quoteFabScope;\n      if (scope) {", "      if(!nativeFloatingClick(\"quote\",ev))return;\n      const scope = quoteFabScope;\n      if (scope) {");
 once("      const article = collageFabArticle;\n      hideCollageFab();", "      if(!nativeFloatingClick(\"collage\",ev))return;\n      const article = collageFabArticle;\n      nativeFloatingDismiss();");
 once("          if (removed) pruneBarObservers();", "          nativeFloatingMutation(records);\n          if (removed) pruneBarObservers();");
-once("attributeFilter: [\"src\", \"data-testid\", \"data-promoted\", \"data-ad\", \"aria-label\"]", "attributeFilter: [\"src\", \"href\", \"data-href\", \"data-testid\", \"data-promoted\", \"data-ad\", \"aria-label\"]");
+once("attributeFilter: [\"src\", \"data-testid\", \"data-promoted\", \"data-ad\", \"aria-label\"]", "attributeFilter: [\"src\", \"srcset\", \"href\", \"data-href\", \"data-testid\", \"data-promoted\", \"data-ad\", \"aria-label\"]");
 once("      scheduleCollagePosition();\n      scheduleQuotePosition();\n    }, true);", "    }, true);");
 once("      if (collageFab && collageFab.contains(ev.target)) return;\n      if (collageHoverArticle && !collageHoverArticle.contains(ev.target)) hideCollageFab();", "");
 once("    authorTag: false,", "    authorTag: true,");

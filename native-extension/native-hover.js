@@ -18,6 +18,34 @@
     // floating marker may never supply its own proof that the card is hovered.
     return document.elementsFromPoint(point.x,point.y).find(n=>!quoteFab?.contains(n)&&!collageFab?.contains(n))||null;
   }
+  function nativeAlbumSnapshot(article){
+    // Recollect only on first entry, meaningful DOM mutation, or click.
+    // A connected container alone is not proof of an album: React can
+    // replace its children without replacing the card or its status ID.
+    const models=collageModelsForArticle(article).filter(m=>m.el?.isConnected&&article.contains(m.el)&&m.target?.url);
+    if(models.length<2)return null;
+    const container=collageMediaContainer(article,models);
+    if(!container)return null;
+    const album=models.map(m=>({el:m.el,url:m.target.url,source:m.target.sourceStatus?.id||"",
+      src:m.el.getAttribute("src")||"",srcset:m.el.getAttribute("srcset")||"",rendered:m.el.currentSrc||""}));
+    return {container,album};
+  }
+  function nativeAlbumPresent(state){
+    // Cheap check on pointer movement; it does not rebuild the media list.
+    return !!state.container?.isConnected&&state.article.contains(state.container)&&state.album?.length>=2&&
+      state.album.every(m=>m.el.isConnected&&state.container.contains(m.el)&&
+        (m.el.getAttribute("src")||"")===m.src&&(m.el.getAttribute("srcset")||"")===m.srcset&&(m.el.currentSrc||"")===m.rendered);
+  }
+  function nativeSameAlbum(a,b){
+    return a.container===b.container&&a.album?.length===b.album?.length&&a.album?.every((m,i)=>{
+      const n=b.album[i];return m.el===n.el&&m.url===n.url&&m.source===n.source&&m.src===n.src&&m.srcset===n.srcset&&m.rendered===n.rendered;
+    });
+  }
+  function nativeAlbumStill(state){
+    if(!nativeAlbumPresent(state))return false;
+    const fresh=nativeAlbumSnapshot(state.article);
+    return !!fresh&&nativeSameAlbum(state,fresh);
+  }
   function nativeFloatingRecord(node,point){
     if(!node||node.nodeType!==1||!node.isConnected||node.closest(".eagle-panel-mask,[role=tooltip],.eagle-bar-wrap"))return null;
     let quote=null,article=null;
@@ -44,17 +72,18 @@
       if(!quoteAllowed()||(current?.id||"")!==quoteId||quoteId===id||!hasMediaNode(quote)||!nativePointInside(point,quote.getBoundingClientRect()))return null;
       return {kind:"quote",root:quote,article,id,quoteId,proof,proofUrl,page:location.href,point};
     }
-    const container=previous?.kind==="collage"&&previous.root===article&&previous.id===id&&previous.container?.isConnected?
-      previous.container:collageMediaContainer(article,collageModelsForArticle(article));
-    if(!container||!collageRegionContains(article,node,point,container))return null;
-    return {kind:"collage",root:article,article,id,container,page:location.href,point};
+    const evidence=previous?.kind==="collage"&&previous.root===article&&previous.id===id&&nativeAlbumPresent(previous)?
+      previous:nativeAlbumSnapshot(article);
+    if(!evidence||!collageRegionContains(article,node,point,evidence.container))return null;
+    return {kind:"collage",root:article,article,id,container:evidence.container,album:evidence.album,page:location.href,point};
   }
   function nativeFloatingSame(a,b){
-    return !!a&&!!b&&a.kind===b.kind&&a.root===b.root&&a.article===b.article&&a.page===b.page&&a.id===b.id&&a.quoteId===b.quoteId&&a.proof===b.proof&&a.proofUrl===b.proofUrl&&a.container===b.container;
+    return !!a&&!!b&&a.kind===b.kind&&a.root===b.root&&a.article===b.article&&a.page===b.page&&a.id===b.id&&a.quoteId===b.quoteId&&a.proof===b.proof&&a.proofUrl===b.proofUrl&&a.container===b.container&&(a.kind!=="collage"||nativeSameAlbum(a,b));
   }
-  function nativeFloatingAlive(kind,root){
+  function nativeFloatingAlive(kind,root,checkAlbum=false){
     const state=nativeFloatingIntent;
     if(!state||state.kind!==kind||state.root!==root||!root.isConnected||!state.article.isConnected||state.page!==location.href)return false;
+    if(kind==="collage"&&(!nativeAlbumPresent(state)||checkAlbum&&!nativeAlbumStill(state)))return false;
     const node=nativeFloatingNode(state.point);
     // Keyboard focus on our *own* action is a valid continuation; the source
     // must still be the same connected card and visible, not a stale target.
@@ -78,7 +107,7 @@
     const selection=nativeFloatingIntent;
     nativeFloatingTimer=setTimeout(()=>{
       nativeFloatingTimer=0;
-      if(selection!==nativeFloatingIntent||!nativeFloatingAlive(selection.kind,selection.root)){nativeFloatingDismiss();return;}
+      if(selection!==nativeFloatingIntent||!nativeFloatingAlive(selection.kind,selection.root,true)){nativeFloatingDismiss();return;}
       if(selection.kind==="quote")showQuoteFabFor(selection.root);
       else{collagePointer=selection.point;showCollageFabFor(selection.article);}
     },90);
@@ -89,7 +118,7 @@
     const state=nativeFloatingIntent;
     if(!state)return false;
     if(ev.detail!==0)state.point={x:ev.clientX,y:ev.clientY};
-    if(!nativeFloatingAlive(kind,state.root)){nativeFloatingDismiss();return false;}
+    if(!nativeFloatingAlive(kind,state.root,true)){nativeFloatingDismiss();return false;}
     return true;
   }
   function nativeFloatingMutation(records){
@@ -97,7 +126,8 @@
     if(!state)return;
     if(!state.root.isConnected||!state.article.isConnected){nativeFloatingDismiss();return;}
     if(records.some(r=>state.root.contains(r.target)||r.target?.contains?.(state.root))){
-      if(!nativeFloatingAlive(state.kind,state.root))nativeFloatingDismiss();
+      const changedAlbum=state.kind==="collage"&&records.some(r=>state.article.contains(r.target)&&(r.type==="childList"||r.type==="attributes"));
+      if(!nativeFloatingAlive(state.kind,state.root,changedAlbum))nativeFloatingDismiss();
       else if(state.kind==="quote")scheduleQuotePosition();else scheduleCollagePosition();
     }
   }
