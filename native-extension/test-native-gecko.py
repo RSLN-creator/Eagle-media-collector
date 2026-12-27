@@ -296,7 +296,7 @@ collector=(addon/"collector.js").read_text(encoding="utf8").replace('const EAGLE
 assert "http://localhost:41595" not in collector
 # Only the fixture install receives these real extension storage settings.
 bg=addon/"background.js"
-if not (os.environ.get("EAGLE_TEST_DEFAULTS_ONLY") or os.environ.get("EAGLE_TEST_TIMING_ONLY") or os.environ.get("EAGLE_TEST_GIF_ONLY")):bg.write_text(bg.read_text(encoding="utf8")+'\n browser.runtime.onInstalled.addListener(()=>browser.storage.local.set({authorFolderEnabled:true,authorGroupEnabled:true,authorQuarterEnabled:true,authorRootId:"root",askCategory:false,rememberFolder:true,notificationMode:"both",showSavePostIcon:false}));\n',encoding="utf8")
+if not (os.environ.get("EAGLE_TEST_DEFAULTS_ONLY") or os.environ.get("EAGLE_TEST_TIMING_ONLY") or os.environ.get("EAGLE_TEST_GIF_ONLY") or os.environ.get("EAGLE_TEST_RECEIPT_WAKE_ONLY")):bg.write_text(bg.read_text(encoding="utf8")+'\n browser.runtime.onInstalled.addListener(()=>browser.storage.local.set({authorFolderEnabled:true,authorGroupEnabled:true,authorQuarterEnabled:true,authorRootId:"root",askCategory:false,rememberFolder:true,notificationMode:"both",showSavePostIcon:false}));\n',encoding="utf8")
 bg.write_text(bg.read_text(encoding="utf8")+'\n browser.webRequest.onBeforeRequest.addListener(d=>{const m=d.url.match(/FixturePreview00([1-7])\\.jpg$/);if(m)return {redirectUrl:"'+origin+'/fixture-png?i="+m[1]};return {};},{urls:["https://pbs.twimg.com/media/FixturePreview00*.jpg"],types:["image"]},["blocking"]);\n',encoding="utf8")
 p=subprocess.Popen([str(GECKO),"-headless","-no-remote","-new-instance","-profile",str(profile),"-marionette","-remote-allow-system-access","about:blank"],stdout=log,stderr=log,creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0),env={**os.environ,"MOZ_REMOTE_ALLOW_SYSTEM_ACCESS":"1"})
 try:
@@ -621,6 +621,24 @@ try:
   print("PASS actual five-media inline rendered cover crop top/right, +2 half over last, slight overlaps, original URLs/no extra fetch",result,flush=True)
  if os.environ.get("EAGLE_TEST_INLINE_ONLY"):
   test_inline_preview();raise SystemExit(0)
+ if os.environ.get("EAGLE_TEST_RECEIPT_WAKE_ONLY"):
+  for id in ("601","602","603"):
+   m.call("WebDriver:Navigate",{"url":origin+"/?post="+id})
+   poll(lambda:m.js("return document.querySelector('#fixture-album img')?.naturalWidth>0"),15)
+   poll(lambda:m.js("return !!document.querySelector(arguments[0])",[direct]),8)
+   time.sleep(.3)
+   before=len(sent);before_reads=sum(h[1]=="/api/item/list" for h in hits);start=time.monotonic();pointer(direct)
+   poll(lambda:len(sent)==before+1,10)
+   # A fresh library row exists. Fire the same visible-page resume event that
+   # normally invokes tickLibraryAndButtons; do not call a test-only save API.
+   record=poll(lambda:next((x[2] for x in timings if x[0]=="record" and "/status/"+id+"/photo/" in x[1]),0),8)
+   assert m.js("return document.querySelector('.eagle-save-preview.show')?.dataset.previewState==='pending'")
+   m.js("document.dispatchEvent(new Event('visibilitychange'))")
+   poll(lambda:m.js("return document.querySelector('.eagle-save-preview.show')?.dataset.previewState==='confirmed'"),8)
+   displayed=time.monotonic();reads=sum(h[1]=="/api/item/list" for h in hits)-before_reads
+   assert sent[-1]["url"].endswith("?name=orig")
+   print("RECEIPT_WAKE",id,json.dumps({"click_to_check_ms":round(1000*(displayed-start)),"record_to_check_ms":round(1000*(displayed-record)),"reads_until_check":reads}),flush=True)
+  raise SystemExit(0)
  if os.environ.get("EAGLE_TEST_TIMING_ONLY"):
   for id in ("601","602","603","604"):
    m.call("WebDriver:Navigate",{"url":origin+"/?post="+id})
