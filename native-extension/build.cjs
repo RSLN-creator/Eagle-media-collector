@@ -34,7 +34,7 @@ once('+" 可见内容快照";','+" 原帖快照";');
 once('/ \\d{4}-\\d\\d-\\d\\dT\\d\\d-\\d\\d-\\d\\d\\.\\d{3}Z 可见内容快照$/,""','/ \\d{4}-\\d\\d-\\d\\dT\\d\\d-\\d\\d-\\d\\d\\.\\d{3}Z (?:可见内容快照|原帖快照)$/,""');
 once('    return { started: false, error: "Eagle 返回：" + JSON.stringify(r).slice(0, 120) };','    return { started: false, error: nativeRouteFailure("Eagle 返回：" + JSON.stringify(r).slice(0, 120),extra) };');
 once('      return { started: false, error: e.message, rateLimited: !!e.rateLimited };','      return { started: false, error: nativeRouteFailure(e.message,extra), rateLimited: !!e.rateLimited };');
-once('    const excludedKeys = await snapshotReceiptKeys();\n    if (library.epoch !== expectedEpoch) {','    const excludedKeys = await snapshotReceiptKeys();\n    const automaticRoute=getCfg("authorFolderEnabled")&&!(extra&&Object.prototype.hasOwnProperty.call(extra,"folderId")&&!extra.autoAuthorFolder);\n    if(!excludedKeys&&automaticRoute){btn.classList.remove("eagle-busy");preview.status("无法读取 Eagle 入库基线，未创建归档目录",5000);return;}\n    if (library.epoch !== expectedEpoch) {');
+once('    const excludedKeys = await snapshotReceiptKeys();\n    if (library.epoch !== expectedEpoch) {','    const excludedKeys = await snapshotReceiptKeys();\n    const automaticRoute=getCfg("authorFolderEnabled")&&!(extra&&Object.prototype.hasOwnProperty.call(extra,"folderId")&&!extra.autoAuthorFolder);\n    if(!excludedKeys&&automaticRoute){btn.classList.remove("eagle-busy");preview.status("无法读取 Eagle 入库基线，未创建归档目录",5000,"failed");return;}\n    if (library.epoch !== expectedEpoch) {');
 // Keep the legacy 3.7.4 source intact; extension-only UI/metadata repairs.
 section("  let nativeTipStyle = null", "  function ensureTipBubble()", read(path.join(src,"native-tooltip.js"))+"\n");
 section("  function readNativeButtonMetrics(", "  function applyButtonMetrics(", read(path.join(src,"native-metrics.js"))+"\n");
@@ -47,7 +47,24 @@ once('    addSwitch(cardFolders, "authorTag",','    addSwitch(card2, "authorTag"
 once('    addSwitch(card2, "originalAndTranslation",','    addSwitch(cardNotes, "originalAndTranslation",');
 once('      refreshPromotedVisibility();\n      applyPanelTheme(panel);','      refreshPromotedVisibility();\n      nativeApplyCameraSetting();\n      applyPanelTheme(panel);');
 once('      document.body.appendChild(savePreviewEl);','      document.body.appendChild(savePreviewEl);\n      savePreviewEl.addEventListener("transitionend",ev=>{if(ev.propertyName==="opacity")nativePositionNotices();});');
-once('    box.classList.add("show");\n    placeSavePreview(savePreviewOwner);','    hideButtonTip();\n    box.classList.add("show");\n    placeSavePreview(savePreviewOwner);');
+section("  function showSavePreview(", "  function hideSavePreview(", read(path.join(src,"native-preview.js"))+"\n");
+once('      status(text, delay) {\n        if (token !== savePreviewSeq || !customNotice()) return;\n        updateSavePreview(text);','      status(text, delay, state="pending") {\n        if (token !== savePreviewSeq || !customNotice()) return;\n        updateSavePreview(text,state);');
+// Only explicit confirmed-asset callbacks get the check, never an accepted
+// request or a string that happens to contain the word "saved".
+once('      if (preview) preview.status(media.pending ? waitingTitle(media) : "已存在于 Eagle（未重复下载）", 1200);','      if (preview) preview.status(media.pending ? waitingTitle(media) : "已存在于 Eagle（未重复下载）", 1200,media.pending?"pending":"duplicate");');
+once('      preview.status("已存在于 Eagle（未重复下载）", 1200);','      preview.status("已存在于 Eagle（未重复下载）", 1200,"duplicate");');
+const libraryChanged='preview.status("Eagle 库已切换，请重新选择后保存", 3000)';
+if((code.split(libraryChanged).length-1)!==2)throw Error("Library receipt status anchor changed");
+code=code.replaceAll(libraryChanged,'preview.status("Eagle 库已切换，请重新选择后保存", 3000,"failed")');
+once('      preview.status(failure || "");','      preview.status(failure ? failure+"；其余仍待 Eagle 确认" : "",undefined,failure?"failed":"pending");');
+once('        preview.status(failure ? "部分已保存；" + failure : resolved.every((entry) => entry.existing) && !okItems.length ? "已存在于 Eagle（未新增）" : "已保存到 Eagle", failure ? 4500 : 1800);','        nativeMediaTerminal(preview,[...results.filter(r=>r.item),...resolved],total,media,failure,expectedEpoch);');
+once('        preview.status("Eagle 尚未确认，请到 Eagle 查看" + (failure ? "；" + failure : ""), 6000);','        preview.status("Eagle 尚未确认，请到 Eagle 查看" + (failure ? "；" + failure : ""), 6000,"failed");');
+once('      preview.status(failure, 3200);','      nativeMediaTerminal(preview,results,total,media,failure,expectedEpoch);');
+once('      preview.status(allExisting ? "已存在于 Eagle（未重复下载）" : skipped ? skipped + " 项已存在 · 其余已保存到 Eagle" : "已保存到 Eagle", 1800);','      nativeMediaTerminal(preview,results,total,media,"",expectedEpoch);');
+once('  function collageTerminal(preview,text,failed = false) {\n    preview?.status(text,failed ? 4500 : 1800);','  function collageTerminal(preview,text,failed = false,state=failed?"failed":"pending") {\n    preview?.status(text,failed ? 4500 : 1800,state);');
+once('    status.textContent = text;\n    status.classList.toggle("show-error",','    status.replaceChildren(el("span","eagle-sp-announcement"));status.firstChild.textContent=text;\n    const mark=el("span","eagle-collage-failure-mark","×");mark.setAttribute("aria-hidden","true");status.append(mark);status.title=text;\n    status.classList.toggle("show-error",');
+once('    const done = (text, failed) => {\n      pendingCollageIds.delete(key); collageTerminal(preview,text,failed);','    const done = (text, failed,state=failed?"failed":"pending") => {\n      pendingCollageIds.delete(key); collageTerminal(preview,text,failed,state);');
+once('        done("拼图已保存到 Eagle",false);','        if(items.length!==1||!items[0]?.item?.id||items[0].error){done("拼图状态未确认，请到 Eagle 查看",true);return;}\n        done(items[0].existing?"拼图已存在于 Eagle（未新增）":"拼图已保存到 Eagle",false,items[0].existing?"duplicate":"confirmed");');
 once('      savePreviewSeq++;\n    };\n    if (delay > 0) savePreviewTimer','      savePreviewSeq++;\n      nativePositionNotices();\n    };\n    if (delay > 0) savePreviewTimer');
 once('    if (status.classList.contains("show-error")) collageResultTimer = setTimeout(()=>status.classList.remove("show-error"),4500);','    nativePositionNotices();\n    if (status.classList.contains("show-error")) {hideButtonTip();collageResultTimer = setTimeout(()=>{status.classList.remove("show-error");nativePositionNotices();},4500);}');
 // Native camera is independent from original-media saves.

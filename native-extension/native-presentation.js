@@ -27,6 +27,7 @@
     if(savePreviewEl?.classList.contains("show")&&savePreviewOwnerValid&&!savePreviewOwnerValid()){
       hideSavePreview(0);return;
     }
+    if(savePreviewEl?.classList.contains("show"))nativeLayoutPreview(savePreviewEl);
     nativePositionNotices();
     if(eagleTipEl?.classList.contains("show")){
       const r=eagleTipEl.getBoundingClientRect();

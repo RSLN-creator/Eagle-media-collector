@@ -5,7 +5,7 @@ function get(url,extra={}){return P.request({method:"GET",url,...extra})}
 function post(path,payload){return P.request({method:"POST",url:"http://localhost:41595"+path,data:JSON.stringify(payload)})}
 test("native permission scope and request allowlist",()=>{
   const manifest=JSON.parse(fs.readFileSync(path.join(ext,"manifest.json"),"utf8"));
-  assert.equal(manifest.version,"4.0.3");
+  assert.equal(manifest.version,"4.0.4");
   assert.equal(manifest.manifest_version,3);
   assert.equal(manifest.browser_specific_settings.gecko.strict_min_version,"128.0");
   assert.ok(manifest.permissions.includes("activeTab"));
@@ -165,4 +165,22 @@ test("native video posterless evidence requires complete raw single media plus e
   assert.equal(ctx.proof(full,[unknown]),false);
   assert.equal(ctx.exact(unknown,full,false),null);
   assert.equal(ctx.exact(exact,partial,false).url,entry.url);
+});
+
+test("compact media terminal never marks accepted, partial, duplicate or obsolete receipts as success",()=>{
+  const vm=require("node:vm"),source=fs.readFileSync(path.join(ext,"native-preview.js"),"utf8");
+  const library={epoch:7},ctx={library,waitingTitle:()=>"video still waiting"};
+  vm.createContext(ctx);vm.runInContext(source+"\nthis.terminal=nativeMediaTerminal;",ctx);
+  const states=[],preview={status:(text,delay,state)=>states.push({text,delay,state})};
+  const newItem={item:{id:"new"}},existing={item:{id:"old"},existing:true};
+  const run=(entries,total=entries.length,media={},failure="",epoch=7)=>{ctx.terminal(preview,entries,total,media,failure,epoch);return states.at(-1);};
+  assert.equal(run([newItem]).state,"confirmed");
+  assert.equal(run([{item:null}],1).state,"failed");
+  assert.equal(run([newItem,{error:"fixture rejected"}],2,{},"fixture rejected").state,"failed");
+  assert.match(states.at(-1).text,/fixture rejected/);
+  assert.equal(run([existing]).state,"duplicate");
+  assert.equal(run([newItem,existing]).state,"duplicate");
+  assert.equal(run([newItem],1,{pending:1}).state,"failed");
+  assert.equal(run([newItem],1,{},"",6).state,"failed");
+  assert.equal(run([{item:{}}]).state,"failed");
 });
