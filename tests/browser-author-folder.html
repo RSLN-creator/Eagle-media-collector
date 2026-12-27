@@ -1,0 +1,42 @@
+<!doctype html><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'self' file:; style-src 'unsafe-inline'; img-src data:; connect-src 'none'">
+<title>Eagle author-folder settings and actual save flow</title>
+<output id="result">RUNNING</output>
+<article><div data-testid="User-Name"><a href="/Alice">Alice 作者</a></div><a href="/Alice/status/404"><time datetime="2026-01-01">now</time></a><div data-testid="tweetText">Author folder fixture</div><a href="/Alice/status/404/photo/1"><img width="100" height="60" src="https://pbs.twimg.com/media/FakeAuthorPhotoAAA.jpg"></a><div role="group"><button data-engagement-action="reply">Reply</button></div></article>
+<script>
+const result=document.querySelector('#result'),cfg={preventResave:false},rows=[],sent=[],creates=[];
+const folders=[{id:'root',name:'Selected Root',children:[]},{id:'manual',name:'Manual Folder',children:[]}];
+window.addEventListener('error',e=>result.textContent='FAIL: '+e.message);
+window.GM_getValue=(k,otherwise)=>Object.hasOwn(cfg,k)?cfg[k]:otherwise;window.GM_setValue=(k,v)=>cfg[k]=v;
+window.GM_xmlhttpRequest=({method,url,data,onload,onerror})=>{
+  const p=new URL(url).pathname;const ok=d=>onload({status:200,responseText:JSON.stringify({status:'success',data:d})});
+  if(method==='GET'&&p==='/api/item/list')return ok(rows);
+  if(method==='GET'&&p==='/api/folder/list')return ok(folders);
+  if(method==='GET'&&p==='/api/tag/list')return ok([]);
+  if(method==='POST'&&p==='/api/folder/create'){const f=JSON.parse(data);creates.push(f);folders[0].children.push({id:'author-alice',name:f.folderName,children:[]});return ok({id:'author-alice'});}
+  if(method==='POST'&&p==='/api/item/addFromURL'){const item=JSON.parse(data);sent.push(item);rows.unshift({id:'fixture-'+sent.length,name:item.name,ext:'jpg',url:item.website});return ok({});}
+  onerror();
+};
+</script>
+<script src="../save-twitter-media-to-eagle.user.js"></script>
+<script>
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));async function until(f,label){for(let i=0;i<600;i++){if(f())return;await sleep(10);}throw Error(label);}
+function check(v,label){if(!v)throw Error(label);}
+const btn=()=>document.querySelector('.eagle-bar-btn:not(.eagle-gear)');
+async function save(n){btn().click();await until(()=>sent.length===n,'actual save was not submitted');await until(()=>!btn().classList.contains('eagle-busy')&&!btn().classList.contains('eagle-pending'),'save did not settle');}
+addEventListener('load',async()=>{try{
+  window.__eagleMedia.setConfirmTimeout(20,5);window.__eagleMedia.rescan();await until(btn,'no save button');
+  window.__eagleMedia.openSettings();const toggle=document.querySelector('input[aria-label="按作者自动归档"]');check(!toggle.checked,'auto folder was enabled by default');toggle.click();
+  const root=document.querySelector('[data-eagle-setting=authorRootId]');await until(()=>Array.from(root.options).some(o=>o.value==='root'),'root selection missing');
+  root.value='root';root.dispatchEvent(new Event('change'));check(cfg.authorRootId==='root','root choice not persisted');document.querySelector('#eagle-panel-mask .eagle-btn.primary').click();
+  await save(1);check(creates.length===1&&creates[0].parent==='root'&&creates[0].folderName.includes('(@alice)')&&sent[0].folderId==='author-alice','auto folder was not routed to root child');
+  document.querySelector('[data-testid=User-Name] a').textContent='Changed Name';await save(2);check(creates.length===1&&sent[1].folderId==='author-alice','display name change created another author folder');
+  window.__eagleMedia.openSettings();document.querySelector('input[aria-label="保存前选择文件夹"]').click();document.querySelector('#eagle-panel-mask .eagle-btn.primary').click();
+  btn().click();await until(()=>document.querySelector('#eagle-cat-mask .eagle-select-btn'),'manual category panel missing');
+  document.querySelector('#eagle-cat-mask .eagle-select-btn').click();await until(()=>Array.from(document.querySelectorAll('#eagle-cat-mask .eagle-select-option')).some(x=>x.textContent==='Manual Folder'),'manual option missing');
+  Array.from(document.querySelectorAll('#eagle-cat-mask .eagle-select-option')).find(x=>x.textContent==='Manual Folder').click();
+  document.querySelector('#eagle-cat-mask .eagle-btn.primary').click();await until(()=>sent.length===3,'manual choice save not submitted');
+  check(creates.length===1&&sent[2].folderId==='manual','auto route overrode manual choice');
+  result.textContent='PASS: opt-in actual settings, selected root, new child verified, same handle reused, explicit category override.';
+}catch(e){result.textContent='FAIL: '+e.message;}});
+</script>

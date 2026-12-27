@@ -2,7 +2,7 @@
 // @name         Save Twitter/X Media to Eagle
 // @name:zh-CN   Twitter/X 媒体收藏到 Eagle
 // @namespace    https://github.com/Frostleaf0929/Eagle-media-collector
-// @version      3.6.9.8
+// @version      3.7.0
 // @description  Add an Eagle button to the tweet action bar: one click saves the original video/images into Eagle. Visual settings panel, custom filename template with sequence numbers, optional categorize dialog, jump-to-Eagle links.
 // @description:zh-CN  在推文操作栏加 Eagle 按钮，一键把原视频/原图存进 Eagle；可视化设置面板、自定义文件名与序号、可选分类面板、可跳转 Eagle
 // @author       Frostleaf0929
@@ -33,6 +33,7 @@
   /* =========================== Constants & config =========================== */
   const EAGLE_API = "http://localhost:41595";
   const COLLAGE_LINK_HASH = "#eagle-collage";
+  const COLLAGE_TAG = "Eagle 拼图";
   const TAG = "[Eagle媒体]";
   const DEBUG = false;
   const VIDEO_EXTS = ["mp4", "webm", "mov", "mkv", "m4v"];
@@ -56,7 +57,9 @@
   let CONFIRM_TIMEOUT_MS = 45000;
   let CONFIRM_INTERVAL_MS = 1500;
   // Delay between submissions to avoid flooding Eagle's download queue.
-  const SUBMIT_GAP_MS = 400;
+  const submissionGapMs = () => 350 + Math.floor(Math.random() * 151);
+  let submitTail = Promise.resolve(), queuedSubmissions = 0, nextSubmitAt = 0;
+  const MAX_SUBMIT_QUEUE = 16, SUBMIT_QUEUE_WAIT_MS = 15000;
 
   const DEFAULTS = {
     catchVideo: true,
@@ -75,6 +78,12 @@
     originalAndTranslation: true,
     // Panel appearance. Independent from the browser/X theme; default light.
     darkMode: false,
+    hidePromoted: false,
+    notificationMode: "both", // v3.6.x always requested both native and custom notices
+    actionLanguage: "zh-CN",
+    authorTag: false,
+    authorFolderEnabled: false,
+    authorRootId: "",
     nameTemplate: DEFAULT_TEMPLATE,
     lastFolderId: "",
     lastTags: "",
@@ -103,6 +112,17 @@
     } catch (e) {}
   }
 
+  function notificationMode() {
+    const mode = getCfg("notificationMode");
+    // No notification preference existed in the supported 3.6.x release.
+    // Missing/unknown values preserve the prior both-notices behavior.
+    if (mode === false) return "custom"; // legacy boolean treated as native disabled
+    return ["custom", "official", "both"].includes(mode) ? mode : "both";
+  }
+  function customNotice() { return notificationMode() !== "official"; }
+  function officialNotice() { return notificationMode() !== "custom"; }
+  function actionText(zh, en) { return getCfg("actionLanguage") === "en" ? en : zh; }
+
   // One-time migration: v3.0 appended [{status-id}] to the default template.
   // Upgrade only unchanged legacy defaults; never overwrite custom templates.
   (function migrateTemplate() {
@@ -124,6 +144,8 @@
   // Original tweet text captured from GraphQL responses, keyed by status id.
   // Used for {full-text} when X/Grok is displaying a translation in the DOM.
   const tweetOriginalById = new Map();
+  const postMediaById = new Map();
+  const postAuthorById = new Map();
 
   // Diagnostics for network harvesting (exposed via __eagleMedia.netStats()).
   const netStats = {
@@ -239,13 +261,98 @@
       .replace(/&#(\d+);/g, (m, n) => { try { return String.fromCodePoint(parseInt(n, 10)); } catch (e) { return m; } });
   }
 
+  function normalizePostText(text) {
+    return String(text || "").replace(/\r\n?/g, "\n").split("\n").map((line) => line.trimEnd()).join("\n").trim();
+  }
+
+  function cachePostRecord(map, id, value) {
+    map.delete(id); map.set(id, value);
+    while (map.size > MAX_TWEET_TEXT_CACHE) map.delete(map.keys().next().value);
+  }
+
+  function validHandle(value) {
+    const handle = String(value || "").replace(/^@/, "");
+    return /^[A-Za-z0-9_]{1,15}$/.test(handle) && !RESERVED_HANDLES.has(handle.toLowerCase()) ? handle : "";
+  }
+  function reliableNumericId(value) {
+    if (typeof value === "string" && /^\d+$/.test(value)) return value;
+    return Number.isSafeInteger(value) && value > 0 ? String(value) : "";
+  }
+
+  function canonicalPost(id, handle) {
+    id = reliableNumericId(id);
+    if (!id) return null;
+    const verified = postAuthorById.get(id)?.handle || validHandle(handle);
+    return { id, handle: verified, url: "https://x.com/" + (verified || "i/web") + "/status/" + id };
+  }
+  function mediaPermalink(href) {
+    const source = parseStatusHref(href);
+    if (!source) return null;
+    try {
+      const m = new URL(href, "https://x.com/").pathname.match(/\/(photo|video)\/(\d+)(?:\/|$)/);
+      const index = Number(m?.[2]);
+      return m && Number.isSafeInteger(index) && index > 0 ? { ...source, mediaKind: m[1], mediaIndex: index } : null;
+    }
+    catch (e) { return null; }
+  }
+  function mediaSourceRef(m, ownId) {
+    const linked = mediaPermalink(m?.expanded_url);
+    const explicit = reliableNumericId(m?.source_status_id_str) || reliableNumericId(m?.source_status_id);
+    const id = explicit || linked?.id;
+    if (!id || id === ownId) return null;
+    return { ...canonicalPost(id, linked?.id === id ? linked.handle : ""), mediaKind: linked?.id === id ? linked.mediaKind : "", mediaIndex: linked?.id === id ? linked.mediaIndex : 0 };
+  }
+
+  // Use media belonging to the *exact* post ID in a response X already loaded.
+  // A video thumbnail never counts as an original photo. No extra private X
+  // requests, token access, or guessed video CDN address is needed.
+  function harvestOwnedMedia(id, legacy) {
+    const extended = legacy.extended_entities?.media;
+    const list = Array.isArray(extended) && extended.length ? extended : legacy.entities?.media;
+    if (!Array.isArray(list) || !list.length) return;
+    const previous = postMediaById.get(id) || [];
+    const entries = [];
+    for (const m of list) {
+      if (!m || !["photo", "video", "animated_gif"].includes(m.type)) continue;
+      const poster = toOriginalImage(m.media_url_https || m.media_url || "") || "";
+      const mediaId = String(m.media_key || reliableNumericId(m.id_str) || reliableNumericId(m.id) || poster || "");
+      const oldEntry = previous.find((entry) => mediaId && entry.mediaId === mediaId);
+      const sourceStatus = mediaSourceRef(m, id) || oldEntry?.sourceStatus || null;
+      const ref = mediaPermalink(m.expanded_url);
+      const mediaKind = ref?.id === (sourceStatus?.id || id) ? ref.mediaKind : oldEntry?.mediaKind || "";
+      const mediaIndex = ref?.id === (sourceStatus?.id || id) ? ref.mediaIndex : oldEntry?.mediaIndex || 0;
+      if (m.type === "photo") {
+        if (poster) entries.push({ type: "image", url: poster, mediaId, sourceStatus, mediaKind, mediaIndex });
+        continue;
+      }
+      const variants = (m.video_info?.variants || []).filter((v) => v &&
+        /^https:\/\/video\.twimg\.com\//i.test(v.url || "") && isPlainMp4(v.url));
+      variants.sort((a,b) => Number(b.bitrate || b.bit_rate || 0) - Number(a.bitrate || a.bit_rate || 0) || qualityOf(b.url) - qualityOf(a.url));
+      const old = previous.find((entry) => mediaId && entry.mediaId === mediaId && entry.type === "video");
+      const best = variants[0];
+      const score = Number(best?.bitrate || best?.bit_rate || 0) || qualityOf(best?.url || "");
+      const keepOld = old?.url && (!best || old.score > score);
+      const url = keepOld ? old.url : best?.url || null;
+      entries.push({ type: "video", url, poster, mediaId, score: keepOld ? old.score : score, sourceStatus: sourceStatus || old?.sourceStatus || null, mediaKind, mediaIndex });
+    }
+    if (entries.length) {
+      entries.complete = Array.isArray(extended) && extended.length > 0 && entries.length === extended.length;
+      // A later partial response must not erase media already identified by a
+      // full response. Equal-size lists can safely add newly resolved variants.
+      if (previous.complete && (!entries.complete || previous.length > entries.length)) return;
+      if (!entries.complete && previous.length > entries.length) return;
+      cachePostRecord(postMediaById, id, entries);
+      if (previous.complete !== entries.complete || JSON.stringify(previous) !== JSON.stringify(entries)) scheduleSync();
+    }
+  }
+
   // Pull the original (untranslated) tweet text out of X GraphQL responses.
   // The DOM may show Grok's translation; GraphQL keeps the original full_text
   // (and note_tweet for long posts). Media t.co links are removed to match
   // what X displays in the tweet body.
   function harvestTweetTexts(text) {
     if (!text || typeof text !== "string" || text.length > MAX_PAYLOAD_CHARS) return;
-    if (text.indexOf('"full_text"') === -1) return;
+    if (!text.includes('"full_text"') && !text.includes('"extended_entities"')) return;
     let data;
     try { data = JSON.parse(text); } catch (e) { return; }
     const stack = [data];
@@ -254,10 +361,15 @@
       const node = stack.pop();
       if (!node || typeof node !== "object") continue;
       const legacy = node.legacy;
-      if (legacy && typeof legacy === "object" && typeof legacy.full_text === "string") {
-        const id = String(node.rest_id || legacy.id_str || "");
+      if (legacy && typeof legacy === "object" && (typeof legacy.full_text === "string" || legacy.extended_entities)) {
+        const id = reliableNumericId(node.rest_id) || reliableNumericId(legacy.id_str);
         if (id) {
-          let full = legacy.full_text;
+          harvestOwnedMedia(id, legacy);
+          const user = node.core?.user_results?.result;
+          const handle = validHandle(user?.core?.screen_name || user?.legacy?.screen_name);
+          const authorDisplay = normalizePostText(user?.core?.name || user?.legacy?.name);
+          if (handle) cachePostRecord(postAuthorById, id, { handle, display: authorDisplay || postAuthorById.get(id)?.display || "" });
+          let full = legacy.full_text || "";
           try {
             const noteText = node.note_tweet && node.note_tweet.note_tweet_results &&
               node.note_tweet.note_tweet_results.result && node.note_tweet.note_tweet_results.result.text;
@@ -273,7 +385,7 @@
           } catch (e) {}
           let display = decodeTextEntities(full);
           for (const u of mediaUrls) display = display.split(u).join("");
-          display = display.replace(/\s+/g, " ").trim();
+          display = normalizePostText(display);
           if (display) {
             tweetOriginalById.delete(id);
             tweetOriginalById.set(id, display);
@@ -491,6 +603,56 @@
     return out;
   }
 
+  // X labels paid placements "Ad" / "Promoted". Never infer advertising
+  // from the author's name, post text, a link, or an ordinary sponsored hashtag.
+  const AD_LABELS = new Set(["ad", "promoted", "广告", "廣告", "推广", "推廣", "広告", "werbung", "publicité", "publicidad", "anúncio", "광고"]);
+  const AD_MARK = '[data-testid="promotedIndicator"], [data-testid="promotedLabel"], [data-testid="adLabel"], [data-testid="advertisementLabel"], [data-promoted="true"], [data-ad="true"]';
+  function isPromotedArticle(article) {
+    if (!article) return false;
+    const ownId = getStatusInfo(article)?.id || "";
+    const ownedLabel = (n) => !isInQuotedTweet(n, article) && !isInForeignStatusCard(n, article, ownId) &&
+      !n.closest('[data-testid="tweetText"], [id$="-text"], [data-testid="User-Name"], [id$="-author"], a');
+    try {
+      if (article.matches(AD_MARK)) return true;
+      if (Array.from(article.querySelectorAll(AD_MARK)).some(ownedLabel)) return true;
+      for (const label of article.querySelectorAll('span,[aria-label]')) {
+        const text = String(label.getAttribute("aria-label") || label.textContent || "").trim().toLowerCase();
+        if (!AD_LABELS.has(text) || !ownedLabel(label)) continue;
+        // A parent's textContent may be exactly a linked display name such as
+        // "Ad". Only the actual own leaf badge is textual evidence.
+        if (label.childElementCount || label.querySelector('a,[data-testid="User-Name"],[id$="-author"],[data-testid="tweetText"],[id$="-text"]')) continue;
+        if (label.closest('[data-testid="placementTracking"], [data-testid="socialContext"]')) return true;
+        // Current timeline badge is near the post's overflow menu, not in its
+        // body. Require this structural corroboration for a plain text badge.
+        let n = label.parentElement;
+        for (let depth = 0; n && n !== article && depth < 3; depth++, n = n.parentElement) {
+          if (n.querySelector('[data-testid="caret"]') && !n.querySelector('[data-testid="tweetText"], [id$="-text"]')) return true;
+        }
+      }
+    } catch (e) {}
+    return false;
+  }
+  function promotedHost(article) {
+    const cell = article.closest('[data-testid="cellInnerDiv"]');
+    if (!cell) return article;
+    const top = new Set(Array.from(cell.querySelectorAll('article,[role="article"]')).map(postRoot).filter((r) => r && !isNestedPostRoot(r)));
+    return top.size === 1 ? cell : article;
+  }
+  function applyPromotedVisibility(article) {
+    if (!getCfg("hidePromoted")) { article.closest(".eagle-promoted-hidden")?.classList.remove("eagle-promoted-hidden"); return false; }
+    const host = promotedHost(article);
+    const hidden = isPromotedArticle(article);
+    const cell = article.closest('[data-testid="cellInnerDiv"]');
+    if (cell && cell !== host) cell.classList.remove("eagle-promoted-hidden");
+    host.classList.toggle("eagle-promoted-hidden", hidden);
+    if (host !== article) article.classList.remove("eagle-promoted-hidden");
+    return hidden;
+  }
+  function refreshPromotedVisibility() {
+    for (const node of document.querySelectorAll(".eagle-promoted-hidden")) node.classList.remove("eagle-promoted-hidden");
+    injectAll();
+  }
+
   // Show an independent save button inside recognized quote cards.
   function quoteAllowed() {
     return !!getCfg("catchQuoteImage");
@@ -512,17 +674,21 @@
     "settings", "compose", "bookmarks", "communities", "premium", "lists",
   ]);
   const QUOTE_CARD_MARK = '[role="link"]:not(a), [data-href*="/status/"], [data-testid="quoteTweet"]';
-  const MEDIA_NODE_SEL = 'video, img[src*="pbs.twimg.com/media/"], img[src*="pbs.twimg.com/card_img/"]';
+  const VIDEO_POSTER_SEL = 'img[src*="pbs.twimg.com/ext_tw_video_thumb/"], img[src*="pbs.twimg.com/amplify_video_thumb/"], img[src*="pbs.twimg.com/tweet_video_thumb/"]';
+  const VIDEO_UI_SEL = '[data-testid="videoPlayer"], [data-testid="videoComponent"], [data-testid="playButton"], [aria-label="Play video" i]';
+  const MEDIA_NODE_SEL = 'video, img[src*="pbs.twimg.com/media/"], img[src*="pbs.twimg.com/card_img/"], ' + VIDEO_POSTER_SEL + ', ' + VIDEO_UI_SEL;
   const POST_BODY_SEL = '[data-testid="User-Name"], [id$="-author"], [data-testid="tweetText"], [id$="-text"]';
   const quoteScopeStatus = new WeakMap();
   const quoteScopesByContainer = new WeakMap();
 
   function parseStatusHref(href) {
     if (!href) return null;
-    const m = String(href).match(/\/([^/?#]+)\/status\/(\d+)(?:[/?#]|$)/);
-    if (!m) return null;
-    const handle = RESERVED_HANDLES.has(m[1].toLowerCase()) ? "" : m[1];
-    return { id: m[2], handle: handle };
+    try {
+      const url = new URL(String(href), "https://x.com/");
+      if (!/^https?:$/.test(url.protocol) || !/^(?:www\.)?(?:x|twitter|fixupx|fxtwitter|vxtwitter)\.com$/i.test(url.hostname)) return null;
+      const m = url.pathname.match(/^\/(?:i\/web\/status|i\/status|([A-Za-z0-9_]{1,15})\/status(?:es)?)\/(\d+)(?:\/|$)/);
+      return m ? { id: m[2], handle: validHandle(m[1]) } : null;
+    } catch (e) { return null; }
   }
 
   function ownAuthorHandle(article) {
@@ -632,6 +798,12 @@
       if (isInQuotedTweet(a, container)) continue;
       const s = parseStatusHref(a.getAttribute("href"));
       if (!s || s.id === ownId) continue;
+      if (mediaPermalink(a.getAttribute("href"))) {
+        // Inline "from @" media links to an original photo; it is not a
+        // quoted post unless a separate card actually owns post content.
+        const card = a.closest('[data-testid="quoteTweet"], [role="link"]:not(a)');
+        if (!card || card === container || !hasPostBody(card)) continue;
+      }
       let boundary = a.closest(QUOTE_CARD_MARK);
       if (boundary && (boundary === container || !container.contains(boundary))) boundary = null;
       let region = boundary;
@@ -659,6 +831,7 @@
       if (Array.from(scopes.keys()).some((root) => root !== node && node.contains(root))) continue;
       const status = cardStatus(node, ownId);
       if (status && status.id === ownId) continue;
+      if (mediaPermalink(node.getAttribute("data-href") || node.getAttribute("href")) && !hasPostBody(node)) continue;
       if (!status) {
         const nestedBody = deepestNestedMediaBody(node);
         if (nestedBody) {
@@ -713,12 +886,7 @@
     if (!article) return null;
     const finish = (s) => {
       if (!s || !s.id) return null;
-      const handle = s.handle || "";
-      return {
-        id: s.id,
-        handle: handle,
-        url: "https://x.com/" + (handle || "i/web") + "/status/" + s.id,
-      };
+      return canonicalPost(s.id, s.handle);
     };
     try {
       if (quoteScopeStatus.has(article)) {
@@ -785,7 +953,7 @@
       } catch (e) {}
     }
     if (!node) node = ownQuery(article, '[id$="-text"]');
-    return node && node.textContent ? node.textContent.trim() : "";
+    return node ? normalizePostText(node.innerText || node.textContent) : "";
   }
 
   // X/Grok marks a translated post with a "Show original" control. The DOM
@@ -813,14 +981,43 @@
   // (the text X is currently showing) to any note typed in the panel. When
   // disabled / not translated, keep the previous behaviour (user note wins,
   // otherwise the displayed tweet text).
-  function annotationTextOf(article, userNote) {
-    const note = String(userNote || "").trim();
-    const auto = (getCfg("originalAndTranslation") && article && isOfficiallyTranslated(article))
-      ? (tweetTextOf(article) || "") : "";
-    if (note && auto) return note + "\n\n" + auto;
-    if (auto) return auto;
-    if (note) return note;
-    return article ? tweetTextOf(article) : "";
+  function annotationTextOf(article, userNote, sourceStatus = null) {
+    const note = normalizePostText(userNote);
+    if (!article) return note;
+    const reference = getStatusInfo(article);
+    const status = sourceStatus || reference;
+    const author = authorProfileFor(article, status);
+    const header = author.display && author.handle && author.display !== author.handle ? author.display + " (@" + author.handle + ")" : author.handle ? "@" + author.handle : author.display;
+    const dom = tweetTextOf(article);
+    if (sourceStatus && sourceStatus.id !== reference?.id) {
+      const sourceText = originalTweetText(null, sourceStatus.id);
+      const referenceText = dom ? actionText("引用此素材的帖子：", "Referencing post:") + "\n" + (reference?.url ? reference.url + "\n" : "") + dom : "";
+      return [header, sourceText, referenceText, note].filter(Boolean).join("\n\n");
+    }
+    const translated = !!getCfg("originalAndTranslation") && isOfficiallyTranslated(article);
+    const original = translated ? originalTweetText(article, status?.id) : "";
+    const body = original && dom && original !== dom ? original + "\n\n" + actionText("翻译：", "Translation:") + "\n" + dom : original || dom;
+    return [header, body, note].filter(Boolean).join("\n\n");
+  }
+
+  function authorProfileFor(article, status = getStatusInfo(article)) {
+    const cached = status?.id && postAuthorById.get(status.id);
+    let handle = cached?.handle || validHandle(status?.handle);
+    let display = cached?.display || "";
+    if (status?.id && getStatusInfo(article)?.id !== status.id) return { handle, display: display || handle };
+    try {
+      const box = ownQuery(article, '[data-testid="User-Name"], [id$="-author"]');
+      if (box) {
+        const profileLinks = Array.from(box.querySelectorAll('a[href^="/"]')).map((link) => ({ link, handle: validHandle((link.getAttribute("href") || "").match(/^\/([A-Za-z0-9_]+)$/)?.[1]) })).filter((x) => x.handle);
+        if (!handle) handle = profileLinks[0]?.handle || "";
+        if (!display) {
+          const nameLink = profileLinks.find((x) => x.handle.toLowerCase() === handle.toLowerCase() && normalizePostText(x.link.textContent) && !normalizePostText(x.link.textContent).startsWith("@"));
+          display = normalizePostText(nameLink?.link.textContent || box.querySelector('div[dir="auto"]')?.textContent || "");
+          if (display === "@" + handle) display = "";
+        }
+      }
+    } catch (e) {}
+    return { handle, display: display || handle };
   }
 
   /* Derive a GIF's mp4 URL directly from its poster.
@@ -879,15 +1076,64 @@
     return uniq(out);
   }
 
+  function attributedTarget(article, target, ownId) {
+    const key = mediaKey(target.url);
+    const known = (postMediaById.get(ownId) || []).find((entry) => entry.url && mediaKey(entry.url) === key);
+    const source = target.sourceStatus || known?.sourceStatus;
+    if (source) return { ...target, sourceStatus: { ...source, ...canonicalPost(source.id, source.handle) }, mediaKind: known?.mediaKind || source.mediaKind, mediaIndex: known?.mediaIndex || source.mediaIndex };
+    if (known?.mediaKind && known?.mediaIndex) return { ...target, mediaKind: known.mediaKind, mediaIndex: known.mediaIndex };
+    try {
+      for (const node of article.querySelectorAll('img,video')) {
+        if (isInQuotedTweet(node, article) || isInForeignStatusCard(node, article, ownId)) continue;
+        const raw = node.currentSrc || node.getAttribute("src") || node.getAttribute("poster") || "";
+        if (!key || mediaKey(raw) !== key) continue;
+        const link = node.closest('a[href*="/status/"]');
+        const original = mediaPermalink(link?.getAttribute("href"));
+        if (original && original.id !== ownId) return { ...target, sourceStatus: { ...original, ...canonicalPost(original.id, original.handle) } };
+        if (original?.id === ownId) return { ...target, mediaKind: original.mediaKind, mediaIndex: original.mediaIndex };
+        // A structurally adjacent, explicitly labeled attribution can alert
+        // us to incomplete source metadata; it cannot establish a post ID.
+        const mediaBox = node.closest('[data-testid="tweetPhoto"], [data-testid="videoPlayer"]') || link;
+        if (mediaBox) {
+          const region = mediaBox.parentElement;
+          if (region && region !== article && !region.querySelector('[data-testid="tweetText"], [id$="-text"], [data-testid="User-Name"], [id$="-author"]')) {
+            for (const author of region.querySelectorAll('a[href^="/"]')) {
+              const h = validHandle((author.getAttribute("href") || "").match(/^\/([A-Za-z0-9_]+)$/)?.[1]);
+              const label = String(author.parentElement?.textContent || "").replace(/\s+/g, " ").trim();
+              if (h && h.toLowerCase() !== getStatusInfo(article)?.handle?.toLowerCase() && /^(?:from|来自|來自)\s*@?[A-Za-z0-9_]{1,15}$/i.test(label)) return { ...target, attributionPending: true };
+            }
+          }
+        }
+      }
+    } catch (e) {}
+    return target;
+  }
+
   /* Current media state for a post:
      targets = resolved items ready for Eagle;
      pending = unresolved videos that still show a waiting button;
      hasMedia = whether a button should appear under catchVideo/catchImage. */
   function collectMedia(article) {
     const targets = [];
-    let pending = 0;
+    let pending = 0, pendingSource = 0;
     if (!article) return { targets: targets, pending: 0, hasMedia: false };
     const ownId = (getStatusInfo(article) || {}).id || "";
+    const quote = quoteScopeStatus.has(article);
+    const owned = (node) => !isInQuotedTweet(node, article) && !isInForeignStatusCard(node, article, ownId);
+    const known = quote && postMediaById.get(ownId);
+    if (known?.length && known.complete) {
+      const seen = new Set();
+      for (const entry of known) {
+        if (entry.type === "video" && !getCfg("catchVideo") || entry.type === "image" && !getCfg("catchImage")) continue;
+        if (!entry.url) { if (entry.type === "video") pending++; continue; }
+        const key = entry.type + ":" + entry.url;
+        if (!seen.has(key)) { seen.add(key); targets.push({ type: entry.type, url: entry.url, poster: entry.poster || "", sourceStatus: entry.sourceStatus || undefined, mediaKind: entry.mediaKind, mediaIndex: entry.mediaIndex }); }
+      }
+      return { targets, pending, hasMedia: targets.length > 0 || pending > 0 };
+    }
+    // Quote cards often render only a video poster and play icon. Without
+    // exact post metadata, do not submit that cached thumbnail as a photo.
+    const quoteVideoHint = quote && Array.from(article.querySelectorAll('video, ' + VIDEO_POSTER_SEL + ', ' + VIDEO_UI_SEL)).some(owned);
     if (getCfg("catchVideo")) {
       const unresolvedKeys = new Set();
       try {
@@ -908,8 +1154,19 @@
           }
         }
       } catch (e) {}
+      if (quoteVideoHint && !targets.some((t) => t.type === "video") && !pending) {
+        for (const img of article.querySelectorAll(VIDEO_POSTER_SEL)) {
+          if (!owned(img)) continue;
+          const poster = img.currentSrc || img.getAttribute("src") || "";
+          const id = mediaIdOf(poster);
+          const url = id && mediaIdToUrl.get(id);
+          if (url) targets.push({ type: "video", url, poster });
+          else pending++;
+        }
+        if (!targets.length && !pending) pending = 1;
+      }
     }
-    if (getCfg("catchImage")) {
+    if (getCfg("catchImage") && !quoteVideoHint) {
       for (const u of imagesIn(article, ownId)) targets.push({ type: "image", url: u });
     }
     const seen = new Set();
@@ -918,9 +1175,11 @@
       const k = t.type + ":" + t.url;
       if (seen.has(k)) continue;
       seen.add(k);
-      out.push(t);
+      const ownedTarget = attributedTarget(article, t, ownId);
+      if (ownedTarget.attributionPending) { pending++; pendingSource++; continue; }
+      out.push(ownedTarget);
     }
-    return { targets: out, pending: pending, hasMedia: out.length > 0 || pending > 0 };
+    return { targets: out, pending: pending, pendingSource, hasMedia: out.length > 0 || pending > 0 };
   }
 
   function collectTargets(article) {
@@ -969,6 +1228,45 @@
 
   /* =========================== 3. Eagle API =========================== */
 
+  let eaglePostBlockedUntil = 0;
+  let eagleReadBlockedUntil = 0;
+  let mediaBlockedUntil = 0;
+  function retryAfterMs(headers) {
+    const match = String(headers || "").match(/^retry-after\s*:\s*(.+)$/im);
+    const value = match?.[1]?.trim();
+    if (!value) return 30000;
+    if (/^\d+(?:\.\d+)?$/.test(value)) return Math.max(1000, Number(value) * 1000);
+    const until = Date.parse(value);
+    return Number.isFinite(until) ? Math.max(1000, until - Date.now()) : 30000;
+  }
+  function rateLimitError(service, until) {
+    const error = new Error(service + " 限流（429），请在约 " + Math.max(1, Math.ceil((until - Date.now()) / 1000)) + " 秒后重试");
+    error.rateLimited = true;
+    return error;
+  }
+  // One tab-wide queue. Separate simultaneous one-item clicks and collage
+  // submissions must share the same normal pacing/cooldown as a batch.
+  function paceSubmission(task) {
+    if (queuedSubmissions >= MAX_SUBMIT_QUEUE) return Promise.reject(new Error("Eagle 提交队列已满，请稍后重试"));
+    queuedSubmissions++;
+    let cancelled = false, waitTimer;
+    const timeout = new Promise((_, reject) => {
+      waitTimer = setTimeout(() => { cancelled = true; reject(new Error("Eagle 排队超时，本项未提交")); }, SUBMIT_QUEUE_WAIT_MS);
+    });
+    const work = submitTail.catch(() => {}).then(async () => {
+      if (cancelled) throw new Error("Eagle 排队超时，本项未提交");
+      const wait = nextSubmitAt - Date.now();
+      if (wait > 0) await sleep(wait);
+      if (cancelled) throw new Error("Eagle 排队超时，本项未提交");
+      if (Date.now() < eaglePostBlockedUntil) throw rateLimitError("Eagle", eaglePostBlockedUntil);
+      clearTimeout(waitTimer); // admitted; the actual HTTP request has its own timeout
+      try { return await task(); }
+      finally { nextSubmitAt = Date.now() + submissionGapMs(); }
+    }).finally(() => { clearTimeout(waitTimer); queuedSubmissions--; });
+    submitTail = work.catch(() => {});
+    return Promise.race([work, timeout]);
+  }
+
   function gm(method, url, opts) {
     return new Promise((resolve, reject) => {
       if (typeof GM_xmlhttpRequest !== "function") return reject(new Error("no GM_xmlhttpRequest"));
@@ -985,49 +1283,62 @@
   }
 
   async function apiGet(path, timeout) {
+    if (Date.now() < eagleReadBlockedUntil) throw rateLimitError("Eagle", eagleReadBlockedUntil);
     const url = EAGLE_API + path;
     if (typeof GM_xmlhttpRequest === "function") {
       const r = await gm("GET", url, { headers: { Accept: "application/json" }, timeout });
       if (r.status >= 200 && r.status < 300) {
         try { return JSON.parse(r.responseText); } catch (e) { return null; }
       }
+      if (r.status === 429) { eagleReadBlockedUntil = Date.now() + retryAfterMs(r.responseHeaders); throw rateLimitError("Eagle", eagleReadBlockedUntil); }
       throw new Error("HTTP " + r.status);
     }
     const res = await fetch(url, { headers: { Accept: "application/json" }, signal: timeout ? AbortSignal.timeout(timeout) : undefined });
+    if (res.status === 429) { eagleReadBlockedUntil = Date.now() + retryAfterMs("Retry-After: " + (res.headers.get("Retry-After") || "")); throw rateLimitError("Eagle", eagleReadBlockedUntil); }
+    if (!res.ok) throw new Error("Eagle 返回 HTTP " + res.status);
     return res.json();
   }
 
   async function apiPost(path, obj) {
+    if (Date.now() < eaglePostBlockedUntil) throw rateLimitError("Eagle", eaglePostBlockedUntil);
     const url = EAGLE_API + path;
     const body = JSON.stringify(obj);
     if (typeof GM_xmlhttpRequest === "function") {
       const r = await gm("POST", url, { headers: { "Content-Type": "application/json" }, data: body });
       if (r.status >= 200 && r.status < 300) {
-        try { return JSON.parse(r.responseText); } catch (e) { return { status: "success" }; }
+        try { return JSON.parse(r.responseText); } catch (e) { throw new Error("Eagle 响应格式无法识别"); }
       }
+      if (r.status === 429) { eaglePostBlockedUntil = Date.now() + retryAfterMs(r.responseHeaders); throw rateLimitError("Eagle", eaglePostBlockedUntil); }
       throw new Error("Eagle 返回 HTTP " + r.status + " " + String(r.responseText || "").slice(0, 160));
     }
     const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body });
+    if (res.status === 429) { eaglePostBlockedUntil = Date.now() + retryAfterMs("Retry-After: " + (res.headers.get("Retry-After") || "")); throw rateLimitError("Eagle", eaglePostBlockedUntil); }
+    if (!res.ok) throw new Error("Eagle 返回 HTTP " + res.status);
     return res.json();
   }
 
-  function saveToEagle(url, name, extra, article) {
+  async function saveToEagle(url, name, extra, article) {
     const art = article || null;
-    const status = art ? getStatusInfo(art) : null;
-    const website = status?.url ? status.url + (extra?.collage ? COLLAGE_LINK_HASH : "") : "";
+    extra = await prepareSaveExtra(extra, art);
+    const status = extra?.mediaSource || (art ? getStatusInfo(art) : null);
+    const website = mediaWebsite(status, extra?.mediaTarget, extra?.collage);
     // Keep Eagle's native download notification; the in-page preview is only an
     // immediate cached cue and must not replace the user's native feedback.
-    const payload = { url: url, name: name, notification: true };
+    const payload = { url: url, name: name, notification: officialNotice() };
     if (website) payload.website = website;
     else log("来源链接缺失：未识别到当前帖子的状态链接");
     if (extra && extra.folderId) payload.folderId = extra.folderId;
-    if (extra && extra.tags && extra.tags.length) payload.tags = extra.tags;
+    const tags = [...(Array.isArray(extra?.tags) ? extra.tags : [])];
+    if (extra?.collage) tags.push(COLLAGE_TAG); // keep the canonical source URL, distinguish derived images by a tag
+    const author = art && authorProfileFor(art, status);
+    if (getCfg("authorTag") && author?.handle) tags.push("@" + author.handle.toLowerCase());
+    if (tags.length) payload.tags = uniq(tags);
     // The category panel prefills the note with the auto text (the Grok
     // translation when active) and lets the user edit it, so its value is
     // final. Direct clicks have no panel and use the automatic note.
     let annotation = "";
     if (extra && typeof extra.annotation === "string") annotation = extra.annotation;
-    else if (art) annotation = annotationTextOf(art, "");
+    else if (art) annotation = [annotationTextOf(art, "", extra?.mediaSource), derivedSourcesNote(extra?.derivedSources)].filter(Boolean).join("\n\n");
     if (annotation) payload.annotation = annotation;
     return apiPost("/api/item/addFromURL", payload);
   }
@@ -1056,28 +1367,9 @@
     }
     try {
       if (article) {
-        // First look for a handle in the author block; fall back to the first
-        // plain /handle link that belongs to this tweet (not its quoted tweet).
-        let fromName = "";
-        const nameEl = ownQuery(article, '[data-testid="User-Name"]');
-        const authorBox = nameEl || ownQuery(article, '[id$="-author"]');
-        if (authorBox) {
-          for (const a of authorBox.querySelectorAll('a[href^="/"]')) {
-            if (isInQuotedTweet(a, article)) continue;
-            const h = a.getAttribute("href") || "";
-            const m = h.match(/^\/([A-Za-z0-9_]+)$/);
-            if (m && !RESERVED_HANDLES.has(m[1].toLowerCase())) { fromName = m[1]; break; }
-          }
-        }
-        if (!fromName) {
-          for (const a of article.querySelectorAll('a[href^="/"]')) {
-            if (isInQuotedTweet(a, article)) continue;
-            const h = a.getAttribute("href") || "";
-            const m = h.match(/^\/([A-Za-z0-9_]+)$/);
-            if (m && !RESERVED_HANDLES.has(m[1].toLowerCase())) { fromName = m[1]; break; }
-          }
-        }
-        if (fromName) meta["user-id"] = fromName;
+        const author = authorProfileFor(article, status);
+        meta["user-id"] = author.handle;
+        meta["user-name"] = author.display;
 
         const timeEl = ownQuery(article, "time[datetime]");
         if (timeEl) meta["date-time"] = fmtDateTime(new Date(timeEl.getAttribute("datetime")));
@@ -1087,20 +1379,6 @@
         const origText = (getCfg("originalAndTranslation") && isOfficiallyTranslated(article))
           ? originalTweetText(article, meta["status-id"]) : "";
         meta["full-text"] = origText || domText;
-        if (authorBox && authorBox.textContent) {
-          let s = "";
-          try {
-            const nameNode = authorBox.querySelector('div[dir="auto"]');
-            if (nameNode && nameNode.textContent) s = nameNode.textContent.trim();
-          } catch (e) {}
-          if (!s) s = authorBox.textContent.trim();
-          if (meta["user-id"]) {
-            const uid = meta["user-id"].replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-            s = s.replace(new RegExp("\\s*@" + uid + "[\\s\\S]*$"), "").trim();
-          }
-          s = s.replace(/^[·\s]+/, "");
-          meta["user-name"] = s;
-        }
       }
     } catch (e) {}
 
@@ -1115,8 +1393,7 @@
             if (id) return id;
           }
         } catch (e) {}
-        const vals = Array.from(mediaIdToUrl.keys()).filter(Boolean);
-        return vals.length ? vals[vals.length - 1] : "";
+        return mediaIdOf(mediaUrl) || imgKeyOf(mediaUrl) || "";
       })();
       meta["status-id"] = mid || "";
     }
@@ -1131,7 +1408,7 @@
       } catch (e) {}
     }
 
-    if (!meta["full-text"]) {
+    if (!meta["full-text"] && !quoteScopeStatus.has(article) && status?.id && parseStatusHref(location.href)?.id === status.id) {
       let s = (document.title || "").replace(/\s*[/|]\s*X\s*$/, "").replace(/^\(\d+\)\s*/, "");
       if (meta["user-id"]) s = s.replace(new RegExp("^@?" + meta["user-id"] + "\\s*"), "");
       meta["full-text"] = s.replace(/^\([^)]*\)\s*/, "").trim();
@@ -1155,8 +1432,17 @@
     return out || "twitter media";
   }
 
-  function buildName(article, mediaUrl) {
-    return renderTemplate(getCfg("nameTemplate") || DEFAULT_TEMPLATE, metaForArticle(article, mediaUrl));
+  function buildName(article, mediaUrl, sourceStatus = null) {
+    const meta = metaForArticle(article, mediaUrl);
+    if (sourceStatus && sourceStatus.id !== getStatusInfo(article)?.id) {
+      const sourceAuthor = authorProfileFor(article, sourceStatus);
+      meta["user-name"] = sourceAuthor.display;
+      meta["user-id"] = sourceAuthor.handle;
+      meta["status-id"] = sourceStatus.id;
+      meta["date-time"] = "";
+      meta["full-text"] = originalTweetText(null, sourceStatus.id) || meta["file-name"] || sourceStatus.id;
+    }
+    return renderTemplate(getCfg("nameTemplate") || DEFAULT_TEMPLATE, meta);
   }
 
   // Add name-01, name-02 suffixes when a post has multiple media.
@@ -1177,6 +1463,79 @@
   /* =========================== 5. Dedupe & saving =========================== */
 
   const savedIds = new Set();
+  let assetReceipts = null;
+  const MAX_ASSET_RECEIPTS = 2000;
+  function receiptMap() {
+    if (!assetReceipts) {
+      const saved = getCfg("assetReceipts");
+      assetReceipts = new Map(Array.isArray(saved) ? saved.filter((r) => Array.isArray(r) && r.length === 2 && typeof r[0] === "string" && r[1]?.itemId).slice(-MAX_ASSET_RECEIPTS) : []);
+    }
+    return assetReceipts;
+  }
+  function rememberAssetReceipt(entry, it, fallbackStatus) {
+    if (!it?.id || entry.collage) return;
+    const key = entry.mediaKey || mediaKey(entry.url);
+    const sid = entry.sourceStatusId || fallbackStatus;
+    if (!key || !sid || statusIdOfUrl(it.url) !== sid || itemMediaType(it) !== entry.type) return;
+    const map = receiptMap();
+    map.delete(key); map.set(key, { itemId: String(it.id), sourceStatusId: sid, type: entry.type, bindingVersion: 2, libraryIdentity: library.identity || null, sessionEpoch: library.identity ? null : library.receiptEpoch });
+    while (map.size > MAX_ASSET_RECEIPTS) map.delete(map.keys().next().value);
+    setCfg("assetReceipts", Array.from(map.entries()));
+  }
+  function sourceHasUniqueAsset(target, sourceId) {
+    const all = postMediaById.get(sourceId);
+    if (!all?.complete) return false; // legacy entities may expose only the first image
+    const entries = all.filter((entry) => entry.type === target.type);
+    return entries.length === 1 && !!entries[0].url && mediaKey(entries[0].url) === mediaKey(target.url);
+  }
+  function targetOrdinal(target, sid) {
+    const kind = target.sourceStatus?.mediaKind || target.sourceMediaKind || target.mediaKind;
+    const index = target.sourceStatus?.mediaIndex || target.sourceMediaIndex || target.mediaIndex;
+    if (["photo", "video"].includes(kind) && Number.isSafeInteger(index) && index > 0) return { kind, index };
+    const own = (postMediaById.get(sid) || []).find((entry) => entry.url && mediaKey(entry.url) === mediaKey(target.url));
+    return ["photo", "video"].includes(own?.mediaKind) && Number.isSafeInteger(own.mediaIndex) && own.mediaIndex > 0 ? { kind: own.mediaKind, index: own.mediaIndex } : null;
+  }
+  // The Eagle source link opens the exact original asset, not just its tweet.
+  // Keep the canonical post URL separately for author/annotation and collage.
+  function mediaWebsite(status, target, collage) {
+    const base = status?.url || "";
+    if (!base || !target || collage) return base;
+    const ordinal = targetOrdinal(target, status.id);
+    return ordinal ? base + "/" + ordinal.kind + "/" + ordinal.index : base;
+  }
+  function ordinalCompatible(target, item, sid) {
+    const ref = mediaPermalink(item.url);
+    if (!ref || ref.id !== sid) return true;
+    const ordinal = targetOrdinal(target, sid);
+    if (ordinal) return ordinal.kind === ref.mediaKind && ordinal.index === ref.mediaIndex;
+    const kind = target.type === "image" ? "photo" : "video";
+    return ref.mediaKind === kind && ref.mediaIndex === 1 && (target.sourceUnique || sourceHasUniqueAsset(target, sid));
+  }
+  function exactAssetReceipt(target, fallbackStatus) {
+    const key = mediaKey(target.url);
+    if (!key) return null;
+    const direct = library.mediaItems.get(key);
+    if (direct && itemMediaType(direct) === target.type && !isCollageItem(direct)) return direct;
+    const sid = target.sourceStatus?.id || target.sourceStatusId || fallbackStatus;
+    if (!sid) return null;
+    const record = receiptMap().get(key);
+    const sameLibrary = library.identity ? record?.libraryIdentity === library.identity : record?.sessionEpoch === library.receiptEpoch;
+    const verified = sameLibrary && record?.bindingVersion === 2 && record.sourceStatusId === sid && record.type === target.type && library.items.get(record.itemId);
+    if (verified && statusIdOfUrl(verified.url) === sid && itemMediaType(verified) === target.type && !isCollageItem(verified) && ordinalCompatible(target, verified, sid)) return verified;
+    const { kind: mediaKind, index: mediaIndex } = targetOrdinal(target, sid) || {};
+    if (mediaKind && mediaIndex) {
+      const ordinal = Array.from(library.status.get(sid)?.values() || []).find((it) => {
+        const ref = mediaPermalink(it.url);
+        return ref?.id === sid && ref.mediaKind === mediaKind && ref.mediaIndex === mediaIndex && itemMediaType(it) === target.type && !isCollageItem(it);
+      });
+      if (ordinal) return ordinal;
+    }
+    // Only when the original post's own loaded media list proves exactly one
+    // asset of this type may an older renamed original-post save stand in for
+    // the asset ID. A multi-image post's membership alone never proves which.
+    if (sourceHasUniqueAsset(target, sid)) return Array.from(library.status.get(sid)?.values() || []).find((it) => itemMediaType(it) === target.type && !isCollageItem(it) && ordinalCompatible(target, it, sid)) || null;
+    return null;
+  }
   const library = {
     loaded: false,
     loading: null,
@@ -1190,6 +1549,13 @@
     hasMore: false,
     loadingMore: null,
     hydrateTimer: null,
+    identity: undefined,     // exact path from the currently open library (V2)
+    epoch: 0,
+    receiptEpoch: String(Date.now()) + ":" + Math.random(),
+    recentKeys: new Set(),
+    recentValid: false,
+    identityProbe: null,
+    identityMode: "auto",
   };
 
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -1203,9 +1569,11 @@
   }
 
   function statusIdOfUrl(u) {
-    if (!u) return null;
-    const m = String(u).match(/\/(?:status|statuses)\/(\d+)(?:[/?#]|$)/);
-    return m ? m[1] : null;
+    return parseStatusHref(u)?.id || null;
+  }
+
+  function isCollageItem(it) {
+    return !!it?.collage || String(it?.url || "").endsWith(COLLAGE_LINK_HASH) || (Array.isArray(it?.tags) && it.tags.includes(COLLAGE_TAG));
   }
 
   // Eagle stores `website` in item.url (not the media URL), so:
@@ -1222,13 +1590,80 @@
     return [nameKey || "", String((it && it.url) || ""), String((it && it.size) || ""), String((it && it.btime) || "")].join("|");
   }
 
+  function forgetItem(key) {
+    const old = library.items.get(key);
+    if (!old) return;
+    library.items.delete(key);
+    const name = normalizeNameKey(old.name), asset = mediaKey(old.url), sid = statusIdOfUrl(old.url);
+    if (library.nameItems.get(name) === old) library.nameItems.delete(name);
+    if (library.mediaItems.get(asset) === old) library.mediaItems.delete(asset);
+    const group = sid && library.status.get(sid);
+    if (group) { group.delete(key); if (!group.size) library.status.delete(sid); }
+  }
+
+  function invalidateLibraryIndex() {
+    library.epoch++;
+    library.receiptEpoch = String(Date.now()) + ":" + Math.random();
+    library.loaded = false; library.nextPage = 0; library.hasMore = false;
+    library.recentKeys.clear(); library.recentValid = false; savedIds.clear();
+    library.items.clear(); library.mediaItems.clear(); library.nameItems.clear(); library.status.clear();
+    foldersCache = null; tagsCache = null;
+    // Pending requests were accepted against a previous library. Never claim a
+    // later item in the new library as their receipt, nor keep its buttons busy.
+    for (const group of Array.from(pendingSaveGroups)) {
+      pendingSaveGroups.delete(group); clearTimeout(group.timeout);
+      try { group.onTimeout?.(); } catch (e) {}
+    }
+    pendingClaimedItemKeys.clear();
+    scheduleButtonSync();
+  }
+
+  async function ensureCurrentLibrary() {
+    if (library.identityProbe) return library.identityProbe;
+    const probe = (async () => {
+      let path = null;
+      if (library.identityMode !== "legacy" && library.identityMode !== "none") {
+        try {
+          const r = await apiGet("/api/v2/library/info", 1500);
+          if (r?.status === "success" && typeof r.data?.path === "string" && r.data.path.trim()) { path = r.data.path; library.identityMode = "v2"; }
+          else library.identityMode = "legacy";
+        } catch (error) { if (/HTTP\s+(?:404|405)/i.test(String(error?.message))) library.identityMode = "legacy"; }
+      }
+      if (!path && (library.identityMode === "auto" || library.identityMode === "legacy")) {
+        try {
+          const r = await apiGet("/api/library/info", 1500);
+          if (r?.status === "success" && typeof r.data?.path === "string" && r.data.path.trim()) { path = r.data.path; library.identityMode = "legacy"; }
+          else if (r?.status === "success") library.identityMode = "none";
+        } catch (error) { if (/HTTP\s+(?:404|405)/i.test(String(error?.message))) library.identityMode = "none"; }
+      }
+      if (library.identity !== undefined && library.identity !== path) invalidateLibraryIndex();
+      library.identity = path;
+      return path;
+    })();
+    library.identityProbe = probe;
+    try { return await probe; } finally { if (library.identityProbe === probe) library.identityProbe = null; }
+  }
+
+  function indexRecentPage(arr) {
+    const keys = new Set(arr.filter((it) => it && !it.isDeleted).map((it) => itemKeyOf(it, normalizeNameKey(it.name))));
+    // V1 has no reliable library path. Non-overlapping recent inventories (or
+    // an empty current library) are sufficient reason to discard old state,
+    // not proof of shared identity. Older candidates are verified on click.
+    if (!library.identity && library.items.size && (!keys.size || (library.recentKeys.size && !Array.from(keys).some((key) => library.recentKeys.has(key))))) invalidateLibraryIndex();
+    library.recentKeys = keys;
+    library.recentValid = true;
+    for (const it of arr) { try { indexItem(it); } catch (e) {} }
+  }
+
   function indexItem(it) {
     if (!it) return null;
     const nm = normalizeNameKey(it.name);
     const key = itemKeyOf(it, nm);
+    if (library.items.has(key)) forgetItem(key);
+    if (it.isDeleted) return null;
     // Keep only the fields needed for exact membership checks and opening.
     // Full Eagle records (annotations, paths, sizes, etc.) stay out of RAM.
-    const rec = { id: it.id, name: it.name || "", url: it.url || "", ext: it.ext || "" };
+    const rec = { id: it.id, name: it.name || "", url: it.url || "", ext: it.ext || "", collage: isCollageItem(it) };
     library.items.set(key, rec);
     if (nm) library.nameItems.set(nm, rec);
     const mk = mediaKey(rec.url);
@@ -1256,11 +1691,14 @@
     if (library.loading) return library.loading;
     library.loading = (async () => {
       try {
+        await ensureCurrentLibrary();
+        const epoch = library.epoch;
         const limit = 1000;
         // First page gives fast first paint. Remaining pages hydrate on idle
         // callbacks to a complete lightweight index; hidden tabs pause.
-        const arr = await fetchLibraryPage(0, limit);
-        for (const it of arr) { try { indexItem(it); } catch (e) {} }
+        const arr = await fetchLibraryPage(0, limit, 5000);
+        if (epoch !== library.epoch) return;
+        indexRecentPage(arr);
         resolvePendingSaveGroups(arr.slice(0, 100));
         library.nextPage = 1;
         library.hasMore = arr.length === limit;
@@ -1268,6 +1706,7 @@
         library.lastRefresh = Date.now();
         log("库索引完成，条目", library.items.size, "推文", library.status.size);
       } catch (e) {
+        library.recentValid = false;
         log("库索引失败（判重降级）", e.message);
       } finally {
         library.loading = null;
@@ -1284,7 +1723,11 @@
         library.loading || library.refreshing) return;
     library.loadingMore = (async () => {
       try {
-        const arr = await fetchLibraryPage(library.nextPage, 1000);
+        await ensureCurrentLibrary();
+        if (!library.loaded || !library.hasMore) return false;
+        const epoch = library.epoch;
+        const arr = await fetchLibraryPage(library.nextPage, 1000, 5000);
+        if (epoch !== library.epoch) return false;
         for (const it of arr) { try { indexItem(it); } catch (e) {} }
         library.nextPage++;
         if (arr.length < 1000) library.hasMore = false;
@@ -1332,12 +1775,28 @@
     if (library.refreshing) return library.refreshing;
     library.refreshing = (async () => {
       try {
-        const arr = await fetchLibraryPage(0, Math.min(limit || 100, 500));
-        for (const it of arr) { try { indexItem(it); } catch (e) {} }
+        await ensureCurrentLibrary();
+        const epoch = library.epoch, starting = library.loaded;
+        const pageLimit = starting ? Math.min(limit || 100, 500) : 1000;
+        let arr = await fetchLibraryPage(0, pageLimit, 5000);
+        if (epoch !== library.epoch) return null;
+        indexRecentPage(arr);
+        if (!library.loaded) {
+          // A legacy page may reveal a switch only after the first request.
+          // Fetch the complete first history page so hydration cannot skip data.
+          const newEpoch = library.epoch;
+          if (pageLimit !== 1000 && arr.length === pageLimit) {
+            arr = await fetchLibraryPage(0, 1000, 5000);
+            if (newEpoch !== library.epoch) return null;
+            indexRecentPage(arr);
+          }
+          library.loaded = true; library.nextPage = 1; library.hasMore = arr.length === 1000;
+          if (library.hasMore) scheduleLibraryHydration(120);
+        }
         resolvePendingSaveGroups(arr.slice(0, 100));
         library.lastRefresh = Date.now();
         return arr;
-      } catch (e) {}
+      } catch (e) { library.recentValid = false; }
       finally { library.refreshing = null; }
     })();
     return library.refreshing;
@@ -1351,28 +1810,57 @@
   }
 
   function targetFileNameFor(article, target, index, total) {
-    return targetFileName(buildName(article, target.url), index, total);
+    const sourceId = target.sourceStatus?.id || getStatusInfo(article)?.id;
+    const all = postMediaById.get(sourceId);
+    const ownIndex = all?.complete && all.findIndex((entry) => entry.url && mediaKey(entry.url) === mediaKey(target.url));
+    if (typeof ownIndex === "number" && ownIndex >= 0) { index = ownIndex; total = all.length; }
+    return targetFileName(buildName(article, target.url, target.sourceStatus), index, total);
   }
 
+  function dedupCandidate(article, media, target, index) {
+    const sid = getStatusInfo(article)?.id;
+    const exact = exactAssetReceipt(target, sid);
+    if (exact) return exact;
+    if (target.sourceStatus && target.sourceStatus.id !== sid) return null;
+    const key = mediaKey(target.url), direct = key && library.mediaItems.get(key);
+    if (direct && !isCollageItem(direct) && (!direct.ext || itemMediaType(direct) === target.type)) return direct;
+    const name = normalizeNameKey(targetFileNameFor(article, target, index, media.targets.length));
+    // A bare post URL plus matching name may be another photo of that post.
+    // Exact asset receipt above handles ordinals and proven singletons.
+    const legacy = name && library.nameItems.get(name);
+    if (legacy && /^https?:\/\/(?:www\.)?(?:twitter|x)\.com\/home(?:[/?#]|$)/i.test(legacy.url) && itemMediaType(legacy) === target.type) return legacy;
+    return null;
+  }
   function unsavedTargets(article, media) {
-    const { targets, pending } = media;
-    const items = Array.from(library.status.get(getStatusInfo(article)?.id)?.values() || [])
-      .filter((it) => !it.url.endsWith(COLLAGE_LINK_HASH));
-    // A renamed drag-save proves membership for a post, not which photo
-    // in a multi-photo post it represents. Never infer identity by counting files.
-    return targets.filter((target, index) => {
-      const key = mediaKey(target.url);
-      const direct = key && library.mediaItems.get(key);
-      if (key && (savedIds.has(key) || (direct && (!direct.ext || itemMediaType(direct) === target.type)))) return false;
-      const name = normalizeNameKey(targetFileNameFor(article, target, index, targets.length));
-      if (name && items.some((it) => normalizeNameKey(it.name) === name && itemMediaType(it) === target.type)) return false;
-      const legacy = name && library.nameItems.get(name);
-      if (legacy && /^https?:\/\/(?:www\.)?(?:twitter|x)\.com\/home(?:[/?#]|$)/i.test(legacy.url) &&
-          itemMediaType(legacy) === target.type) return false;
-      const onlyOfType = targets.filter((t) => t.type === target.type).length === 1 &&
-        !(target.type === "video" && pending);
-      return !(onlyOfType && items.some((it) => itemMediaType(it) === target.type));
-    });
+    return media.targets.filter((target, index) => media.unverifiedTargets?.has(target.url) || !dedupCandidate(article, media, target, index));
+  }
+
+  async function revalidateCachedCandidates(article, media) {
+    const checked = new Set(library.recentValid ? library.recentKeys : []);
+    media.unverifiedTargets = new Set();
+    const startEpoch = library.epoch;
+    for (const [index, target] of media.targets.entries()) {
+      for (let attempts = 0; attempts < 12; attempts++) {
+        if (startEpoch !== library.epoch) return;
+        const candidate = dedupCandidate(article, media, target, index);
+        if (!candidate) break;
+        const key = itemKeyOf(candidate, normalizeNameKey(candidate.name));
+        if (checked.has(key)) break;
+        if (!candidate.id) { forgetItem(key); continue; }
+        // The current recent page already proves its membership. Historical
+        // candidates must be checked against Eagle itself before skipping.
+        let verified = null;
+        try {
+          const r = await apiGet("/api/item/info?id=" + encodeURIComponent(candidate.id), 1500);
+          if (r?.status === "success" && String(r.data?.id) === String(candidate.id) && !r.data.isDeleted) verified = r.data;
+        } catch (e) {}
+        if (startEpoch !== library.epoch) return;
+        forgetItem(key);
+        if (verified) { indexItem(verified); checked.add(key); }
+      }
+      const residual = dedupCandidate(article, media, target, index);
+      if (residual && !checked.has(itemKeyOf(residual, normalizeNameKey(residual.name)))) media.unverifiedTargets.add(target.url);
+    }
   }
 
   function isArticleSaved(article, media) {
@@ -1432,7 +1920,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
   transform:translateY(-2px); transition:opacity .12s ease,transform .12s ease;
   width:max-content; max-width:min(260px,calc(100vw - 16px));
   padding:calc(var(--spacing,4px) * 1) calc(var(--spacing,4px) * 2);
-  border-radius:calc(var(--spacing,4px) * 1.5);
+  border-radius:999px;
   background:var(--x-tooltip-bg,#0f1419); color:var(--x-tooltip-fg,#fff);
   font-family:var(--x-font-sans,TwitterChirp,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif);
   font-weight:500;
@@ -1560,6 +2048,8 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
 .eagle-settings .eagle-btn.primary:hover{ background:var(--x-btn-brand-hover,var(--x-btn-brand,#1D9BF0)); }
 .eagle-settings .eagle-btn.ghost{ background:transparent; color:var(--x-fg-primary,#0f1419); border-color:var(--x-border-hover,rgba(128,128,128,.35)); }
 .eagle-settings .eagle-btn.ghost:hover{ background:var(--x-btn-ghost-hover,rgba(128,128,128,.08)); border-color:var(--x-border-active,rgba(128,128,128,.55)); color:var(--x-fg-primary,#0f1419); }
+.eagle-settings .eagle-choice{ max-width:50%; background:var(--x-bg-primary,#fff); color:var(--x-fg-primary,#0f1419); border:1px solid var(--x-border-hover,#cfd9de); border-radius:999px; padding:7px 10px; font:inherit; }
+.eagle-settings .eagle-choice:focus-visible{ outline:2px solid var(--x-fg-brand,#1d9bf0); outline-offset:2px; }
 
 /* ===== Panel theme switch (independent from X/browser theme) ===== */
 .eagle-panel.eagle-theme-light{
@@ -1702,13 +2192,14 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
 .eagle-save-preview{
   position:fixed; z-index:2147483500; pointer-events:none;
   opacity:0; visibility:hidden; transform:translateY(4px);
-  transition:opacity .14s ease,transform .14s ease;
+  transition:opacity .18s ease,transform .18s ease,visibility .18s;
   max-width:min(300px,calc(100vw - 16px)); padding:8px; border-radius:12px;
   background:rgba(15,20,25,.94); color:#fff;
   box-shadow:0 10px 30px rgba(0,0,0,.3);
   font:12px/1.3 system-ui,"Segoe UI","Microsoft YaHei",sans-serif;
 }
 .eagle-save-preview.show{ opacity:1; visibility:visible; transform:none; }
+.eagle-promoted-hidden{ display:none !important; }
 .eagle-sp-thumbs{ display:flex; align-items:center; justify-content:center; min-height:58px; padding:0 2px; }
 .eagle-sp-thumb{
   position:relative; width:58px; height:58px; flex:0 0 auto; overflow:hidden; border-radius:8px;
@@ -1722,6 +2213,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
   background:#0f1419; border:1px solid rgba(255,255,255,.12); color:#e7e9ea; font-size:11px; line-height:16px; white-space:nowrap;
 }
 .eagle-sp-label{ margin-top:6px; text-align:center; color:#e7e9ea; font-size:12px; line-height:16px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.eagle-sp-origin{ color:#b8c8d2; }
 
 /* Save-category panel: show exactly which media will be submitted. */
 .eagle-media-strip{ display:flex; flex-wrap:wrap; gap:8px; margin:0 0 12px; padding:8px; border-radius:12px; background:#101418; }
@@ -1741,9 +2233,12 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
   white-space:nowrap; -webkit-tap-highlight-color:transparent;
 }
 .eagle-media-action svg{ width:14px; height:14px; flex:0 0 14px; }
-.eagle-media-action span{ max-width:0; opacity:0; overflow:hidden; transition:max-width .14s ease,opacity .14s ease; }
-.eagle-media-action:hover,.eagle-media-action:focus-visible{ gap:5px; background:rgba(15,20,25,.96); }
-.eagle-media-action:hover span,.eagle-media-action:focus-visible span{ max-width:90px; opacity:1; }
+.eagle-media-action span{ display:none; }
+.eagle-media-action:hover,.eagle-media-action:focus-visible{ background:rgba(15,20,25,.96); }
+.eagle-media-action:hover svg,.eagle-media-action:focus-visible svg{ display:none; }
+.eagle-media-action:hover span,.eagle-media-action:focus-visible span{ display:inline; }
+.eagle-quote-fab svg{ display:none; }
+.eagle-quote-fab span{ display:inline; }
 .eagle-media-action:focus-visible{ outline:2px solid #1D9BF0; outline-offset:2px; }
 .eagle-media-action.eagle-saved{ color:#21d49a; }
 .eagle-collage-fab,.eagle-quote-fab{
@@ -1757,7 +2252,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
 .eagle-panel.eagle-collage-panel{ width:760px; max-width:94vw; max-height:92vh; overflow:auto; }
 .eagle-collage-panel .eagle-panel-head{ justify-content:space-between; }
 .eagle-collage-close{
-  width:30px; height:30px; border:0; border-radius:999px; background:transparent; cursor:pointer;
+  width:30px; height:30px; padding:0; display:inline-grid; place-items:center; border:0; border-radius:999px; background:transparent; cursor:pointer;
   color:var(--x-fg-secondary,#536471); font:20px/1 system-ui,sans-serif;
 }
 .eagle-collage-close:hover{ background:rgba(128,128,128,.12); color:var(--x-fg-primary,#0f1419); }
@@ -1829,6 +2324,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
 
   const BTN_TITLE = "保存到 Eagle";
   const WAITING_TITLE = "等待视频地址";
+  function waitingTitle(media) { return media?.pendingSource ? actionText("等待原始素材来源", "Waiting for original media source") : WAITING_TITLE; }
 
   let eagleTipEl = null;
   let eagleTipOwner = null;
@@ -1903,6 +2399,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     if (!btn) return;
     clearTimeout(btn._eagleTipTimer);
     setButtonTip(btn, text);
+    if (!customNotice()) return;
     showTipNow(btn, text);
     btn._eagleTipTimer = setTimeout(() => {
       btn._eagleTipTimer = null;
@@ -1951,6 +2448,13 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
           model.el = video;
           break;
         }
+        if (!model.thumb && target.poster) {
+          for (const img of article.querySelectorAll("img")) {
+            if (!owned(img)) continue;
+            const src = img.currentSrc || img.getAttribute("src") || "";
+            if (imgKeyOf(src) && imgKeyOf(src) === imgKeyOf(target.poster)) { model.thumb = src; model.el = img; break; }
+          }
+        }
       }
     } catch (e) {}
     return model;
@@ -1986,6 +2490,8 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
   let savePreviewTimer = null;
   let savePreviewOwner = null;
   let savePreviewSeq = 0;
+  let savePreviewAwayTimer = null;
+  let savePreviewFrame = 0;
 
   function ensureSavePreview() {
     if (!savePreviewEl || !savePreviewEl.isConnected) {
@@ -2000,7 +2506,14 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
   function placeSavePreview(anchor) {
     if (!savePreviewEl || !savePreviewEl.classList.contains("show")) return;
     const rect = anchor && anchor.isConnected ? anchor.getBoundingClientRect() : null;
-    if (!rect || !(rect.width > 0 && rect.height > 0)) return;
+    if (!rect || !(rect.width > 0 && rect.height > 0) || rect.bottom <= 0 || rect.top >= innerHeight || rect.right <= 0 || rect.left >= innerWidth) {
+      // Keep the last position during a short grace period rather than pinning
+      // a stale notice against the edge of the viewport on every scroll.
+      if (!savePreviewAwayTimer) savePreviewAwayTimer = setTimeout(() => hideSavePreview(0), 2500);
+      return;
+    }
+    clearTimeout(savePreviewAwayTimer);
+    savePreviewAwayTimer = null;
     const box = savePreviewEl.getBoundingClientRect();
     const left = Math.min(Math.max(8, rect.left + rect.width / 2 - box.width / 2), Math.max(8, innerWidth - box.width - 8));
     let top = rect.top - box.height - 10;
@@ -2010,9 +2523,20 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     savePreviewEl.style.top = Math.round(top) + "px";
   }
 
+  function scheduleSavePreviewPosition() {
+    if (savePreviewFrame) return;
+    savePreviewFrame = requestAnimationFrame(() => {
+      savePreviewFrame = 0;
+      placeSavePreview(savePreviewOwner);
+    });
+  }
+
   function showSavePreview(anchor, article, targets, label) {
     clearTimeout(savePreviewTimer);
+    clearTimeout(savePreviewAwayTimer);
+    savePreviewAwayTimer = null;
     savePreviewSeq++;
+    if (!customNotice()) return;
     const box = ensureSavePreview();
     box.innerHTML = "";
     savePreviewOwner = anchor && anchor.nodeType === 1 ? anchor : null;
@@ -2034,7 +2558,9 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     }
     if (models.length > 3) thumbs.appendChild(el("span", "eagle-sp-more", "+" + (models.length - 3)));
     box.appendChild(thumbs);
-    const caption = el("div", "eagle-sp-label", escapeHtml(label || ""));
+    const authors = uniq(targets.map((t) => t.sourceStatus?.handle).filter(Boolean));
+    if (authors.length) box.appendChild(el("div", "eagle-sp-label eagle-sp-origin", escapeHtml(actionText("原始素材：", "Original media: ") + authors.map((h) => "@" + h).join(" · "))));
+    const caption = el("div", "eagle-sp-label eagle-sp-status", escapeHtml(label || ""));
     box.appendChild(caption);
     box.classList.add("show");
     placeSavePreview(savePreviewOwner);
@@ -2042,7 +2568,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
 
   function updateSavePreview(label) {
     if (!savePreviewEl) return;
-    const caption = savePreviewEl.querySelector(".eagle-sp-label");
+    const caption = savePreviewEl.querySelector(".eagle-sp-status");
     if (caption) caption.textContent = label;
     placeSavePreview(savePreviewOwner);
   }
@@ -2050,6 +2576,8 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
   function hideSavePreview(delay) {
     clearTimeout(savePreviewTimer);
     const hide = () => {
+      clearTimeout(savePreviewAwayTimer);
+      savePreviewAwayTimer = null;
       if (savePreviewEl) savePreviewEl.classList.remove("show");
       savePreviewOwner = null;
       savePreviewSeq++;
@@ -2061,17 +2589,18 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
   // Only the request that painted this preview may replace its contents or
   // schedule its dismissal. A later click owns the shared panel immediately.
   function beginSavePreview(anchor, article, targets, label) {
+    if (!customNotice()) return { current: () => false, replace() {}, status() {} };
     showSavePreview(anchor, article, targets, label);
     let token = savePreviewSeq;
     return {
       current: () => token === savePreviewSeq,
       replace(next, text) {
-        if (token !== savePreviewSeq) return;
+        if (token !== savePreviewSeq || !customNotice()) return;
         showSavePreview(anchor, article, next, text);
         token = savePreviewSeq;
       },
       status(text, delay) {
-        if (token !== savePreviewSeq) return;
+        if (token !== savePreviewSeq || !customNotice()) return;
         updateSavePreview(text);
         if (delay != null) hideSavePreview(delay);
       },
@@ -2463,7 +2992,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     if (!media.hasMedia) return;
     if (media.pending > 0 && !media.targets.length) {
       btn.classList.add("eagle-waiting");
-      setButtonTip(btn, WAITING_TITLE);
+      setButtonTip(btn, waitingTitle(media));
       return;
     }
     if (isArticleSaved(article, media)) {
@@ -2492,13 +3021,12 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
       if (!wrap) continue;
       syncButton(wrap.querySelector(".eagle-bar-btn:not(.eagle-gear)"), art);
     }
-    if (quoteFab && quoteFab.classList.contains("show") && quoteFabScope && quoteFabScope.root.isConnected) {
-      syncButton(quoteFab, quoteFabScope.root);
-    }
+    if (quoteFab && quoteFab.classList.contains("show") && quoteFabScope && quoteFabScope.root.isConnected) syncQuoteFabState(quoteFabScope.root);
   }
 
   function injectOneArticle(art) {
     if (!art || !art.isConnected || isNestedPostRoot(postRoot(art))) return;
+    if (applyPromotedVisibility(art)) return;
     bindCollageTrigger(art);
     const hasQuote = syncQuoteButtons(art);
     const existing = ownedWrap(art);
@@ -2550,6 +3078,19 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
   let quoteHideTimer = null;
   let quotePositionFrame = 0;
   const quoteBoundScopes = new WeakSet();
+  const quoteSaveStates = new WeakMap();
+  function quoteState(root) {
+    let state = quoteSaveStates.get(root);
+    if (!state) { state = el("button", "eagle-quote-save"); quoteSaveStates.set(root, state); }
+    return state;
+  }
+  function syncQuoteFabState(root) {
+    const state = quoteState(root);
+    syncButton(state, root);
+    if (!quoteFab || quoteFabScope?.root !== root) return;
+    for (const c of ["eagle-busy", "eagle-pending", "eagle-waiting", "eagle-checking", "eagle-saved", "eagle-fail"]) quoteFab.classList.toggle(c, state.classList.contains(c));
+    setButtonTip(quoteFab, state.dataset.eagleTip || actionText("单独保存引用帖", "Save quoted post"));
+  }
 
   function bindQuoteScope(root) {
     if (!root || quoteBoundScopes.has(root)) return;
@@ -2564,7 +3105,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
 
   function ensureQuoteFab() {
     if (quoteFab && quoteFab.isConnected) return quoteFab;
-    quoteFab = el("button", "eagle-media-action eagle-quote-save eagle-quote-fab", QUOTE_SAVE_SVG + "<span>单独保存</span>");
+    quoteFab = el("button", "eagle-media-action eagle-quote-save eagle-quote-fab", QUOTE_SAVE_SVG + "<span>" + actionText("单独保存", "Save quote") + "</span>");
     quoteFab.id = "eagle-quote-save-fab";
     quoteFab.type = "button";
     quoteFab.addEventListener("pointerenter", () => clearTimeout(quoteHideTimer));
@@ -2576,26 +3117,32 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
       ev.preventDefault();
       ev.stopPropagation();
       const scope = quoteFabScope;
-      hideQuoteFab();
-      if (scope) handleClick(quoteFab, scope.root);
+      if (scope) {
+        const task = handleClick(quoteState(scope.root), scope.root);
+        syncQuoteFabState(scope.root);
+        Promise.resolve(task).catch((error) => log("引用帖保存失败", error?.message)).finally(() => syncQuoteFabState(scope.root));
+      }
     });
     document.body.appendChild(quoteFab);
     return quoteFab;
   }
 
   function positionQuoteFab() {
-    if (!quoteFab || !quoteFab.classList.contains("show") || !quoteFabScope) return;
+    if (!quoteFab || !quoteFabScope) return;
     const root = quoteFabScope.root;
     if (!root || !root.isConnected) { hideQuoteFab(); return; }
-    const raw = mediaUnionRect(root);
-    const left = Math.max(0, raw.left), right = Math.min(innerWidth, raw.right);
-    const top = Math.max(0, raw.top), bottom = Math.min(innerHeight, raw.bottom);
+    const raw = root.getBoundingClientRect();
+    const viewportW = document.documentElement.clientWidth || innerWidth, viewportH = document.documentElement.clientHeight || innerHeight;
+    const left = Math.max(0, raw.left), right = Math.min(viewportW, raw.right);
+    const top = Math.max(0, raw.top), bottom = Math.min(viewportH, raw.bottom);
     const w = quoteFab.offsetWidth || 32, h = quoteFab.offsetHeight || 32;
-    if (right - left < w + 12 || bottom - top < h + 12) { hideQuoteFab(); return; }
-    const edit = findEditPictureButton(root, root, { left: left, top: top, right: right, bottom: bottom });
-    if (!placeFloatingActionBesideEdit(quoteFab, { left: left, top: top, right: right, bottom: bottom }, edit, 8)) {
-      hideQuoteFab();
-    }
+    // Anchor to the whole card's bottom-right edge, not the image/edit overlay.
+    // If its bottom is outside the viewport, do not stick a button on mid-image.
+    if (raw.bottom > viewportH || right - left < w + 12 || bottom - top < h + 12) { quoteFab.classList.remove("show"); return; }
+    quoteFab.style.right = Math.round(viewportW - right + 8) + "px";
+    quoteFab.style.top = Math.round(bottom - h - 8) + "px";
+    if (!quoteFab.classList.contains("show")) syncQuoteFabState(root);
+    quoteFab.classList.add("show");
   }
 
   function scheduleQuotePosition() {
@@ -2614,8 +3161,8 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     clearTimeout(quoteShowTimer);
     clearTimeout(quoteHideTimer);
     const fab = ensureQuoteFab();
-    syncButton(fab, root);
-    fab.classList.add("show");
+    fab.querySelector("span").textContent = actionText("单独保存", "Save quote");
+    syncQuoteFabState(root);
     positionQuoteFab();
     return true;
   }
@@ -2652,14 +3199,12 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
 
   async function handleClick(btn, article) {
     if (btn.classList.contains("eagle-busy")) return;
-    if (btn.classList.contains("eagle-pending")) {
-      flashButtonTip(btn, "等待下载完成", 1500);
-      return;
-    }
+    const wasPending = btn.classList.contains("eagle-pending");
     let media = collectMedia(article);
     if (media.pending > 0 && !media.targets.length) {
       btn.classList.add("eagle-waiting");
-      flashButtonTip(btn, WAITING_TITLE, 2000);
+      flashButtonTip(btn, waitingTitle(media), 2000);
+      if (quoteScopeStatus.has(article)) beginSavePreview(article, article, [], actionText("引用视频原始地址尚未出现，未保存缩略图", "Original quote video unavailable; thumbnail not saved")).status(actionText("等待引用视频原始地址", "Waiting for quote video URL"), 2500);
       return;
     }
     if (!media.targets.length) {
@@ -2669,27 +3214,42 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
       return;
     }
     const preventResave = getCfg("preventResave");
-    let preview;
+    let preview = wasPending ? null : beginSavePreview(quoteScopeStatus.has(article) ? article : btn, article, media.targets, "核对当前 Eagle 收藏…");
+    btn.classList.add("eagle-busy");
+    try {
+      await refreshLibrary(100);
+      await revalidateCachedCandidates(article, media);
+    } finally { btn.classList.remove("eagle-busy"); }
+    if (btn.classList.contains("eagle-pending")) { flashButtonTip(btn, "等待下载完成", 1500); return; }
+    if (!preview) preview = beginSavePreview(quoteScopeStatus.has(article) ? article : btn, article, media.targets, "核对当前 Eagle 收藏…");
     let targets = preventResave ? unsavedTargets(article, media) : media.targets;
     if (preventResave && targets.length && library.hasMore) {
-      preview = beginSavePreview(btn, article, targets, "核对历史收藏…");
+      preview.replace(targets, "核对历史收藏…");
       btn.classList.add("eagle-busy");
       flashButtonTip(btn, "核对历史收藏…", 1500);
-      try { await waitForLibraryHistory(); } finally { btn.classList.remove("eagle-busy"); }
-      media = collectMedia(article);
+      try { await waitForLibraryHistory(); media = collectMedia(article); await revalidateCachedCandidates(article, media); } finally { btn.classList.remove("eagle-busy"); }
       targets = unsavedTargets(article, media);
     }
+    if (!targets.length && preventResave) {
+      const epoch = library.epoch;
+      btn.classList.add("eagle-busy");
+      try {
+        await ensureCurrentLibrary();
+        if (library.epoch !== epoch) { await refreshLibrary(100); await revalidateCachedCandidates(article, media); targets = unsavedTargets(article, media); }
+      } finally { btn.classList.remove("eagle-busy"); }
+    }
     if (!targets.length) {
-      if (preview) preview.status(media.pending ? WAITING_TITLE : "已保存到 Eagle", 1200);
+      if (preview) preview.status(media.pending ? waitingTitle(media) : "已存在于 Eagle（未重复下载）", 1200);
       syncButton(btn, article);
-      flashButtonTip(btn, media.pending ? WAITING_TITLE : "已保存到 Eagle", 1800);
+      flashButtonTip(btn, media.pending ? waitingTitle(media) : "已存在于 Eagle（未重复下载）", 1800);
       return;
     }
-    const save = (extra) => doSaveAll(btn, media, article, extra, preventResave, preview);
+    const expectedEpoch = library.epoch;
+    const save = (extra) => doSaveAll(btn, media, article, extra, preventResave, preview, expectedEpoch);
     if (getCfg("askCategory")) {
       const first = targets[0];
       const previewName = targets.length === 1
-        ? targetFileName(buildName(article, first.url), media.targets.indexOf(first), media.targets.length) : "";
+        ? targetFileNameFor(article, first, media.targets.indexOf(first), media.targets.length) : "";
       if (!preview || preview.current()) hideSavePreview(0);
       preview = null; // A later submit from the category panel is a new user action.
       openCategoryPanel(targets, article, save, previewName);
@@ -2698,18 +3258,23 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     }
   }
 
-  async function doSaveAll(btn, media, article, extra, preventResave, preview) {
+  async function doSaveAll(btn, media, article, extra, preventResave, preview, expectedEpoch = library.epoch) {
     if (btn.classList.contains("eagle-busy")) return;
     btn.classList.add("eagle-busy");
     btn.classList.remove("eagle-checking", "eagle-waiting", "eagle-saved");
     if (preview) preview.replace(media.targets, "正在保存…");
-    else preview = beginSavePreview(btn, article, media.targets, "正在保存…");
+    else preview = beginSavePreview(quoteScopeStatus.has(article) ? article : btn, article, media.targets, "正在保存…");
     flashButtonTip(btn, preventResave && library.hasMore ? "历史核对未完成，正在保存…" : "正在保存…", 1500);
-    if (!library.loaded) { try { await loadLibraryIndex(); } catch (e) {} }
+    try {
+      await ensureCurrentLibrary();
+      if (!library.loaded) await loadLibraryIndex();
+      if (extra && Object.prototype.hasOwnProperty.call(extra, "folderId")) { await refreshLibrary(100); await revalidateCachedCandidates(article, media); }
+    } catch (e) {}
+    if (library.epoch !== expectedEpoch) { btn.classList.remove("eagle-busy"); preview.status("Eagle 库已切换，请重新选择后保存", 3000); return; }
     const targets = preventResave ? unsavedTargets(article, media) : media.targets;
     if (!targets.length) {
       btn.classList.remove("eagle-busy");
-      preview.status("已保存到 Eagle", 1200);
+      preview.status("已存在于 Eagle（未重复下载）", 1200);
       syncButton(btn, article);
       return;
     }
@@ -2718,44 +3283,79 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     const results = [];
     const saveStatus = getStatusInfo(article);
     const excludedKeys = await snapshotReceiptKeys();
+    if (library.epoch !== expectedEpoch) { btn.classList.remove("eagle-busy"); preview.status("Eagle 库已切换，请重新选择后保存", 3000); return; }
     const plans = targets.map((t) => ({
       url: t.url,
       type: t.type,
+      sourceStatus: t.sourceStatus || null,
+      sourceStatusId: t.sourceStatus?.id || null,
+      sourceMediaKind: t.sourceStatus?.mediaKind || t.mediaKind || "",
+      sourceMediaIndex: t.sourceStatus?.mediaIndex || t.mediaIndex || 0,
+      sourceUnique: sourceHasUniqueAsset(t, t.sourceStatus?.id || saveStatus?.id),
       name: extra?.name && total === 1 ? targetFileName(extra.name, 0, 1)
-        : targetFileName(buildName(article, t.url), media.targets.indexOf(t), media.targets.length),
+        : targetFileNameFor(article, t, media.targets.indexOf(t), media.targets.length),
     }));
+    const routedBySource = new Map();
     /* Phase 1: submit each item separately.
        Submission and confirmation stay separate:
          awaiting confirmation inside the loop would block later items up to 45s per item.
            This made saves look partial and let one slow item delay the rest.
          Submit everything first, then confirm together so one click submits all. */
     for (let i = 0; i < total; i++) {
+      preview.status(actionText("正在提交 " + (i + 1) + " / " + total, "Submitting " + (i + 1) + " / " + total));
       const plan = plans[i];
-      const result = await submitOne(plan.url, plan.name, extra, article);
-      results.push({ ...plan, item: null, error: result.started ? null : result.error || "提交失败" });
-      if (i < total - 1) await sleep(SUBMIT_GAP_MS);
+      const exactExisting = media.unverifiedTargets?.has(plan.url) ? null : exactAssetReceipt(plan, saveStatus?.id);
+      if (preventResave && exactExisting) {
+        results.push({ ...plan, item: exactExisting, existing: true, error: null });
+        continue;
+      }
+      try {
+        const sourceKey = plan.sourceStatusId || saveStatus?.id || "current";
+        if (!routedBySource.has(sourceKey)) routedBySource.set(sourceKey, prepareSaveExtra({ ...extra, mediaSource: plan.sourceStatus }, article));
+        const routed = await routedBySource.get(sourceKey);
+        const result = await submitOne(plan.url, plan.name, { ...routed, mediaSource: plan.sourceStatus, mediaTarget: plan, libraryEpoch: expectedEpoch }, article);
+        const duplicateReply = !result.started && exactExisting && /duplicate|already\s+exists|已存在|重复/i.test(String(result.error || ""));
+        results.push(duplicateReply ? { ...plan, item: exactExisting, existing: true, error: null } :
+          { ...plan, item: null, existingCandidate: exactExisting, error: result.started ? null : result.error || "提交失败" });
+        if (result.rateLimited) {
+          for (const unsubmitted of plans.slice(i + 1)) results.push({ ...unsubmitted, item: null, paused: true, error: "Eagle 限流，暂停后续提交" });
+          break;
+        }
+      } catch (error) {
+        results.push({ ...plan, item: null, error: actionText("自动归档失败：", "Auto-folder unavailable: ") + String(error?.message || error) });
+        if (error?.rateLimited) {
+          for (const unsubmitted of plans.slice(i + 1)) results.push({ ...unsubmitted, item: null, paused: true, error: "Eagle 限流，暂停后续提交" });
+          break;
+        }
+      }
+      // submitOne uses the shared tab-wide queue; no per-batch second delay.
     }
 
     const failedSubmit = results.filter((r) => r.error);
-    log("提交阶段完成：成功 " + (total - failedSubmit.length) + " / " + total);
+    const accepted = results.filter((r) => !r.error && !r.existing).length;
+    const skipped = results.filter((r) => r.existing).length;
+    if (accepted) preview.status(actionText((skipped ? skipped + " 项已存在 · " : "") + accepted + " 项已提交 · 等待 Eagle 下载确认", (skipped ? skipped + " existing · " : "") + accepted + " submitted · awaiting Eagle import"));
+    log("提交阶段完成：已接受 " + accepted + " / " + total + "，已有 " + skipped + "，失败或暂停 " + failedSubmit.length);
     let likeOutcome = "";
-    if (getCfg("likeOnSave") && results.some((r) => !r.error)) likeOutcome = likeCurrentPost(article);
+    if (getCfg("likeOnSave") && accepted) likeOutcome = likeCurrentPost(article);
 
     /* Phase 2: confirm concurrently with one shared deadline (Eagle returns 200 async).
-       The page preview mirrors progress; Eagle's native notification reports completion. */
+       The in-page preview reports only observed states. Native notice is a client request, not a receipt. */
     await confirmAll(results, saveStatus, excludedKeys);
 
     btn.classList.remove("eagle-busy");
     setButtonTip(btn, BTN_TITLE);
     const okItems = results.filter((r) => r.item).map((r) => r.item);
+    const allExisting = results.length && results.every((r) => r.existing);
     const pendingList = results.filter((r) => r.pending);
     const badList = results.filter((r) => !r.item && !r.pending);
     const likeNote = (getCfg("likeOnSave") && likeOutcome)
       ? ((likeOutcome === "clicked" || likeOutcome === "already") ? "已喜欢" : "点赞未确认")
       : "";
 
-    const reason = String(badList[0]?.error || "未知原因").replace(/\s+/g, " ").trim().slice(0, 36);
-    const failure = badList.length ? badList.length + " 项提交失败：" + reason : "";
+    const failed = badList.filter((r) => !r.paused), paused = badList.filter((r) => r.paused);
+    const reason = String(failed[0]?.error || "未知原因").replace(/\s+/g, " ").trim().slice(0, 60);
+    const failure = [failed.length ? failed.length + " 项提交失败：" + reason : "", paused.length ? paused.length + " 项暂停提交" : ""].filter(Boolean).join("；");
     if (failure) {
       btn.classList.add("eagle-fail");
       log(failure);
@@ -2764,7 +3364,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     if (pendingList.length) {
       // Track accepted entries even when a sibling submit failed.
       btn.classList.add("eagle-pending");
-      const waiting = pendingList.length + " 项等待 Eagle 确认" + (failure ? "；" + failure : "");
+      const waiting = (skipped ? skipped + " 项已存在；" : "") + pendingList.length + " 项等待 Eagle 确认" + (failure ? "；" + failure : "");
       preview.status(waiting);
       flashButtonTip(btn, waiting, 3500);
       const done = () => {
@@ -2773,7 +3373,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
       };
       trackPendingSaveEntries(pendingList, saveStatus, excludedKeys, (resolved) => {
         done();
-        preview.status(failure ? "部分已保存；" + failure : "已保存到 Eagle", failure ? 4500 : 1800);
+        preview.status(failure ? "部分已保存；" + failure : resolved.every((entry) => entry.existing) && !okItems.length ? "已存在于 Eagle（未新增）" : "已保存到 Eagle", failure ? 4500 : 1800);
         const first = resolved.find((entry) => entry.item?.id);
         if (getCfg("autoOpen") && first) setTimeout(() => openEagleItem(first.item.id), 300);
       }, () => {
@@ -2785,7 +3385,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
       flashButtonTip(btn, failure, 5000);
     } else {
       syncButton(btn, article);
-      preview.status("已保存到 Eagle", 1800);
+      preview.status(allExisting ? "已存在于 Eagle（未重复下载）" : skipped ? skipped + " 项已存在 · 其余已保存到 Eagle" : "已保存到 Eagle", 1800);
       if (likeNote && btn.classList.contains("eagle-saved")) flashButtonTip(btn, "已保存 · " + likeNote, 3000);
       if (getCfg("autoOpen") && okItems[0]?.id) setTimeout(() => openEagleItem(okItems[0].id), 700);
     }
@@ -2794,13 +3394,17 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
   // Submit one task to Eagle without waiting for download completion.
   async function submitOne(url, name, extra, article) {
     try {
-      const r = await saveToEagle(url, name, extra, article);
-      if (!r || (r.status !== "success" && r.status !== undefined)) {
+      const r = await paceSubmission(async () => {
+        await ensureCurrentLibrary();
+        if (extra?.libraryEpoch !== undefined && library.epoch !== extra.libraryEpoch) throw new Error("Eagle 库已切换，本项未提交");
+        return saveToEagle(url, name, extra, article);
+      });
+      if (!r || r.status !== "success") {
         return { started: false, error: "Eagle 返回：" + JSON.stringify(r).slice(0, 120) };
       }
       return { started: true };
     } catch (e) {
-      return { started: false, error: e.message };
+      return { started: false, error: e.message, rateLimited: !!e.rateLimited };
     }
   }
 
@@ -2812,25 +3416,35 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
   // failed baseline cannot prove freshness; the save may still be accepted.
   async function snapshotReceiptKeys() {
     try {
+      await ensureCurrentLibrary();
+      const epoch = library.epoch;
       const page = await fetchLibraryPage(0, 100, 2000);
-      return new Set(page.map((it) => itemKeyOf(it, normalizeNameKey(it.name))));
+      if (epoch !== library.epoch) return null;
+      indexRecentPage(page);
+      if (epoch !== library.epoch) return null;
+      const keys = new Set(page.map((it) => itemKeyOf(it, normalizeNameKey(it.name))));
+      keys.libraryEpoch = epoch;
+      return keys;
     } catch (e) { return null; }
   }
 
   // Poll until submitted media are confirmed in the Eagle library.
   async function confirmAll(results, statusInfo, excludedKeys) {
-    const entries = results.filter((r) => !r.error);
+    const entries = results.filter((r) => !r.error && !r.existing);
     if (!entries.length) return;
     const statusId = statusInfo?.id || null;
+    const expectedEpoch = excludedKeys?.libraryEpoch ?? library.epoch;
     const deadline = Date.now() + CONFIRM_TIMEOUT_MS;
     function claim(entry, it) {
       entry.item = it;
       excludedKeys.add(itemKeyOf(it, normalizeNameKey(it.name)));
       const key = mediaKey(entry.url);
       if (key) savedIds.add(key);
+      rememberAssetReceipt(entry, it, statusId);
     }
     while (excludedKeys) {
       const recent = (await refreshLibrary(100)) || [];
+      if (library.epoch !== expectedEpoch) break;
       const available = (it) => !excludedKeys.has(itemKeyOf(it, normalizeNameKey(it.name)));
       for (const entry of entries.filter((r) => !r.item)) {
         const found = recent.find((it) => available(it) && itemMatchesSaveEntry(entry, it, statusId, false));
@@ -2846,6 +3460,19 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
       await sleep(CONFIRM_INTERVAL_MS);
     }
     for (const entry of entries) {
+      if (!entry.item && library.epoch !== expectedEpoch) { entry.error = "Eagle 库已切换；原请求未确认"; continue; }
+      if (!entry.item && entry.existingCandidate) {
+        let known = entry.existingCandidate;
+        const key = itemKeyOf(known, normalizeNameKey(known.name));
+        if (!library.recentValid || !library.recentKeys.has(key)) {
+          try {
+            const r = await apiGet("/api/item/info?id=" + encodeURIComponent(known.id), 1500);
+            known = r?.status === "success" && String(r.data?.id) === String(known.id) && !r.data.isDeleted ? r.data : null;
+          } catch (e) { known = null; }
+        } else { known = library.items.get(key); }
+        if (library.epoch !== expectedEpoch) { entry.error = "Eagle 库已切换；原请求未确认"; continue; }
+        if (known && known.url === entry.existingCandidate.url && itemMediaType(known) === entry.type && !isCollageItem(known) && ordinalCompatible(entry, known, entry.sourceStatusId || statusId)) { entry.item = known; entry.existing = true; }
+      }
       if (!entry.item) entry.pending = PENDING_MARK;
     }
   }
@@ -2855,8 +3482,10 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
   const PENDING_SAVE_TIMEOUT_MS = 120000;
 
   function itemMatchesSaveEntry(entry, it, statusId, allowTypeFallback, pendingEntries) {
-    const isCollage = String(it.url || "").endsWith(COLLAGE_LINK_HASH);
-    if (statusId && !!entry.collage !== isCollage) return false;
+    if (it?.isDeleted) return false;
+    const fallbackStatus = statusId;
+    statusId = entry.sourceStatusId || statusId;
+    if (!!entry.collage !== isCollageItem(it)) return false;
     const type = itemMediaType(it);
     if (it.ext && type !== entry.type) return false;
     const key = entry.mediaKey !== undefined ? entry.mediaKey : mediaKey(entry.url);
@@ -2866,12 +3495,18 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     // receipt. Allow only an exact typed name, without another source URL.
     const itemStatus = statusIdOfUrl(it.url);
     if (statusId ? itemStatus !== statusId : !!it.url) return false;
+    if (statusId && !ordinalCompatible(entry, it, statusId)) return false;
+    const ref = mediaPermalink(it.url), ordinal = targetOrdinal(entry, statusId);
+    if (ref && ordinal && ref.id === statusId && ref.mediaKind === ordinal.kind && ref.mediaIndex === ordinal.index && type === entry.type) return true;
+    // Bare status URLs do not prove the identity of an individual album asset.
+    // Even a same-name fresh row can be an earlier delayed import of a sibling.
+    if (statusId && !entry.collage && !entry.sourceUnique && !sourceHasUniqueAsset(entry, statusId)) return false;
     const itemName = normalizeNameKey(it.name);
     const name = normalizeNameKey(entry.name);
     const sanitized = normalizeNameKey(String(entry.name || "").replace(/%/g, ""));
     if (name && type === entry.type && (itemName === name || itemName === sanitized)) return true;
-    if (!statusId || !allowTypeFallback || entry.collage || !pendingEntries || type !== entry.type) return false;
-    return pendingEntries.filter((r) => r.type === entry.type).length === 1;
+    if (!statusId || !allowTypeFallback || entry.collage || !pendingEntries || type !== entry.type || !entry.sourceUnique) return false;
+    return pendingEntries.filter((r) => r.type === entry.type && (r.sourceStatusId || fallbackStatus) === statusId).length === 1;
   }
 
   function resolvePendingSaveGroups(items) {
@@ -2890,6 +3525,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
         group.excludedKeys.add(key);
         pendingClaimedItemKeys.add(key);
         if (entry.mediaKey) savedIds.add(entry.mediaKey);
+        rememberAssetReceipt(entry, it, group.statusId);
         changed = true;
       };
       for (const entry of group.entries) {
@@ -2902,6 +3538,11 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
       for (const entry of pending) {
         const found = items.find((it) => available(it) && itemMatchesSaveEntry(entry, it, group.statusId, true, group.allTypes));
         if (found) claim(entry, found);
+      }
+      for (const entry of group.entries) {
+        if (entry.item) continue;
+        const existing = exactAssetReceipt(entry, group.statusId);
+        if (existing && library.recentValid && library.recentKeys.has(itemKeyOf(existing, normalizeNameKey(existing.name)))) { entry.item = existing; entry.existing = true; changed = true; }
       }
       if (group.entries.every((entry) => entry.item)) {
         pendingSaveGroups.delete(group);
@@ -2922,11 +3563,13 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     const group = {
       entries: entries.map((entry) => ({
         type: entry.type, name: entry.name, collage: !!entry.collage,
+        url: entry.url, sourceStatusId: entry.sourceStatusId || null, sourceUnique: !!entry.sourceUnique,
+        sourceMediaKind: entry.sourceMediaKind, sourceMediaIndex: entry.sourceMediaIndex,
         item: entry.item || null, error: entry.error || null,
         mediaKey: entry.mediaKey !== undefined ? entry.mediaKey : mediaKey(entry.url),
       })),
       statusId: statusInfo?.id || null,
-      allTypes: allEntries.map(({ type }) => ({ type })),
+      allTypes: allEntries.map(({ type, sourceStatusId }) => ({ type, sourceStatusId })),
       excludedKeys: excludedKeys === null ? null : new Set(excludedKeys),
       onResolved: onResolved,
       onTimeout: onTimeout,
@@ -3104,21 +3747,22 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
   }
 
   function placeFloatingActionBesideEdit(fab, rect, edit, inset) {
+    const viewportW = document.documentElement.clientWidth || innerWidth;
     const w = fab.offsetWidth || 32;
     const h = fab.offsetHeight || 32;
-    let rightPos = innerWidth - rect.right + inset;
+    let rightPos = viewportW - rect.right + inset;
     let topPos = rect.bottom - h - inset;
     if (edit) {
       const er = edit.getBoundingClientRect();
-      rightPos = innerWidth - er.left + inset;
+      rightPos = viewportW - er.left + inset;
       topPos = er.top;
-      if (innerWidth - rightPos - w < rect.left + 4) {
-        rightPos = innerWidth - rect.right + inset;
+      if (viewportW - rightPos - w < rect.left + 4) {
+        rightPos = viewportW - rect.right + inset;
         topPos = er.top - h - inset;
         if (topPos < rect.top + 4) return false;
       }
     }
-    rightPos = Math.max(0, Math.min(rightPos, innerWidth - rect.left - w - 4));
+    rightPos = Math.max(0, Math.min(rightPos, viewportW - rect.left - w - 4));
     topPos = Math.min(Math.max(topPos, rect.top + 4), Math.max(rect.top + 4, rect.bottom - h - 4));
     fab.style.right = Math.round(rightPos) + "px";
     fab.style.top = Math.round(topPos) + "px";
@@ -3158,36 +3802,81 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     return chosen;
   }
 
-  function loadImageBlob(url) {
+  function loadImageBlob(url, { signal, onProgress = () => {} } = {}) {
     return new Promise((resolve, reject) => {
+      let handle = null, settled = false;
+      const finish = (error, blob) => {
+        if (settled) return;
+        settled = true;
+        signal?.removeEventListener("abort", abort);
+        if (error) reject(error); else resolve(blob);
+      };
+      const abort = () => {
+        finish(new Error("图片下载已取消"));
+        try { handle?.abort?.(); } catch (e) {}
+      };
+      function report(bytes) {
+        if (settled) return;
+        try { onProgress(bytes); } catch (error) { finish(error); try { handle?.abort?.(); } catch (e) {} }
+      }
+      function checkedStatus(status, headers) {
+        if (status === 429) {
+          mediaBlockedUntil = Date.now() + retryAfterMs(headers);
+          throw rateLimitError("X 图片服务", mediaBlockedUntil);
+        }
+        if (status < 200 || status >= 300) throw new Error("图片请求失败（HTTP " + status + "）");
+      }
       try {
+        if (Date.now() < mediaBlockedUntil) { finish(rateLimitError("X 图片服务", mediaBlockedUntil)); return; }
+        if (signal?.aborted) { abort(); return; }
+        signal?.addEventListener("abort", abort, { once: true });
         if (typeof GM_xmlhttpRequest === "function") {
-          GM_xmlhttpRequest({
+          handle = GM_xmlhttpRequest({
             method: "GET",
             url: url,
             responseType: "arraybuffer",
             timeout: 30000,
             headers: { Accept: "image/*,*/*;q=0.8" },
+            onprogress: (event) => report(Number(event?.loaded) || 0),
             onload: (r) => {
-              if (!r || r.status < 200 || r.status >= 300) { reject(new Error("图片请求失败（HTTP " + (r && r.status) + "）")); return; }
-              const data = r.response;
-              if (!data || !data.byteLength) { reject(new Error("图片响应为空")); return; }
-              try { resolve(new Blob([data])); } catch (error) { reject(error); }
+              if (settled) return;
+              try {
+                checkedStatus(r?.status || 0, r?.responseHeaders);
+                const data = r.response;
+                if (!data || !data.byteLength) throw new Error("图片响应为空");
+                report(data.byteLength);
+                if (!settled) finish(null, new Blob([data]));
+              } catch (error) { finish(error); }
             },
-            onerror: () => reject(new Error("图片下载失败")),
-            ontimeout: () => reject(new Error("图片下载超时")),
-            onabort: () => reject(new Error("图片下载已取消")),
+            onerror: () => finish(new Error("图片下载失败")),
+            ontimeout: () => finish(new Error("图片下载超时")),
+            onabort: () => finish(new Error("图片下载已取消")),
           });
+          if (signal?.aborted) abort();
           return;
         }
-        fetch(url, { credentials: "omit" }).then((res) => {
-          if (!res.ok) throw new Error("图片请求失败（HTTP " + res.status + "）");
-          return res.blob();
-        }).then((blob) => {
-          if (!blob || !blob.size) throw new Error("图片响应为空");
-          resolve(blob);
-        }).catch(reject);
-      } catch (e) { reject(e); }
+        const timeoutSignal = typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(30000) : null;
+        const fetchSignal = signal && timeoutSignal && typeof AbortSignal.any === "function" ? AbortSignal.any([signal, timeoutSignal]) : signal || timeoutSignal || undefined;
+        fetch(url, { credentials: "omit", signal: fetchSignal }).then(async (res) => {
+          checkedStatus(res.status, "Retry-After: " + (res.headers.get("Retry-After") || ""));
+          if (!res.body?.getReader) {
+            const blob = await res.blob();
+            if (!blob.size) throw new Error("图片响应为空");
+            report(blob.size); if (!settled) finish(null, blob); return;
+          }
+          const reader = res.body.getReader(); const chunks = []; let loaded = 0;
+          try {
+            for (;;) {
+              const part = await reader.read(); if (part.done) break;
+              loaded += part.value.byteLength; report(loaded);
+              if (settled) { await reader.cancel(); return; }
+              chunks.push(part.value);
+            }
+            if (!loaded) throw new Error("图片响应为空");
+            if (!settled) finish(null, new Blob(chunks));
+          } finally { try { reader.releaseLock(); } catch (e) {} }
+        }).catch((error) => finish(error));
+      } catch (e) { finish(e); }
     });
   }
 
@@ -3228,22 +3917,48 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     const blobs = [], sizes = [];
     let compressedBytes = 0;
     let canvas = null;
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    const inFlightBytes = new Map();
     try {
-      // All original dimensions are needed before allocating the final canvas.
-      // Fetch each image once and retain only compressed blobs; decode and
-      // release each bitmap as soon as its dimensions are known.
+      // Two bounded read-only downloads overlap network latency. Preserve
+      // original order by index; a failure or 429 stops the queue and aborts
+      // the other request. Still retain only compressed bytes, within the cap.
       onProgress("read", 0, models.length);
+      let next = 0, done = 0, failure = null;
+      const download = async () => {
+        while (!failure && next < models.length) {
+          const i = next++;
+          try {
+            const blob = await loadImageBlob(models[i].target.url, {
+              signal: controller?.signal,
+              onProgress: (bytes) => {
+                inFlightBytes.set(i, bytes);
+                if (compressedBytes + Array.from(inFlightBytes.values()).reduce((a,b) => a + b, 0) > COLLAGE_MAX_BLOB_BYTES) throw new Error("原图总大小超过 128 MiB，请减少拼图数量");
+              },
+            });
+            if (failure) return;
+            inFlightBytes.delete(i);
+            compressedBytes += blob.size;
+            if (compressedBytes + Array.from(inFlightBytes.values()).reduce((a,b) => a + b, 0) > COLLAGE_MAX_BLOB_BYTES) throw new Error("原图总大小超过 128 MiB，请减少拼图数量");
+            blobs[i] = blob;
+            onProgress("read", ++done, models.length);
+          } catch (e) {
+            if (!failure) { failure = new Error("第 " + (i + 1) + " 张原图：" + (e?.message || "无法读取")); controller?.abort(); }
+          } finally { inFlightBytes.delete(i); }
+        }
+      };
+      await Promise.all(Array.from({ length: controller ? Math.min(2, models.length) : 1 }, download));
+      if (failure) throw failure;
+      // All original dimensions are needed before allocating the final canvas.
+      // Decode and release exactly one bitmap at a time, with no repeat GET.
+      onProgress("inspect", 0, models.length);
       for (let i = 0; i < models.length; i++) {
         let item = null;
         try {
-          const blob = await loadImageBlob(models[i].target.url);
-          compressedBytes += blob.size;
-          if (compressedBytes > COLLAGE_MAX_BLOB_BYTES) throw new Error("原图总大小超过 128 MiB，请减少拼图数量");
-          item = await decodeImageBlob(blob);
+          item = await decodeImageBlob(blobs[i]);
           if (!item.width || !item.height) throw new Error("原图尺寸无效");
           sizes.push({ width: item.width, height: item.height });
-          blobs.push(blob);
-          onProgress("read", i + 1, models.length);
+          onProgress("inspect", i + 1, models.length);
         } catch (e) {
           throw new Error("第 " + (i + 1) + " 张原图：" + (e && e.message ? e.message : "无法读取"));
         } finally {
@@ -3283,6 +3998,8 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
       if (!/^data:image\/png;base64,/.test(dataUrl)) throw new Error("PNG 导出失败");
       return { dataUrl: dataUrl, width: canvas.width, height: canvas.height };
     } finally {
+      controller?.abort();
+      inFlightBytes.clear();
       if (canvas) { canvas.width = 0; canvas.height = 0; }
       blobs.length = 0;
     }
@@ -3301,10 +4018,13 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
   async function submitCollage(article, target, name, extra) {
     const anchor = firstOwnImageElement(article) || article.querySelector(".eagle-bar-wrap") || article;
     const preview = beginSavePreview(anchor, article, [target], "正在提交拼图…");
-    const statusInfo = getStatusInfo(article);
+    await ensureCurrentLibrary();
+    const expectedEpoch = extra?.libraryEpoch ?? library.epoch;
+    if (expectedEpoch !== library.epoch) { preview.status("Eagle 库已切换，未提交拼图", 3000); return { ok: false, error: "Eagle 库已切换" }; }
+    const statusInfo = extra?.mediaSource || getStatusInfo(article);
     const excludedKeys = await snapshotReceiptKeys();
     const entry = { url: target.url, type: "image", name: name, item: null, error: null, collage: true };
-    const sent = await submitOne(target.url, name, { ...extra, collage: true }, article);
+    const sent = await submitOne(target.url, name, { ...extra, collage: true, libraryEpoch: expectedEpoch }, article);
     if (!sent.started) {
       const error = sent.error || "提交失败";
       preview.status("保存拼图失败：" + String(error).slice(0, 40), 3200);
@@ -3323,6 +4043,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     };
     confirmAll([entry], statusInfo, excludedKeys).then(() => {
       if (entry.item) finish([entry]);
+      else if (entry.error) timedOut();
       else trackPendingSaveEntries([entry], statusInfo, excludedKeys, finish, timedOut);
     }).catch(() => {
       trackPendingSaveEntries([entry], statusInfo, excludedKeys, finish, timedOut);
@@ -3332,10 +4053,10 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
 
   function ensureCollageFab() {
     if (collageFab && collageFab.isConnected) return collageFab;
-    collageFab = el("button", "eagle-media-action eagle-collage-fab", COLLAGE_SVG + "<span>拼图</span>");
+    collageFab = el("button", "eagle-media-action eagle-collage-fab", COLLAGE_SVG + "<span>" + actionText("拼图", "Collage") + "</span>");
     collageFab.id = "eagle-collage-fab";
     collageFab.type = "button";
-    collageFab.setAttribute("aria-label", "拼接本帖图片（Alt+Shift+G）");
+    collageFab.setAttribute("aria-label", actionText("拼接本帖图片（Alt+Shift+G）", "Stitch post images (Alt+Shift+G)"));
     collageFab.addEventListener("pointerenter", () => {
       clearTimeout(collageHideTimer);
     });
@@ -3395,6 +4116,8 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     collageFabArticle = article;
     collageFabContainer = container;
     const fab = ensureCollageFab();
+    fab.querySelector("span").textContent = actionText("拼图", "Collage");
+    fab.setAttribute("aria-label", actionText("拼接本帖图片（Alt+Shift+G）", "Stitch post images (Alt+Shift+G)"));
     fab.classList.add("show");
     positionCollageFab();
     return true;
@@ -3642,25 +4365,34 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
       saveBtn.textContent = "正在合成原图…";
       status.textContent = "正在获取原图并合成 PNG…";
       try {
+        await ensureCurrentLibrary();
+        const collageEpoch = library.epoch;
         const ordered = orderedModels();
         const result = await composeCollage(ordered, mode, customCols, (phase, done, total) => {
           if (phase === "read") status.textContent = "读取原图 " + done + " / " + total;
+          else if (phase === "inspect") status.textContent = "核对原图尺寸 " + done + " / " + total;
           else if (phase === "draw") status.textContent = "合成图片 " + done + " / " + total;
           else status.textContent = "合成图片 " + total + " / " + total + " · 正在导出 PNG…";
         });
-        const target = { type: "image", url: result.dataUrl };
-        const collageName = targetFileName(buildName(article, models[0].target.url) + " 拼图", 0, 1);
+        const reference = getStatusInfo(article);
+        const origins = ordered.map((model) => model.target.sourceStatus || reference);
+        const sourceUrls = uniq(origins.map((origin) => origin?.url).filter(Boolean));
+        const singleSource = origins.every((origin) => origin?.id && origin.id === origins[0]?.id) && origins[0]?.id !== reference?.id ? origins[0] : null;
+        const derived = sourceUrls.length > 1 ? sourceUrls : [];
+        const target = { type: "image", url: result.dataUrl, sourceStatus: singleSource, derivedSources: derived };
+        const collageExtra = { mediaSource: singleSource, derivedSources: derived, libraryEpoch: collageEpoch };
+        const collageName = targetFileName(buildName(article, models[0].target.url, singleSource) + " 拼图", 0, 1);
         if (getCfg("askCategory")) {
           busy = false;
           close();
           openCategoryPanel([target], article, async (extra) => {
-            await submitCollage(article, target, targetFileName(extra.name || collageName, 0, 1), extra);
+            await submitCollage(article, target, targetFileName(extra.name || collageName, 0, 1), { ...extra, ...collageExtra });
           }, collageName);
           return;
         }
         saveBtn.textContent = "正在保存…";
         status.textContent = "拼图已生成（" + result.width + " × " + result.height + " px），正在提交到 Eagle…";
-        const sent = await submitCollage(article, target, collageName, null);
+        const sent = await submitCollage(article, target, collageName, collageExtra);
         if (!sent.ok) {
           busy = false;
           saveBtn.disabled = false;
@@ -3892,6 +4624,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     body.appendChild(card2);
 
     const switchMap = {};
+    const choiceMap = {};
     const addSwitch = (card, key, title, desc, after) => {
       const row = rowSwitch(title, desc, getCfg(key), (v) => {
         setCfg(key, v);
@@ -3900,6 +4633,24 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
       switchMap[key] = row.querySelector("input");
       card.appendChild(row);
     };
+    const addChoice = (card, key, title, desc, options, current, after) => {
+      const row = el("div", "eagle-row");
+      const text = el("div", "txt");
+      text.appendChild(el("div", "ttl", escapeHtml(title)));
+      if (desc) text.appendChild(el("div", "desc", escapeHtml(desc)));
+      row.appendChild(text);
+      const select = el("select", "eagle-choice");
+      select.setAttribute("aria-label", title);
+      select.dataset.eagleSetting = key;
+      for (const [value, label] of options) {
+        const option = document.createElement("option");
+        option.value = value; option.textContent = label; select.appendChild(option);
+      }
+      select.value = current();
+      select.addEventListener("change", () => { setCfg(key, select.value); if (after) after(); hint.textContent = "已保存"; });
+      choiceMap[key] = { select, current };
+      row.appendChild(select); card.appendChild(row);
+    };
 
     /* Appearance card. */
     const cardAppearance = el("div", "eagle-card");
@@ -3907,10 +4658,16 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     addSwitch(cardAppearance, "darkMode", "深色模式",
       "开启后设置面板和保存前选择文件夹面板使用深色外观；默认关闭（浅色）。",
       () => applyPanelTheme(panel));
+    addChoice(cardAppearance, "actionLanguage", "浮动操作语言", "拼图、引用保存等浮动操作文字；默认简体中文。", [["zh-CN", "简体中文"], ["en", "English"]],
+      () => getCfg("actionLanguage") === "en" ? "en" : "zh-CN", () => { hideCollageFab(); hideQuoteFab(); });
     body.appendChild(cardAppearance);
 
     /* Card 3: behavior. */
     const card3 = el("div", "eagle-card");
+    card3.appendChild(el("div", "eagle-card-title", "收藏与浏览"));
+    addChoice(card3, "notificationMode", "保存通知", "网页通知显示实际提交与入库确认；Eagle 原生通知由客户端决定，可能因版本或设置不同。", [["custom", "仅网页"], ["official", "仅 Eagle"], ["both", "两者"]],
+      notificationMode, () => { if (!customNotice()) { hideSavePreview(0); hideButtonTip(); } });
+    addSwitch(card3, "hidePromoted", "隐藏广告帖子", "仅隐藏带明确广告标记的帖子；不按正文关键词过滤，可随时恢复。", refreshPromotedVisibility);
     addSwitch(card3, "askCategory", "保存前选择文件夹", "点击后先选文件夹、标签和备注。");
     addSwitch(card3, "preventResave", "防止重复下载",
       "开启后，已保存的条目再次点击不会重复保存；关闭后可再次保存（便于测试）。");
@@ -3926,6 +4683,30 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     addSwitch(card3, "likeOnSave", "保存时同时点赞", "保存被接受后，同时喜欢当前帖子。");
     addSwitch(card3, "originalAndTranslation", "原文与翻译",
       "{full-text} 使用原文；Eagle 注释（备注）自动加上翻译后的文本（X 显示翻译时）。");
+    addSwitch(card3, "authorTag", "添加作者标签", "可选：保存时添加稳定的 @用户名 标签，不修改已有收藏。");
+    addSwitch(card3, "authorFolderEnabled", "按作者自动归档", "仅新保存项目：在选定的已有根目录下按作者创建或复用子文件夹；手动选择优先。", () => refreshAuthorRootChoices());
+    addChoice(card3, "authorRootId", "作者归档根目录", "选择 Eagle 中已有文件夹。不会自动创建根目录、移动或整理历史收藏。", [["", "请选择根目录"]], () => String(getCfg("authorRootId") || ""));
+    const rootSelect = choiceMap.authorRootId.select;
+    let rootChoiceLoading = false;
+    async function refreshAuthorRootChoices() {
+      if (rootChoiceLoading) return;
+      rootChoiceLoading = true;
+      try {
+        const list = await getFolders(true);
+        if (!rootSelect.isConnected) return;
+        const saved = String(getCfg("authorRootId") || "");
+        rootSelect.replaceChildren();
+        const option = document.createElement("option"); option.value = ""; option.textContent = "请选择已有根目录"; rootSelect.appendChild(option);
+        for (const f of flattenFolders(list, 0)) {
+          const o = document.createElement("option"); o.value = f.id; o.textContent = f.name; rootSelect.appendChild(o);
+        }
+        if (saved && !Array.from(rootSelect.options).some((o) => o.value === saved)) {
+          const missing = document.createElement("option"); missing.value = saved; missing.textContent = "原目录暂不可用（请重新选择）"; rootSelect.appendChild(missing);
+        }
+        rootSelect.value = saved;
+      } finally { rootChoiceLoading = false; }
+    }
+    rootSelect.addEventListener("focus", refreshAuthorRootChoices);
     body.appendChild(card3);
 
     panel.appendChild(body);
@@ -3949,6 +4730,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     document.body.appendChild(mask);
     mask.setAttribute("aria-labelledby", "eagle-settings-title");
     initDialog(mask, panel, panel.querySelector(".eagle-btn.primary") || null);
+    if (getCfg("authorFolderEnabled")) refreshAuthorRootChoices();
 
     function updatePreview() {
       const tg = collectTargets(article);
@@ -3973,6 +4755,8 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
       }
       tpl.value = DEFAULT_TEMPLATE;
       for (const [key, inp] of Object.entries(switchMap)) inp.checked = !!getCfg(key);
+      for (const { select, current } of Object.values(choiceMap)) select.value = current();
+      refreshPromotedVisibility();
       applyPanelTheme(panel);
       const cur = currentSegKey();
       segEls.forEach((x) => {
@@ -4004,8 +4788,8 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
   let foldersCache = null;
   let tagsCache = null;
 
-  async function getFolders() {
-    if (foldersCache) return foldersCache;
+  async function getFolders(fresh = false) {
+    if (foldersCache && !fresh) return foldersCache;
     try {
       foldersCache = ((await apiGet("/api/folder/list")) || {}).data || [];
       return foldersCache;
@@ -4026,6 +4810,75 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
       if (f.children && f.children.length) out.push(...flattenFolders(f.children, depth + 1));
     }
     return out;
+  }
+
+  const AUTO_AUTHOR_FOLDER = "__eagle_auto_author__";
+  const authorFolderJobs = new Map();
+  function authorFolderName(profile) {
+    const handle = validHandle(profile?.handle).toLowerCase();
+    if (!handle) return "";
+    const display = Array.from(String(profile.display || "").normalize("NFC").replace(/[<>:"/\\|?*\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g, "_").replace(/\s+/g, " ").trim().replace(/[ .]+$/, "")).slice(0, 64).join("");
+    return !display || display.toLowerCase() === handle || display === "@" + handle ? "@" + handle : display + " (@" + handle + ")";
+  }
+  function folderAtId(tree, id) {
+    for (const f of tree || []) {
+      if (f?.id === id) return f;
+      if (Array.isArray(f?.children)) { const nested = folderAtId(f.children, id); if (nested) return nested; }
+    }
+    return null;
+  }
+  function authorChild(root, handle) {
+    const suffix = "(@" + handle + ")";
+    const matches = root.children.filter((f) => {
+      const name = String(f?.name || "").trim().toLowerCase();
+      return name === "@" + handle || name.endsWith(" " + suffix);
+    });
+    if (matches.length > 1) throw new Error("存在多个同一作者目录，请手动选择");
+    return matches[0] || null;
+  }
+  async function currentFolderTree() {
+    const result = await apiGet("/api/folder/list");
+    if (!Array.isArray(result?.data)) throw new Error("无法读取 Eagle 文件夹");
+    foldersCache = result.data;
+    return result.data;
+  }
+  async function ensureAuthorFolder(rootId, profile) {
+    const handle = validHandle(profile?.handle).toLowerCase();
+    if (!rootId) throw new Error("尚未选择作者归档根目录");
+    if (!handle) throw new Error("当前帖作者身份未确认，请手动选择目录");
+    const key = rootId + ":" + handle;
+    if (authorFolderJobs.has(key)) return authorFolderJobs.get(key);
+    const task = async () => {
+      const root = folderAtId(await currentFolderTree(), rootId);
+      if (!root || !Array.isArray(root.children)) throw new Error("选定根目录不在当前 Eagle 库中");
+      const existing = authorChild(root, handle);
+      if (existing?.id) return existing.id;
+      const created = await apiPost("/api/folder/create", { folderName: authorFolderName(profile), parent: rootId });
+      if (created?.status !== "success") throw new Error("Eagle 创建作者目录失败");
+      // Verify the new folder in the selected parent. Do not attempt another
+      // create if the API accepted it but a receipt is missing or ambiguous.
+      const updated = folderAtId(await currentFolderTree(), rootId);
+      if (!updated || !Array.isArray(updated.children)) throw new Error("创建请求已接受，但根目录尚未确认");
+      const child = authorChild(updated, handle);
+      if (!child?.id) throw new Error("创建请求已接受，但子目录尚未确认，请检查后重试");
+      return child.id;
+    };
+    const work = (typeof navigator !== "undefined" && navigator.locks?.request)
+      ? navigator.locks.request("eagle-author-folder:" + key, task) : task();
+    const promise = Promise.resolve(work).finally(() => authorFolderJobs.delete(key));
+    authorFolderJobs.set(key, promise);
+    return promise;
+  }
+  async function prepareSaveExtra(extra, article) {
+    if (extra?.folderPrepared || !getCfg("authorFolderEnabled")) return extra;
+    if (extra && Object.prototype.hasOwnProperty.call(extra, "folderId") && !extra.autoAuthorFolder) return extra;
+    if (extra?.derivedSources?.length > 1) throw new Error("多个原帖的拼图需手动选择归档目录");
+    const rootId = String(getCfg("authorRootId") || "");
+    const folderId = await ensureAuthorFolder(rootId, authorProfileFor(article, extra?.mediaSource || getStatusInfo(article)));
+    return { ...extra, folderId, folderPrepared: true };
+  }
+  function derivedSourcesNote(sources) {
+    return sources?.length > 1 ? actionText("拼图素材来源：", "Collage media sources:") + "\n" + sources.join("\n") : "";
   }
 
   function openCategoryPanel(targets, article, onConfirm, previewName) {
@@ -4057,7 +4910,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     nameInput.type = "text";
     nameInput.style.fontFamily = "inherit";
     nameInput.style.minHeight = "0";
-    nameInput.value = targets.length === 1 ? (previewName || buildName(article, targets[0].url)) : "";
+    nameInput.value = targets.length === 1 ? (previewName || buildName(article, targets[0].url, targets[0].sourceStatus)) : "";
     if (targets.length > 1) nameInput.placeholder = "多项时按文件名格式生成";
     card.appendChild(mkField("文件名", nameInput));
 
@@ -4075,7 +4928,9 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     folderSelect.appendChild(folderBtn);
     folderSelect.appendChild(folderMenu);
     card.appendChild(mkField("文件夹", folderSelect));
-    let folderValue = "";
+    const chosenAuthorName = targets.length === 1 ? authorFolderName(authorProfileFor(article, targets[0].sourceStatus || getStatusInfo(article))) : "";
+    const authorOption = getCfg("authorFolderEnabled") ? { id: AUTO_AUTHOR_FOLDER, name: chosenAuthorName ? "按作者自动归档：" + chosenAuthorName : "分别按素材原作者自动归档" } : null;
+    let folderValue = authorOption ? AUTO_AUTHOR_FOLDER : "";
     let folderOptions = [{ id: "", name: "不指定（存到「全部」）" }];
     function renderFolderMenu() {
       folderMenu.innerHTML = "";
@@ -4094,13 +4949,13 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
       }
     }
     function setFolderOptions(list) {
-      folderOptions = [{ id: "", name: "不指定（存到「全部」）" }].concat(list || []);
+      folderOptions = (authorOption ? [authorOption] : []).concat([{ id: "", name: "不指定（存到「全部」）" }], list || []);
       const cur = folderOptions.find((f) => f.id === folderValue) || folderOptions[0];
       folderValue = cur.id;
       folderLabel.textContent = cur.name;
       renderFolderMenu();
     }
-    renderFolderMenu();
+    setFolderOptions([]);
     folderBtn.addEventListener("click", (ev) => {
       ev.stopPropagation();
       const open = folderSelect.classList.toggle("open");
@@ -4341,9 +5196,11 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     anno.placeholder = "添加备注（可选）";
     // Preview the automatic note (translation when X is showing one) so the
     // save panel shows exactly what will be stored; the user can still edit it.
-    const autoNote = article ? tweetTextOf(article) : "";
+    const autoNote = article ? [annotationTextOf(article, "", targets.length === 1 ? targets[0].sourceStatus : null), derivedSourcesNote(targets.length === 1 ? targets[0].derivedSources : null)].filter(Boolean).join("\n\n") : "";
+    const mixedSources = targets.length > 1 && targets.some((target) => target.sourceStatus);
     if (autoNote) anno.value = autoNote;
     card.appendChild(mkField("备注", anno));
+    if (mixedSources) card.appendChild(el("div", "eagle-collage-hint", "多来源素材：不编辑默认备注时，将按每项实际原作者分别生成备注；编辑后使用你的自定义备注。"));
 
     body.appendChild(card);
     panel.appendChild(body);
@@ -4371,7 +5228,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     getFolders().then((raw) => {
       const flat = flattenFolders(raw, 0);
       const last = String(getCfg("lastFolderId") || "");
-      if (remember && last && flat.some((f) => f.id === last)) folderValue = last;
+      if (!authorOption && remember && last && flat.some((f) => f.id === last)) folderValue = last;
       setFolderOptions(flat);
       hint.textContent = flat.length ? flat.length + " 个文件夹" : "未读取到文件夹";
       getTags().then((tags) => {
@@ -4396,12 +5253,13 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
 
     ok.addEventListener("click", async () => {
       const extra = {
-        folderId: folderValue,
+        folderId: folderValue === AUTO_AUTHOR_FOLDER ? "" : folderValue,
+        autoAuthorFolder: folderValue === AUTO_AUTHOR_FOLDER,
         tags: Array.from(tagSet),
-        annotation: anno.value.trim(),
+        annotation: mixedSources && anno.value.trim() === autoNote.trim() ? undefined : anno.value.trim(),
         name: nameInput.value.trim(),
       };
-      if (getCfg("rememberFolder")) setCfg("lastFolderId", extra.folderId);
+      if (getCfg("rememberFolder") && !extra.autoAuthorFolder) setCfg("lastFolderId", extra.folderId);
       // Record tag frequency for suggestion ordering; never pre-select them.
       try {
         const usage = Object.assign({}, getCfg("tagUsage") || {});
@@ -4460,6 +5318,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     let queued = false;
     const candidates = [];
     try {
+      if (node.closest('.eagle-bar-wrap,.eagle-panel-mask,.eagle-save-preview,.eagle-media-action')) return false;
       if (node.matches('article,[role="article"]')) candidates.push(node);
       const anc = node.closest && node.closest('article,[role="article"]');
       if (anc) candidates.push(anc);
@@ -4531,15 +5390,19 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
           let queued = false;
           let removed = false;
           for (const rec of records) {
-            if (rec.type === "attributes") { if (queueArticleNode(rec.target)) queued = true; continue; }
+            if (rec.type === "attributes") {
+              if (rec.attributeName === "aria-label" && (!getCfg("hidePromoted") || (!AD_LABELS.has(String(rec.target.getAttribute("aria-label") || "").trim().toLowerCase()) && !rec.target.closest(".eagle-promoted-hidden")))) continue;
+              if (queueArticleNode(rec.target)) queued = true; continue;
+            }
+            if (rec.type === "characterData") { if (getCfg("hidePromoted") && queueArticleNode(rec.target.parentElement)) queued = true; continue; }
             for (const node of rec.addedNodes) if (queueArticleNode(node)) queued = true;
-            if (rec.removedNodes.length) removed = true;
+            if (rec.removedNodes.length) { removed = true; if (queueArticleNode(rec.target)) queued = true; }
           }
           if (removed) pruneBarObservers();
           if (queued) scheduleMediaScan(220);
         });
         scanObserver.observe(document.documentElement, {
-          childList: true, subtree: true, attributes: true, attributeFilter: ["src"],
+          childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["src", "data-testid", "data-promoted", "data-ad", "aria-label"],
         });
       } catch (e) { scanObserver = null; }
     }
@@ -4598,7 +5461,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
   }
 
   function boot() {
-    log("脚本已加载 v3.6.9.8");
+    log("脚本已加载 v3.7.0");
     injectCSS();
     loadLibraryIndex();
     runMediaScan();
@@ -4609,7 +5472,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
       resizeTimer = setTimeout(() => {
         refreshOwnedMetrics();
         if (eagleTipOwner && eagleTipEl) placeTipBubble(eagleTipOwner, eagleTipEl);
-        placeSavePreview(savePreviewOwner);
+        scheduleSavePreviewPosition();
         scheduleCollagePosition();
         scheduleQuotePosition();
       }, 150);
@@ -4624,7 +5487,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     });
     window.addEventListener("scroll", () => {
       hideButtonTip();
-      placeSavePreview(savePreviewOwner);
+      scheduleSavePreviewPosition();
       scheduleCollagePosition();
       scheduleQuotePosition();
     }, true);
@@ -4660,7 +5523,10 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);
   else boot();
 
-  window.__eagleMedia = {
+  // The offline browser fixtures deliberately load this file by file://. Do
+  // not place a privileged Eagle proxy or private index/config on live X pages.
+  const offlineFixture = typeof location !== "undefined" && location.protocol === "file:" && /\/tests\/browser-[a-z-]+\.html$/i.test(location.pathname);
+  if (offlineFixture) window.__eagleMedia = {
     videos: () => Array.from(mediaIdToUrl.entries()),
     images: () => Array.from(imageUrlSet),
     perfStats: () => ({
@@ -4720,12 +5586,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
       if (intervalMs) CONFIRM_INTERVAL_MS = intervalMs;
     },
     reloadLibrary: () => {
-      library.loaded = false;
-      savedIds.clear();
-      library.items.clear();
-      library.mediaItems.clear();
-      library.nameItems.clear();
-      library.status.clear();
+      invalidateLibraryIndex();
       return loadLibraryIndex();
     },
     // Diagnostics: snapshot key state for missing panels or buttons.

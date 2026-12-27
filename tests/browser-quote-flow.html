@@ -1,0 +1,69 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'self' file:; style-src 'unsafe-inline'; img-src data:; connect-src 'none'">
+<title>Eagle quote media identity and provenance</title>
+<output id="result">RUNNING</output>
+<article id="main" style="width:480px"><div data-testid="User-Name"><a href="/parent">Parent</a></div><a href="/parent/status/100"><time datetime="2026-01-01">now</time></a><div data-testid="tweetText">Main post</div><img width="80" height="40" src="https://pbs.twimg.com/media/ParentPhotoAAA.jpg?name=small">
+<div id="quote" role="link" data-href="https://twitter.com/oldname/status/201/photo/1?ref_src=twsrc" style="padding:10px;border:1px solid #ccc;width:400px"><div data-testid="User-Name"><a href="/oldname">Old name</a></div><div data-testid="tweetText">一行<br>Deuxième ligne</div><div data-testid="videoPlayer" style="height:60px;width:200px"><img width="100" height="50" src="https://pbs.twimg.com/ext_tw_video_thumb/20001/pu/img/QuotedPosterAAA.jpg?name=small"><button aria-label="Play video">▶</button></div><div style="height:40px">Quote footer</div></div>
+<div id="unresolved" role="link" data-href="/waiting/status/202" style="padding:10px;border:1px solid #ccc;width:400px"><div data-testid="User-Name"><a href="/waiting">Waiting</a></div><div data-testid="tweetText">Video without variants</div><div data-testid="videoPlayer"><img width="100" height="40" src="https://pbs.twimg.com/media/NotTheVideoAAA.jpg?name=small"><button aria-label="Play video">▶</button></div></div>
+<div role="group"><button data-engagement-action="reply">Reply</button></div></article>
+<script>
+const result=document.querySelector('#result'),cfg={preventResave:false,authorTag:true}, rows=[],sent=[];
+window.addEventListener('error',ev=>result.textContent='FAIL: '+ev.message);
+window.GM_getValue=(k,otherwise)=>Object.hasOwn(cfg,k)?cfg[k]:otherwise;
+window.GM_setValue=(k,v)=>cfg[k]=v;
+const base='https://'+'video.twimg.com/';
+const vlow=base+'ext_tw_video/20001/pu/vid/320x180/low.mp4';
+const vhigh=base+'ext_tw_video/20001/pu/vid/1280x720/high.mp4';
+const unrelated=base+'ext_tw_video/99999/pu/vid/1920x1080/other.mp4';
+const post=(id,handle,name,text,media)=>({rest_id:String(id),core:{user_results:{result:{legacy:{screen_name:handle,name}}}},legacy:{id_str:String(id),full_text:text,extended_entities:{media}}});
+const real=post(201,'realquote','引用作者','一行\nDeuxième ligne',[{type:'video',id_str:'20001',expanded_url:'https://x.com/realquote/status/201/video/1',media_url_https:'https://pbs.twimg.com/ext_tw_video_thumb/20001/pu/img/QuotedPosterAAA.jpg',video_info:{variants:[{url:vlow,content_type:'video/mp4',bitrate:256000},{url:vhigh,content_type:'video/mp4',bitrate:2176000},{url:'https://video.twimg.com/ext_tw_video/20001/playlist.m3u8',content_type:'application/x-mpegURL'}]}}]);
+const pending=post(202,'waiting','Waiting','Video without variants',[{type:'animated_gif',id_str:'20002',media_url_https:'https://pbs.twimg.com/media/NotTheVideoAAA.jpg',video_info:{variants:[]}}]);
+const parent=post(100,'parent','Parent','Main post',[{type:'photo',id_str:'1',expanded_url:'https://x.com/parent/status/100/photo/1',media_url_https:'https://pbs.twimg.com/media/ParentPhotoAAA.jpg'}]);parent.quoted_status_result={result:real};
+window.fetch=async()=>new Response(JSON.stringify({data:{parent,pending,unrelated:post(303,'other','Other','unrelated',[{type:'video',id_str:'99999',video_info:{variants:[{url:unrelated,bitrate:5000000,content_type:'video/mp4'}]}}])}}),{headers:{'content-type':'application/json'}});
+window.GM_xmlhttpRequest=({method,url,data,onload,onerror})=>{
+  const path=new URL(url).pathname;
+  if(method==='GET'&&path==='/api/item/list')return onload({status:200,responseText:JSON.stringify({status:'success',data:rows})});
+  if(method==='POST'&&path==='/api/item/addFromURL'){
+    const p=JSON.parse(data);sent.push(p);rows.unshift({id:'item-'+sent.length,name:p.name,ext:p.url.includes('.mp4')?'mp4':'jpg',url:p.website,tags:p.tags});
+    return onload({status:200,responseText:'{"status":"success"}'});
+  }onerror();
+};
+</script>
+<script src="../save-twitter-media-to-eagle.user.js"></script>
+<script>
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+async function until(f,label){for(let i=0;i<600;i++){if(f())return;await sleep(10);}throw Error(label);}
+function check(v,label){if(!v)throw Error(label);}
+const article=document.querySelector('#main'), quote=document.querySelector('#quote'), waiting=document.querySelector('#unresolved');
+const button=()=>article.querySelector('.eagle-bar-btn:not(.eagle-gear)');
+async function hover(root){root.dispatchEvent(new PointerEvent('pointerenter'));await until(()=>document.querySelector('.eagle-quote-fab.show'),'quote fab hidden');return document.querySelector('.eagle-quote-fab');}
+addEventListener('load',async()=>{
+  try{
+    window.__eagleMedia.setConfirmTimeout(25,5);window.__eagleMedia.rescan();await until(button,'main button absent');
+    let m=window.__eagleMedia.media(quote);check(m.targets.length===0&&m.pending>0,'quote poster state '+JSON.stringify(m)+'; status '+JSON.stringify(window.__eagleMedia.statusInfo(quote)));
+    await fetch('https://x.com/i/api/graphql/fixture/TweetDetail');
+    await until(()=>window.__eagleMedia.media(quote).targets.some(t=>t.url===vhigh),'owned high-quality variant never resolved');
+    m=window.__eagleMedia.media(quote);check(m.targets.length===1&&m.targets[0].url===vhigh,'wrong or unrelated quote variant selected');
+    check(window.__eagleMedia.statusInfo(quote).url==='https://x.com/realquote/status/201','quote permalink did not canonicalize by exact owner');
+    check(window.__eagleMedia.meta(quote,vhigh)['user-name']==='引用作者','wrong quote author');
+    const fa=await hover(quote);await sleep(160);const r=fa.getBoundingClientRect(),q=quote.getBoundingClientRect();
+    check(Math.abs(r.right-(q.right-8))<=2&&Math.abs(r.bottom-(q.bottom-8))<=2,'action not anchored to whole-card bottom right: '+JSON.stringify([r.toJSON(),q.toJSON()]));
+    fa.click();await until(()=>sent.length===1,'quote save not submitted');
+    check(sent[0].url===vhigh&&sent[0].website==='https://x.com/realquote/status/201/video/1','quote save wrong target or source');
+    check(sent[0].annotation.includes('引用作者 (@realquote)')&&sent[0].annotation.includes('一行\nDeuxième ligne')&&sent[0].tags.includes('@realquote'),'quote author/line breaks/tag lost');
+    quote.dispatchEvent(new PointerEvent('pointerleave'));await sleep(200);
+    const fb=await hover(waiting);fb.click();await sleep(100);
+    check(sent.length===1&&window.__eagleMedia.media(waiting).pending===1,'unresolved quote submitted a thumbnail');
+    button().click();await until(()=>sent.length===2,'parent save not submitted');
+    check(sent[1].url.includes('ParentPhotoAAA')&&sent[1].website==='https://x.com/parent/status/100/photo/1','parent save captured quoted media');
+    const tall=document.createElement('div');tall.id='tall';tall.setAttribute('role','link');tall.setAttribute('data-href','/tall/status/404');tall.style.cssText='height:1000px;width:400px';tall.innerHTML='<div data-testid="User-Name">Tall</div><div data-testid="tweetText">Tall quote</div><img width="120" height="80" src="https://pbs.twimg.com/media/TallQuotePhotoAAA.jpg">';article.appendChild(tall);
+    waiting.dispatchEvent(new PointerEvent('pointerleave'));await sleep(200);window.__eagleMedia.rescan();tall.scrollIntoView({block:'start'});await sleep(50);tall.dispatchEvent(new PointerEvent('pointerenter'));await sleep(180);
+    check(!document.querySelector('.eagle-quote-fab.show'),'clipped bottom floated over tall quote media');
+    window.scrollTo(0,scrollY+tall.getBoundingClientRect().bottom-innerHeight+15);
+    await until(()=>document.querySelector('.eagle-quote-fab.show'),'clipped quote lost its scope on scroll without pointer re-entry');
+    check(Math.abs(document.querySelector('.eagle-quote-fab').getBoundingClientRect().bottom-(tall.getBoundingClientRect().bottom-8))<=3,'tall quote action did not recover at card bottom');
+    result.textContent='PASS: poster-only quote stays pending until exact owned video variant, canonical source & author notes, whole-card action, no unresolved thumbnail or foreign parent media.';
+  }catch(e){result.textContent='FAIL: '+e.message;}
+});
+</script>

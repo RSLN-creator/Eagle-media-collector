@@ -3,8 +3,7 @@
 从仓库根目录执行（无需下载依赖）：
 
 ```sh
-node --test tests/save-flow.test.cjs
-node --test tests/collage-layout.test.cjs
+node --test tests/*.test.cjs
 node --check save-twitter-media-to-eagle.user.js
 node docs/check-userscript-metadata.js
 node docs/check-greasy-fork-description.js
@@ -26,10 +25,21 @@ Node 测试运行真实用户脚本的保存、确认与延迟入库逻辑，在
 
 `tests/browser-collage-flow.html` 使用真实浏览器 DOM、Canvas 和 PNG 编码，虚拟图片、X URL 与 Eagle API 响应，无外部网络连接。五张图片使用实际案例尺寸 652/801/1229/862/535×2048，预期原尺寸 4079×2048；七张等尺寸 1024×512 则缩至 4096×292。逐条断言预览、反转、PNG 的缝两侧像素不透明且颜色正确，并验证源图固有黑条仍为实心黑色、实际阶段计数及每张原图只请求一次。没有使用实际作者的图画或真实收藏库。
 
-Windows 上可使用 Node 22+ 的本地临时 Edge/Chromium 配置运行两个浏览器夹具（每次启动独立无扩展浏览器；路径可替换为自己的浏览器）：
+Windows 上可使用 Node 22+ 的本地临时 Edge/Chromium 配置运行全部浏览器夹具（每次启动独立无扩展浏览器；路径可替换为自己的浏览器）：
 
 ```sh
 node tests/run-browser-fixtures.cjs "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe"
 ```
 
 该程序通过本地 DevTools 接口等待夹具真实运行完成，而不是用虚拟时间跳过异步图片解码；输出 `PASS` 或 `FAIL`。浏览器测试的传输延时为人工注入，不代表真实 CDN/Eagle 性能。
+
+## 3.7.0 回归范围
+
+- `browser-polish-flow.html`：默认关闭的广告过滤、动态新增/移除标记及恢复、正文假阳性排除、三通知设置、离屏淡出但继续等回执、浮动按钮文字符号切换。
+- `browser-quote-flow.html`：接收模拟 X 页面原帖结构化响应，高码率引用视频、未知视频不保存缩略图、主帖隔离、卡片下缘按钮以及来源、作者和多语言备注。
+- `author-folder.test.cjs` 与 `browser-author-folder.html`：默认不读/建目录、用户选择已有根、同名异作者隔离、显示名变化复用、并发创建合并、异常不乱存、手动分类覆盖。目录操作仅在内存模拟。
+- `browser-inline-source.html`：引用同一个真实公开案例的帖子 ID / 素材身份结构和合成数据，验证 inline `from @` 不是普通引用卡，真实原帖来源、混合主帖媒体、确定重复直接终态、不同多图相册图片不误判、已核验资产回执跨帖复用。未保存真实作者作品。
+- `pacing.test.cjs`：正常节奏区间、HTTP 429 和 Retry-After、取消/暂停后续及 HTTP 200 无法解析时不冒称成功。
+- `collage-layout.test.cjs` 与 `browser-collage-flow.html`：加入两路峰值、失败取消同伴不启动额外请求、压缩预算及真实阶段核对。浏览器像素/尺寸测试仍维持原 3.6.9.8 几何断言。
+
+可选参数只运行指定夹具：`node tests/run-browser-fixtures.cjs "<浏览器路径>" browser-inline-source.html`。实际 X 页面和 Eagle 客户端行为仍应在一次性测试库验收；以上夹具不访问生产库。
