@@ -1,0 +1,20 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none';script-src 'unsafe-inline' 'self' file:;style-src 'unsafe-inline';connect-src 'none';img-src data:">
+<output id="result">RUNNING</output><article style="width:290px"><a href="/test/status/1"><time>now</time></a><img width="100" height="30" src="https://pbs.twimg.com/media/TooltipNarrowAAA.jpg"><div role="group" style="display:flex;justify-content:space-between"><button data-engagement-action="reply">Reply</button><button data-engagement-action="share" aria-label="Share post"><svg width="19" height="19"></svg></button></div></article>
+<script>window.GM_getValue=(k,d)=>d;window.GM_xmlhttpRequest=({onload})=>onload({status:200,responseText:'{"status":"success","data":[]}'});</script>
+<script src="../save-twitter-media-to-eagle.user.js"></script><script>
+const sleep=n=>new Promise(r=>setTimeout(r,n));async function wait(f,l){for(let i=0;i<300;i++){if(f())return;await sleep(10)}throw Error(l)}
+addEventListener('load',async()=>{try{
+ if(innerWidth!==320)throw Error('fixture viewport '+innerWidth);
+ window.__eagleMedia.rescan();await wait(()=>document.querySelector('.eagle-gear'),'missing gear');
+ const gear=document.querySelector('.eagle-gear');
+ for(const message of ['收藏设置','已保存到 Eagle','这是需要完整展示的一行很长的文本确认不会超出黑色提示框，这是第二段说明','Saved to Eagle — a very long confirmation message that must remain fully inside the black pill and not spill out']){
+   gear.blur();gear.dataset.eagleTip=message;gear.focus({preventScroll:true});
+   await wait(()=>document.querySelector('.eagle-tip-bubble.show')?.textContent===message,'missing message');
+   const tip=document.querySelector('.eagle-tip-bubble'),r=tip.getBoundingClientRect();
+   const range=document.createRange();range.selectNodeContents(tip);
+   if(r.left<0||r.right>innerWidth||r.top<0||r.bottom>innerHeight||r.height<22||!Array.from(range.getClientRects()).every(x=>x.left>=r.left+2&&x.right<=r.right-2&&x.top>=r.top-1&&x.bottom<=r.bottom+1))throw Error('overflow at 320px: '+message);
+ }
+ document.querySelector('#result').textContent='PASS: real 320px viewport; four short/long Chinese/English tooltips fit inside pill and viewport.';
+}catch(e){document.querySelector('#result').textContent='FAIL: '+e.message;}});
+</script>

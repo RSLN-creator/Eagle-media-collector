@@ -2,7 +2,7 @@
 // @name         Save Twitter/X Media to Eagle
 // @name:zh-CN   Twitter/X 媒体收藏到 Eagle
 // @namespace    https://github.com/Frostleaf0929/Eagle-media-collector
-// @version      3.7.3
+// @version      3.7.4
 // @description  Add an Eagle button to the tweet action bar: one click saves the original video/images into Eagle. Visual settings panel, custom filename template with sequence numbers, optional categorize dialog, jump-to-Eagle links.
 // @description:zh-CN  在推文操作栏加 Eagle 按钮，一键把原视频/原图存进 Eagle；可视化设置面板、自定义文件名与序号、可选分类面板、可跳转 Eagle
 // @author       Frostleaf0929
@@ -83,6 +83,8 @@
     actionLanguage: "zh-CN",
     authorTag: false,
     authorFolderEnabled: false,
+    authorGroupEnabled: true, // New author saves use A–Z / Others, not old direct folders.
+    authorQuarterEnabled: true, // Applies only when the user enables author routing.
     authorRootId: "",
     nameTemplate: DEFAULT_TEMPLATE,
     lastFolderId: "",
@@ -146,6 +148,7 @@
   const tweetOriginalById = new Map();
   const postMediaById = new Map();
   const postAuthorById = new Map();
+  const postPublishedById = new Map();
 
   // Diagnostics for network harvesting (exposed via __eagleMedia.netStats()).
   const netStats = {
@@ -369,6 +372,8 @@
         const id = reliableNumericId(node.rest_id) || reliableNumericId(legacy.id_str);
         if (id) {
           harvestOwnedMedia(id, legacy);
+          const published = validPostDate(legacy.created_at);
+          if (published) cachePostRecord(postPublishedById, id, published);
           const user = node.core?.user_results?.result;
           const handle = validHandle(user?.core?.screen_name || user?.legacy?.screen_name);
           const authorDisplay = normalizePostText(user?.core?.name || user?.legacy?.name);
@@ -939,6 +944,39 @@
     return null;
   }
 
+  function validPostDate(raw) {
+    if (typeof raw !== "string" || !raw.trim()) return "";
+    // X supplies ISO time[datetime] or its legacy created_at timestamp. Reject
+    // relative time labels, dates without timezone, and fabricated defaults.
+    if (!/^\d{4}-\d\d-\d\dT.*(?:Z|[+-]\d\d:?\d\d)$/i.test(raw) &&
+        !/^[A-Za-z]{3} [A-Za-z]{3} \d{1,2} \d\d:\d\d:\d\d [+-]\d{4} \d{4}$/.test(raw)) return "";
+    const parts=raw.match(/^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)/);
+    if(parts){const [,y,m,d,h,min,sec]=parts.map(Number);if(m<1||m>12||d<1||d>new Date(Date.UTC(y,m,0)).getUTCDate()||h>23||min>59||sec>59)return "";}
+    const ms = Date.parse(raw);
+    if (!Number.isFinite(ms)) return "";
+    const d = new Date(ms);
+    return d.getUTCFullYear() >= 2006 && d.getUTCFullYear() <= 2100 ? d.toISOString() : "";
+  }
+
+  function publishedDateFor(article, status) {
+    if (!status?.id) return {value:"",source:"unknown"};
+    try {
+      if (article && getStatusInfo(article)?.id === status.id) {
+        const node = ownQuery(article,"time[datetime]");
+        const iso = validPostDate(node?.getAttribute("datetime"));
+        if (iso) return {value:iso,source:"X time[datetime]",display:node?.innerText?.trim()||""};
+      }
+    } catch (e) {}
+    const cached = postPublishedById.get(String(status.id));
+    return cached ? {value:cached,source:"X exact post created_at"} : {value:"",source:"unknown"};
+  }
+  function publicationQuarter(iso) {
+    const value=validPostDate(iso);
+    if (!value) return "未知发布日期";
+    const d=new Date(value);
+    return d.getUTCFullYear()+"-Q"+(Math.floor(d.getUTCMonth()/3)+1);
+  }
+
   function tweetTextOf(article) {
     if (!article) return "";
     let node = ownQuery(article, '[data-testid="tweetText"]');
@@ -1008,20 +1046,18 @@
     const cached = status?.id && postAuthorById.get(status.id);
     let handle = cached?.handle || validHandle(status?.handle);
     let display = cached?.display || "";
-    if (status?.id && getStatusInfo(article)?.id !== status.id) return { handle, display: display || handle };
+    if (status?.id && getStatusInfo(article)?.id !== status.id) return { handle, display: display || handle, displayKnown:!!display };
     try {
       const box = ownQuery(article, '[data-testid="User-Name"], [id$="-author"]');
       if (box) {
         const profileLinks = Array.from(box.querySelectorAll('a[href^="/"]')).map((link) => ({ link, handle: validHandle((link.getAttribute("href") || "").match(/^\/([A-Za-z0-9_]+)$/)?.[1]) })).filter((x) => x.handle);
         if (!handle) handle = profileLinks[0]?.handle || "";
-        if (!display) {
-          const nameLink = profileLinks.find((x) => x.handle.toLowerCase() === handle.toLowerCase() && normalizePostText(x.link.textContent) && !normalizePostText(x.link.textContent).startsWith("@"));
-          display = normalizePostText(nameLink?.link.textContent || box.querySelector('div[dir="auto"]')?.textContent || "");
-          if (display === "@" + handle) display = "";
-        }
+        const nameLink=profileLinks.find(x=>x.handle.toLowerCase()===handle.toLowerCase()&&normalizePostText(x.link.textContent)&&!normalizePostText(x.link.textContent).startsWith("@"));
+        const domDisplay=normalizePostText(nameLink?.link.textContent||box.querySelector('div[dir="auto"]')?.textContent||"");
+        if(domDisplay&&domDisplay!=="@"+handle)display=domDisplay;
       }
     } catch (e) {}
-    return { handle, display: display || handle };
+    return { handle, display: display || handle, displayKnown:!!display };
   }
 
   /* Derive a GIF's mp4 URL directly from its poster.
@@ -1355,7 +1391,7 @@
     if (annotation) payload.annotation = annotation;
     // Folder resolution can take time; detached collage jobs must never write
     // to a different library merely because the original X post was recycled.
-    if (extra?.collage && extra.libraryEpoch !== undefined) {
+    if ((extra?.collage || extra?.snapshot) && extra.libraryEpoch !== undefined) {
       await ensureCurrentLibrary();
       if (library.epoch !== extra.libraryEpoch) throw new Error("Eagle 库已切换，本项未提交");
     }
@@ -1534,25 +1570,25 @@
     const key = mediaKey(target.url);
     if (!key) return null;
     const direct = library.mediaItems.get(key);
-    if (direct && itemMediaType(direct) === target.type && !isCollageItem(direct)) return direct;
+    if (direct && itemMediaType(direct) === target.type && !isDerivedItem(direct)) return direct;
     const sid = target.sourceStatus?.id || target.sourceStatusId || fallbackStatus;
     if (!sid) return null;
     const record = receiptMap().get(key);
     const sameLibrary = library.identity ? record?.libraryIdentity === library.identity : record?.sessionEpoch === library.receiptEpoch;
     const verified = sameLibrary && record?.bindingVersion === 2 && record.sourceStatusId === sid && record.type === target.type && library.items.get(record.itemId);
-    if (verified && statusIdOfUrl(verified.url) === sid && itemMediaType(verified) === target.type && !isCollageItem(verified) && ordinalCompatible(target, verified, sid)) return verified;
+    if (verified && statusIdOfUrl(verified.url) === sid && itemMediaType(verified) === target.type && !isDerivedItem(verified) && ordinalCompatible(target, verified, sid)) return verified;
     const { kind: mediaKind, index: mediaIndex } = targetOrdinal(target, sid) || {};
     if (mediaKind && mediaIndex) {
       const ordinal = Array.from(library.status.get(sid)?.values() || []).find((it) => {
         const ref = mediaPermalink(it.url);
-        return ref?.id === sid && ref.mediaKind === mediaKind && ref.mediaIndex === mediaIndex && itemMediaType(it) === target.type && !isCollageItem(it);
+        return ref?.id === sid && ref.mediaKind === mediaKind && ref.mediaIndex === mediaIndex && itemMediaType(it) === target.type && !isDerivedItem(it);
       });
       if (ordinal) return ordinal;
     }
     // Only when the original post's own loaded media list proves exactly one
     // asset of this type may an older renamed original-post save stand in for
     // the asset ID. A multi-image post's membership alone never proves which.
-    if (sourceHasUniqueAsset(target, sid)) return Array.from(library.status.get(sid)?.values() || []).find((it) => itemMediaType(it) === target.type && !isCollageItem(it) && ordinalCompatible(target, it, sid)) || null;
+    if (sourceHasUniqueAsset(target, sid)) return Array.from(library.status.get(sid)?.values() || []).find((it) => itemMediaType(it) === target.type && !isDerivedItem(it) && ordinalCompatible(target, it, sid)) || null;
     return null;
   }
   const library = {
@@ -1599,6 +1635,36 @@
     return !!it?.collage || String(it?.url || "").endsWith(COLLAGE_LINK_HASH) ||
       (Array.isArray(it?.tags) && it.tags.includes(COLLAGE_TAG)) ||
       (String(it?.ext || "").toLowerCase() === "png" && !!statusIdOfUrl(it?.url) && / 拼图$/.test(String(it?.name || "")));
+  }
+  let snapshotReceiptIds=null;
+  function snapshotReceiptMap(){
+    if(!snapshotReceiptIds){
+      const stored=getCfg("snapshotReceiptIds");
+      snapshotReceiptIds=new Map(Array.isArray(stored)?stored.filter(row=>Array.isArray(row)&&row.length===2&&typeof row[0]==="string"&&typeof row[1]==="string").slice(-1000):[]);
+    }
+    return snapshotReceiptIds;
+  }
+  function snapshotReceiptKey(it){
+    return library.identity&&it?.id?library.identity+"|"+String(it.id):"";
+  }
+  function rememberSnapshotReceipt(it,statusId){
+    const key=snapshotReceiptKey(it);if(!key||!statusId)return;
+    const map=snapshotReceiptMap();map.delete(key);map.set(key,String(statusId));
+    while(map.size>1000)map.delete(map.keys().next().value);
+    setCfg("snapshotReceiptIds",Array.from(map.entries()));
+  }
+  function isSnapshotItem(it) {
+    if (it?.snapshot)return true;
+    const statusId=statusIdOfUrl(it?.url),key=snapshotReceiptKey(it);
+    return String(it?.ext||"").toLowerCase()==="png"&&!!statusId&&(
+      (key&&snapshotReceiptMap().get(key)===statusId)||
+      / \d{4}-\d\d-\d\dT\d\d-\d\d-\d\d\.\d{3}Z 可见内容快照$/.test(String(it?.name||"")));
+  }
+  function isDerivedItem(it) { return isCollageItem(it)||isSnapshotItem(it); }
+  function snapshotFileName(name,capturedAt) {
+    const suffix=" "+new Date(capturedAt).toISOString().replace(/:/g,"-")+" 可见内容快照";
+    const base=sanitizeNamePart(name).replace(/ \d{4}-\d\d-\d\dT\d\d-\d\d-\d\d\.\d{3}Z 可见内容快照$/,"").trim()||"X";
+    return base.slice(0,MAX_NAME_LEN-suffix.length).trim()+suffix;
   }
   function collageFileName(name) {
     const base = sanitizeNamePart(name).replace(/ 拼图$/, "").trim() || "twitter media";
@@ -1692,7 +1758,7 @@
     if (it.isDeleted) return null;
     // Keep only the fields needed for exact membership checks and opening.
     // Full Eagle records (annotations, paths, sizes, etc.) stay out of RAM.
-    const rec = { id: it.id, name: it.name || "", url: it.url || "", ext: it.ext || "", collage: isCollageItem(it) };
+    const rec = { id: it.id, name: it.name || "", url: it.url || "", ext: it.ext || "", collage: isCollageItem(it), snapshot:isSnapshotItem(it) };
     library.items.set(key, rec);
     if (nm) library.nameItems.set(nm, rec);
     const mk = mediaKey(rec.url);
@@ -1852,7 +1918,7 @@
     if (exact) return exact;
     if (target.sourceStatus && target.sourceStatus.id !== sid) return null;
     const key = mediaKey(target.url), direct = key && library.mediaItems.get(key);
-    if (direct && !isCollageItem(direct) && (!direct.ext || itemMediaType(direct) === target.type)) return direct;
+    if (direct && !isDerivedItem(direct) && (!direct.ext || itemMediaType(direct) === target.type)) return direct;
     // A matching filename and type on a home-page link cannot identify the
     // originating post or its asset. Prefer a possible duplicate to a lost save.
     return null;
@@ -1946,14 +2012,14 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
 .eagle-tip-bubble{
   position:fixed; z-index:2147483600; pointer-events:none; opacity:0;
   transition:opacity .12s ease;
-  width:max-content; max-width:min(260px,calc(100vw - 16px));
-  padding:3px 8px;
+  display:block; box-sizing:border-box; width:max-content; max-width:min(320px,calc(100vw - 16px)); height:auto; min-height:22px;
+  padding:4px 9px;
   border-radius:999px;
   background:var(--x-tooltip-bg,#303030); color:var(--x-tooltip-fg,#fff);
   font-family:var(--x-font-sans,TwitterChirp,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif);
   font-weight:400;
-  font-size:calc(11px * var(--x-font-scale,1));
-  line-height:calc(14px * var(--x-font-scale,1));
+  font-size:12px;
+  line-height:1.4;
   white-space:normal; overflow-wrap:anywhere; text-align:center;
   box-shadow:0 2px 6px rgba(0,0,0,.12);
 }
@@ -2050,6 +2116,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
 .eagle-settings .eagle-panel-body{ display:flex; flex-direction:column; gap:calc(var(--spacing,4px) * 3); padding:calc(var(--spacing,4px) * 2) calc(var(--spacing,4px) * 6) calc(var(--spacing,4px) * 5); }
 .eagle-settings .eagle-card{ margin:0; padding:calc(var(--spacing,4px) * 4); border:1px solid var(--x-border-divider,rgba(128,128,128,.22)); border-radius:12px; background:transparent; }
 .eagle-settings .eagle-settings-group{ padding:0; }
+.eagle-snapshot-action{width:100%;min-height:38px;margin-bottom:2px;}
 .eagle-section-title{ cursor:pointer; padding:12px 14px; font:600 14px/20px var(--x-font-sans,system-ui,sans-serif); }
 .eagle-section-title:focus-visible{ outline:2px solid #1d9bf0; outline-offset:-3px; border-radius:11px; }
 .eagle-section-content{ padding:0 14px 12px; }
@@ -2382,10 +2449,12 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
         const c=getComputedStyle(x);
         return c.backgroundColor !== "transparent" && !/^rgba\([^)]*,\s*0\)$/.test(c.backgroundColor);
       });
-      nativeTipStyle = { fontFamily:tc.fontFamily,fontSize:tc.fontSize,fontWeight:tc.fontWeight,lineHeight:tc.lineHeight,color:tc.color };
+      nativeTipStyle = {fontFamily:tc.fontFamily,fontSize:Math.max(10,parseFloat(tc.fontSize))+"px",fontWeight:tc.fontWeight,color:tc.color};
       if (frame) {
         const c=getComputedStyle(frame);
-        Object.assign(nativeTipStyle,{backgroundColor:c.backgroundColor,borderRadius:c.borderRadius,padding:c.padding,boxShadow:c.boxShadow});
+        // Native wrappers may report zero padding or fixed height. Keep the pill
+        // content-sized and inherit only paint tokens, not its sizing constraints.
+        Object.assign(nativeTipStyle,{backgroundColor:c.backgroundColor,boxShadow:c.boxShadow});
       }
       break;
     }
@@ -3189,6 +3258,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
       type: t.type,
       sourceStatus: t.sourceStatus || null,
       sourceStatusId: t.sourceStatus?.id || null,
+      publishedAt: publishedDateFor(article,t.sourceStatus || saveStatus).value,
       sourceMediaKind: t.sourceStatus?.mediaKind || t.mediaKind || "",
       sourceMediaIndex: t.sourceStatus?.mediaIndex || t.mediaIndex || 0,
       sourceUnique: sourceHasUniqueAsset(t, t.sourceStatus?.id || saveStatus?.id),
@@ -3210,7 +3280,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
       }
       try {
         const sourceKey = plan.sourceStatusId || saveStatus?.id || "current";
-        if (!routedBySource.has(sourceKey)) routedBySource.set(sourceKey, prepareSaveExtra({ ...extra, mediaSource: plan.sourceStatus }, article));
+        if (!routedBySource.has(sourceKey)) routedBySource.set(sourceKey, prepareSaveExtra({ ...extra, mediaSource: plan.sourceStatus, publishedAt:plan.publishedAt,libraryEpoch:expectedEpoch }, article));
         const routed = await routedBySource.get(sourceKey);
         const result = await submitOne(plan.url, plan.name, { ...routed, mediaSource: plan.sourceStatus, mediaTarget: plan, libraryEpoch: expectedEpoch }, article);
         const duplicateReply = !result.started && exactExisting && /duplicate|already\s+exists|已存在|重复/i.test(String(result.error || ""));
@@ -3368,7 +3438,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
           } catch (e) { known = null; }
         } else { known = library.items.get(key); }
         if (library.epoch !== expectedEpoch) { entry.error = "Eagle 库已切换；原请求未确认"; continue; }
-        if (known && known.url === entry.existingCandidate.url && itemMediaType(known) === entry.type && !isCollageItem(known) && ordinalCompatible(entry, known, entry.sourceStatusId || statusId)) { entry.item = known; entry.existing = true; }
+        if (known && known.url === entry.existingCandidate.url && itemMediaType(known) === entry.type && !isDerivedItem(known) && ordinalCompatible(entry, known, entry.sourceStatusId || statusId)) { entry.item = known; entry.existing = true; }
       }
       if (!entry.item) entry.pending = PENDING_MARK;
     }
@@ -3382,7 +3452,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     if (it?.isDeleted) return false;
     const fallbackStatus = statusId;
     statusId = entry.sourceStatusId || statusId;
-    if (!!entry.collage !== isCollageItem(it)) return false;
+    if (!!entry.collage !== isCollageItem(it) || !!entry.snapshot !== isSnapshotItem(it)) return false;
     const type = itemMediaType(it);
     if (it.ext && type !== entry.type) return false;
     const key = entry.mediaKey !== undefined ? entry.mediaKey : mediaKey(entry.url);
@@ -3397,12 +3467,12 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     if (ref && ordinal && ref.id === statusId && ref.mediaKind === ordinal.kind && ref.mediaIndex === ordinal.index && type === entry.type) return true;
     // Bare status URLs do not prove the identity of an individual album asset.
     // Even a same-name fresh row can be an earlier delayed import of a sibling.
-    if (statusId && !entry.collage && !entry.sourceUnique && !sourceHasUniqueAsset(entry, statusId)) return false;
+    if (statusId && !entry.collage && !entry.snapshot && !entry.sourceUnique && !sourceHasUniqueAsset(entry, statusId)) return false;
     const itemName = normalizeNameKey(it.name);
     const name = normalizeNameKey(entry.name);
     const sanitized = normalizeNameKey(String(entry.name || "").replace(/%/g, ""));
     if (name && type === entry.type && (itemName === name || itemName === sanitized)) return true;
-    if (!statusId || !allowTypeFallback || entry.collage || !pendingEntries || type !== entry.type || !entry.sourceUnique) return false;
+    if (!statusId || !allowTypeFallback || entry.collage || entry.snapshot || !pendingEntries || type !== entry.type || !entry.sourceUnique) return false;
     return pendingEntries.filter((r) => r.type === entry.type && (r.sourceStatusId || fallbackStatus) === statusId).length === 1;
   }
 
@@ -3459,7 +3529,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     if (!entries || !entries.length) return;
     const group = {
       entries: entries.map((entry) => ({
-        type: entry.type, name: entry.name, collage: !!entry.collage,
+        type: entry.type, name: entry.name, collage: !!entry.collage, snapshot:!!entry.snapshot,
         url: entry.url, sourceStatusId: entry.sourceStatusId || null, sourceUnique: !!entry.sourceUnique,
         sourceMediaKind: entry.sourceMediaKind, sourceMediaIndex: entry.sourceMediaIndex,
         item: entry.item || null, error: entry.error || null,
@@ -4207,6 +4277,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     const collageName = collageFileName(buildName(article,models[0].target.url,singleSource));
     const annotation = [annotationTextOf(article,"",singleSource),derivedSourcesNote(derived)].filter(Boolean).join("\n\n");
     const authorProfile = {...authorProfileFor(article,singleSource)};
+    const publishedAt=publishedDateFor(article,singleSource).value;
     hideCollageFab();
     closeEaglePanels();
     let mode = "row";
@@ -4366,7 +4437,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
       const ordered = orderedModels().map(model=>({target:{...model.target,sourceStatus:model.target.sourceStatus ? {...model.target.sourceStatus} : null}}));
       const layout=mode, cols=customCols, clickEpoch=library.epoch;
       const categorise=getCfg("askCategory");
-      const extraSnapshot={referenceId:key,mediaSource:singleSource,derivedSources:derived,authorProfile,annotation,
+      const extraSnapshot={referenceId:key,mediaSource:singleSource,derivedSources:derived,authorProfile,annotation,publishedAt,authorGroupEnabled:!!getCfg("authorGroupEnabled"),authorQuarterEnabled:!!getCfg("authorQuarterEnabled"),
         authorTagEnabled:!!getCfg("authorTag"),authorFolderEnabled:!!getCfg("authorFolderEnabled"),authorRootId:String(getCfg("authorRootId")||""),
         notification:officialNotice(),likeOnSave:!!getCfg("likeOnSave"),autoOpen:!!getCfg("autoOpen")};
       const live=()=>sameCollagePost(article,key);
@@ -4421,6 +4492,332 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     } catch (e) {
       try { window.open(href, "_self"); } catch (e2) { log("打开 Eagle 失败", e2.message); }
     }
+  }
+
+  /* ====================== Visible post snapshot ====================== */
+  // No browser capture permission, page screenshot, hidden-media load or
+  // arbitrary cross-origin resource in this feature. Only the selected post.
+  const SNAPSHOT_MEDIA_LIMIT=8, SNAPSHOT_BYTES_LIMIT=2*1024*1024;
+  const snapshotJobs=new Set(), snapshotPending=new Set();
+  let snapshotSelection=null;
+
+  function snapshotRenderedRect(node,article,viewport=true) {
+    if (!node?.isConnected || !article?.contains(node)) return null;
+    const raw=node.getBoundingClientRect();
+    if (!(raw.width>0 && raw.height>0)) return null;
+    let left=raw.left,right=raw.right,top=raw.top,bottom=raw.bottom;
+    for (let p=node; p; p=p.parentElement) {
+      const c=getComputedStyle(p);
+      if (p.hidden || c.display==="none" || c.visibility==="hidden" || Number(c.opacity)===0) return null;
+      if (p===article || (p!==node && /hidden|clip|auto|scroll/.test(c.overflowX+" "+c.overflowY))) {
+        const r=p.getBoundingClientRect();
+        left=Math.max(left,r.left);right=Math.min(right,r.right);top=Math.max(top,r.top);bottom=Math.min(bottom,r.bottom);
+      }
+      if (p===article) break;
+    }
+    if (viewport) { left=Math.max(0,left);right=Math.min(innerWidth,right);top=Math.max(0,top);bottom=Math.min(innerHeight,bottom); }
+    return right-left>=1 && bottom-top>=1 ? {left,right,top,bottom,width:right-left,height:bottom-top,raw} : null;
+  }
+
+  function snapshotPublicThumbnail(raw) {
+    try {
+      const u=new URL(raw);
+      if (u.protocol!=="https:" || u.hostname!=="pbs.twimg.com" || u.username || u.password ||
+          !/^\/(?:media|ext_tw_video_thumb|tweet_video_thumb|amplify_video_thumb|profile_images)\//.test(u.pathname) ||
+          u.searchParams.get("name")==="orig" || Array.from(u.searchParams.keys()).some(k=>k!=="name"&&k!=="format") ||
+          !/\.(?:png|jpe?g|gif|webp|avif)$/i.test(u.pathname) && !/^(?:png|jpe?g|gif|webp|avif)$/i.test(u.searchParams.get("format")||"")) return "";
+      return u.href;
+    } catch(e) { return ""; }
+  }
+  function snapshotCrop(node,rect,width,height) {
+    const c=getComputedStyle(node),r=rect.raw,fit=c.objectFit||"fill";
+    let sx=r.width/width,sy=r.height/height;
+    if (fit==="cover"||fit==="contain"||fit==="scale-down"||fit==="none") {
+      const scale=fit==="cover"?Math.max(sx,sy):fit==="none"?1:fit==="scale-down"?Math.min(1,sx,sy):Math.min(sx,sy);
+      sx=sy=scale;
+    }
+    const pos=(c.objectPosition||"50% 50%").split(/\s+/);
+    const offset=(v,space)=>/%$/.test(v)?space*(parseFloat(v)||0)/100: /px$/.test(v)?parseFloat(v)||0:space/2;
+    const x=r.left+offset(pos[0]||"50%",r.width-width*sx),y=r.top+offset(pos[1]||"50%",r.height-height*sy);
+    const l=Math.max(0,(rect.left-x)/sx),t=Math.max(0,(rect.top-y)/sy);
+    const rr=Math.min(width,(rect.right-x)/sx),bb=Math.min(height,(rect.bottom-y)/sy);
+    return rr>l && bb>t ? {x:l/width,y:t/height,w:(rr-l)/width,h:(bb-t)/height} : null;
+  }
+  function snapshotClipData(node,crop,w,h) {
+    let canvas=null;
+    try {
+      canvas=document.createElement("canvas");
+      const scale=Math.min(1,640/Math.max(w*crop.w,h*crop.h));
+      canvas.width=Math.max(1,Math.round(w*crop.w*scale));canvas.height=Math.max(1,Math.round(h*crop.h*scale));
+      const ctx=canvas.getContext("2d");if(!ctx)return "";
+      ctx.drawImage(node,crop.x*w,crop.y*h,crop.w*w,crop.h*h,0,0,canvas.width,canvas.height);
+      return canvas.toDataURL("image/png");
+    } catch(e) { return ""; } finally { if(canvas)canvas.width=canvas.height=0; }
+  }
+  function snapshotMediaModel(node,article) {
+    const rect=snapshotRenderedRect(node,article,true);
+    if(!rect ||rect.width<16||rect.height<16)return null;
+    const image=node.tagName==="IMG",w=image?node.naturalWidth:node.videoWidth,h=image?node.naturalHeight:node.videoHeight;
+    if (!(w>0&&h>0) || (image?!node.complete:node.readyState<2)) return null;
+    const crop=snapshotCrop(node,rect,w,h);
+    if(!crop)return null;
+    const data=snapshotClipData(node,crop,w,h);
+    const url=image&&!data?snapshotPublicThumbnail(node.currentSrc||node.getAttribute("src")):"";
+    return {left:rect.left,top:rect.top,width:rect.width,height:rect.height,crop,data,url,kind:image?"image":"video"};
+  }
+  async function snapshotReadThumbnail(model) {
+    // A tainted canvas may not be serialized. For an already decoded, visible
+    // public image we may read exactly its thumbnail URL anonymously, within
+    // a small bound. No opt-out from browser security, no orig or guessed URL.
+    if(model.data){
+      try { const img=new Image();img.src=model.data;await img.decode();return {el:img,w:img.naturalWidth,h:img.naturalHeight,crop:{x:0,y:0,w:1,h:1},release:()=>{img.src="";}}; } catch(e){return null;}
+    }
+    if(!model.url || typeof GM_xmlhttpRequest!=="function")return null;
+    let decoded=null;
+    try {
+      const bytes=await new Promise((resolve,reject)=>{
+        let handle=null,done=false;
+        const end=(error,value)=>{if(done)return;done=true;error?reject(error):resolve(value);};
+        handle=GM_xmlhttpRequest({method:"GET",url:model.url,anonymous:true,responseType:"arraybuffer",timeout:8000,
+          onprogress:r=>{if(r.loaded>SNAPSHOT_BYTES_LIMIT||r.lengthComputable&&r.total>SNAPSHOT_BYTES_LIMIT){end(new Error("preview too large"));handle?.abort?.();}},
+          onload:r=>{
+            if(r.status!==200 || !r.response?.byteLength || r.response.byteLength>SNAPSHOT_BYTES_LIMIT || (r.finalUrl && r.finalUrl!==model.url)) return end(new Error("preview unavailable"));
+            if (String(r.responseHeaders||"").toLowerCase().includes("image/svg")) return end(new Error("svg"));
+            end(null,r.response);
+          },onerror:()=>end(new Error("preview unavailable")),ontimeout:()=>end(new Error("preview timeout")),onabort:()=>end(new Error("preview cancelled"))
+        });
+      });
+      decoded=await decodeImageBlob(new Blob([bytes]));
+      return {el:decoded.source,w:decoded.width,h:decoded.height,crop:model.crop,release:()=>decoded.release()};
+    }catch(e){decoded?.release?.();return null;}
+  }
+
+  function snapshotVisibleText(node,article) {
+    const rect=snapshotRenderedRect(node,article,false);
+    if(!rect)return "";
+    const c=getComputedStyle(node);
+    const constrained=rect.height+1<rect.raw.height || rect.width+1<rect.raw.width ||
+      (/hidden|clip/.test(c.overflowY) && node.scrollHeight>node.clientHeight+1) ||
+      Number.parseInt(c.webkitLineClamp,10)>0;
+    if(!constrained)return String(node.innerText||"").replace(/\r\n?/g,"\n").trim();
+    // CSS line-clamp can leave hidden text in innerText. Read only graphemes
+    // whose rendered boxes fall within this selected post's visible text box.
+    const full=String(node.innerText||"");
+    if(Array.from(full).length>12000)throw new Error("可见内容过长，未截断保存");
+    const walker=document.createTreeWalker(node,NodeFilter.SHOW_TEXT),range=document.createRange();
+    let text="",lastTop=null,scanned=0;
+    for(let n=walker.nextNode();n;n=walker.nextNode()){
+      const parent=n.parentElement,allowed=parent&&snapshotRenderedRect(parent,article,false);
+      if(!allowed)continue;
+      const value=n.nodeValue||"";
+      for(let i=0;i<value.length;){
+        const cp=String.fromCodePoint(value.codePointAt(i)),next=i+cp.length;scanned++;
+        if(scanned>16000)throw new Error("可见内容过长，未截断保存");
+        range.setStart(n,i);range.setEnd(n,next);i=next;
+        const visible=Array.from(range.getClientRects()).find(b=>b.width>0&&b.height>0&&
+          (b.left+b.right)/2>=Math.max(rect.left,allowed.left)-.5&&(b.left+b.right)/2<=Math.min(rect.right,allowed.right)+.5&&
+          (b.top+b.bottom)/2>=Math.max(rect.top,allowed.top)-.5&&(b.top+b.bottom)/2<=Math.min(rect.bottom,allowed.bottom)+.5);
+        if(!visible)continue;
+        if(lastTop!==null&&Math.abs(visible.top-lastTop)>10&&!text.endsWith("\n"))text+="\n";
+        text+=cp;lastTop=visible.top;
+      }
+    }
+    return text.trim();
+  }
+
+  function captureVisiblePost(article) {
+    const status=getStatusInfo(article);
+    if(!article?.isConnected || !status?.id || !snapshotRenderedRect(article,article,true))return null;
+    refreshQuoteScopes(article);
+    const owned=node=>!isInQuotedTweet(node,article)&&!isInsideQuoteScope(node,article)&&!isInForeignStatusCard(node,article,status.id);
+    const displayed=node=>!!snapshotRenderedRect(node,article,false);
+    const nameBox=ownQuery(article,'[data-testid="User-Name"],[id$="-author"]');
+    const profile=authorProfileFor(article,status);
+    const authorLink=nameBox && Array.from(nameBox.querySelectorAll("a")).find(n=>displayed(n)&&n.innerText?.trim()&&!n.innerText.trim().startsWith("@"));
+    const displayName=authorLink?.innerText?.trim() || (nameBox&&displayed(nameBox)&&profile.displayKnown?profile.display:"作者名未显示");
+    const texts=Array.from(article.querySelectorAll('[data-testid="tweetText"],[id$="-text"]')).filter(n=>owned(n)&&displayed(n));
+    const topTexts=texts.filter(n=>!texts.some(p=>p!==n&&p.contains(n)));
+    const body=topTexts.map(n=>snapshotVisibleText(n,article)).filter(Boolean).join("\n\n");
+    const published=publishedDateFor(article,status);
+    const metrics=[];
+    const bar=findActionBar(article),seen=new Set();
+    for(const b of bar?.querySelectorAll('button,a,[role="button"]')||[]){
+      if(!owned(b)||b.closest(".eagle-bar-wrap")||!displayed(b))continue;
+      const label=String(b.getAttribute("aria-label")||"").trim();
+      const key=String(b.getAttribute("data-engagement-action")||b.getAttribute("data-testid")||"").toLowerCase();
+      const kind=/reply|回复|回覆/i.test(key+" "+label)?"reply":/repost|retweet|转发|轉發/i.test(key+" "+label)?"repost":/like|喜欢|喜歡|点赞/i.test(key+" "+label)?"like":/bookmark|书签|書籤/i.test(key+" "+label)?"bookmark":/analytics|views|view count|查看次数|浏览量/i.test(key+" "+label)?"views":"";
+      if(!kind||seen.has(kind))continue;
+      const visible=String(b.innerText||"").trim();
+      if(!label&&!visible)continue;
+      seen.add(kind);metrics.push({kind,label,visible,pressed:b.hasAttribute("aria-pressed")?b.getAttribute("aria-pressed"):""});
+    }
+    const gated=Array.from(article.querySelectorAll('[data-testid="mediaWarning"],[data-testid="contentWarning"],[data-testid="sensitiveMediaWarning"],[aria-label*="sensitive content" i]')).some(n=>owned(n)&&displayed(n));
+    const media=[];let omitted=0;
+    if(!gated){
+      for(const node of article.querySelectorAll("img,video")){
+        if(!owned(node)||nameBox?.contains(node)||!snapshotRenderedRect(node,article,true))continue;
+        if(node.tagName==="IMG"&&!/pbs\.twimg\.com\/(?:media|ext_tw_video_thumb|tweet_video_thumb|amplify_video_thumb)\//i.test(node.currentSrc||node.getAttribute("src")||""))continue;
+        const item=snapshotMediaModel(node,article);
+        if(!item||media.length>=SNAPSHOT_MEDIA_LIMIT){omitted++;continue;}
+        media.push(item);
+      }
+    }
+    const quoteOmitted=refreshQuoteScopes(article).length>0;
+    return {status:{...status},profile:{...profile},displayName,body,published,metrics,media,omitted,gated,quoteOmitted,capturedAt:new Date().toISOString()};
+  }
+
+  function snapshotLines(ctx,text,font,width) {
+    ctx.font=font;const out=[];
+    for(const line of String(text||"").split("\n")){
+      if(!line){out.push("");continue;}
+      let current="";
+      const tokens=typeof Intl.Segmenter==="function"?Array.from(new Intl.Segmenter(undefined,{granularity:"grapheme"}).segment(line),p=>p.segment):Array.from(line);
+      for(const token of tokens){
+        if(current && ctx.measureText(current+token).width>width){out.push(current);current=token;}
+        else current+=token;
+      }
+      out.push(current);
+    }
+    return out;
+  }
+
+  async function renderVisibleSnapshot(data) {
+    // Explicit visual reconstruction, not a claim of byte-for-byte screenshot.
+    if(Array.from(data.body).length>12000)throw new Error("可见文字过长，无法在清晰画布内完整保存");
+    const width=600,pad=26,content=width-pad*2,font='TwitterChirp,"Segoe UI","Microsoft YaHei",system-ui,sans-serif';
+    const canvas=document.createElement("canvas");canvas.width=width;
+    let ctx=canvas.getContext("2d");
+    if(!ctx)throw new Error("无法创建快照画布");
+    const operations=[];let y=pad;
+    const text=(value,size,weight,color,lineHeight,space=0)=>{
+      if(!value)return;const f=weight+" "+size+"px "+font,lines=snapshotLines(ctx,value,f,content);
+      for(const line of lines){const top=y;operations.push(c=>{c.font=f;c.fillStyle=color;c.textBaseline="top";c.fillText(line,pad,top,content);});y+=lineHeight;}y+=space;
+    };
+    text("可见内容快照",12,600,"#536471",17,12);
+    text(data.displayName,20,700,"#0f1419",26,3);
+    if(data.profile.handle)text("@"+data.profile.handle,14,400,"#536471",20,8);
+    text(data.published.value?"发布 "+data.published.value.replace("T"," ").replace(".000Z"," UTC")+" · "+data.published.source+(data.published.display?"（页面 "+data.published.display+"）":""):"发布时间未确认",12,400,"#536471",17,12);
+    text(data.body,16,400,"#0f1419",24,12);
+    const images=[];
+    try{
+      let next=0;
+      await Promise.all(Array.from({length:Math.min(2,data.media.length)},async()=>{
+        while(next<data.media.length){const i=next++;images[i]=await snapshotReadThumbnail(data.media[i]);}
+      }));
+      const ordered=data.media.map((m,i)=>({...m,i})).sort((a,b)=>a.top-b.top||a.left-b.left);
+      const groups=[];
+      for(const item of ordered){
+        const last=groups.at(-1);
+        if(last&&Math.abs(last[0].top-item.top)<20)last.push(item);else groups.push([item]);
+      }
+      for(const row of groups){
+        row.sort((a,b)=>a.left-b.left);
+        const gap=4,space=content-gap*(row.length-1),total=row.reduce((n,m)=>n+m.width,0);
+        const h=Math.max(54,Math.min(360,...row.map(m=>m.height*space/total)));
+        let x=pad;
+        row.forEach((m,i)=>{
+          const w=i===row.length-1?pad+content-x:Math.round(space*m.width/total),left=x,top=y,img=images[m.i];
+          operations.push(c=>{
+            c.fillStyle="#f2f4f5";c.fillRect(left,top,w,h);
+            if(img){
+              const crop=img.crop,sw=img.w*crop.w,sh=img.h*crop.h,scale=Math.min(w/sw,h/sh),dw=sw*scale,dh=sh*scale;
+              c.drawImage(img.el,img.w*crop.x,img.h*crop.y,sw,sh,left+(w-dw)/2,top+(h-dh)/2,dw,dh);
+            }else{c.font="12px "+font;c.fillStyle="#536471";c.textBaseline="middle";c.textAlign="center";c.fillText(m.kind==="video"?"视频帧不可导出":"缩略图不可导出",left+w/2,top+h/2,w-6);c.textAlign="start";}
+          });x+=w+gap;
+        });y+=h+gap;
+      }
+      if(data.gated)text("媒体受内容警告保护，未读取。",12,400,"#536471",18,7);
+      if(data.omitted)text(data.omitted+" 项不可用或超过可见预览上限，未读取。",12,400,"#536471",18,7);
+      if(data.quoteOmitted)text("引用卡仅记录所选帖子主体，不展开引用内容。",12,400,"#536471",18,7);
+      const divider=y+6;operations.push(c=>{c.fillStyle="#eff3f4";c.fillRect(pad,divider,content,1);});y+=18;
+      const labels={reply:"回复",repost:"转发",like:"喜欢",bookmark:"书签",views:"浏览"};
+      const metrics=data.metrics.map(m=>labels[m.kind]+": "+(m.visible||m.label)+(m.label&&m.visible&&m.label!==m.visible?" ("+m.label+")":"")+(m.pressed==="true"?" · 已选":"")).join("  ·  ");
+      if(metrics)text(metrics,12,400,"#536471",18,8);
+      text("捕获 "+data.capturedAt.replace("T"," ").replace("Z"," UTC"),12,400,"#536471",17,3);
+      text(data.status.url,12,400,"#536471",17,6);
+      text("页面可见数据重绘 · 非原帖像素截图",10,400,"#8899a6",15);
+      const height=Math.ceil(y+pad),scale=Math.min(2,Math.sqrt(16e6/(width*height)),8192/Math.max(width,height));
+      if(scale<1)throw new Error("内容过长，快照不会截断文字");
+      canvas.width=Math.round(width*scale);canvas.height=Math.round(height*scale);
+      ctx=canvas.getContext("2d");ctx.scale(scale,scale);ctx.fillStyle="#fff";ctx.fillRect(0,0,width,height);
+      ctx.strokeStyle="#e1e8ed";ctx.lineWidth=1;ctx.strokeRect(.5,.5,width-1,height-1);
+      for(const draw of operations)draw(ctx);
+      return canvas.toDataURL("image/png");
+    }finally{for(const img of images)img?.release();canvas.width=canvas.height=0;}
+  }
+
+  function snapshotTarget(requireHover=false) {
+    const focused=mainArticleFromNode(document.activeElement);
+    if(focused&&snapshotRenderedRect(focused,focused,true))return focused;
+    const s=snapshotSelection;
+    return s?.article?.isConnected&&getStatusInfo(s.article)?.id===s.id&&snapshotRenderedRect(s.article,s.article,true)&&(!requireHover||s.article.matches(":hover"))?s.article:null;
+  }
+  function noteSnapshotSelection(ev) {
+    const article=mainArticleFromNode(ev.target);
+    const status=article&&getStatusInfo(article);
+    if(status?.id)snapshotSelection={article,id:status.id};
+  }
+  function handleSnapshotShortcut(ev) {
+    if(ev.altKey&&ev.shiftKey&&!ev.ctrlKey&&!ev.metaKey&&String(ev.key).toLowerCase()==="s"&&!ev.repeat&&!ev.target?.matches?.("input,textarea,[contenteditable=true]")){
+      const article=snapshotTarget(true);if(!article)return;
+      ev.preventDefault();ev.stopPropagation();saveVisibleSnapshot(article).catch(e=>log("快照失败",e?.message));
+    }
+  }
+
+  async function submitVisibleSnapshot(article,data,target,name,extra,preview) {
+    const key=data.status.id;
+    if(snapshotPending.has(key))return;
+    snapshotPending.add(key);
+    const finish=(text,failed=false)=>{snapshotPending.delete(key);collageTerminal(preview,text,failed);};
+    try{
+      await ensureCurrentLibrary();
+      if(library.epoch!==extra.libraryEpoch)throw new Error("Eagle 库已切换，未提交快照");
+      const excluded=await snapshotReceiptKeys();
+      const entry={type:"image",url:target.url,name,snapshot:true,item:null,error:null};
+      const result=await submitOne(target.url,name,{...extra,snapshot:true},null);
+      if(!result.started)throw new Error(result.error||"未提交");
+      const resolved=items=>{
+        if(items[0]?.item)rememberSnapshotReceipt(items[0].item,data.status.id);
+        finish("帖子快照已保存到 Eagle");
+        if(extra.autoOpen&&items[0]?.item?.id)setTimeout(()=>openEagleItem(items[0].item.id),300);
+      };
+      const timeout=()=>finish("快照入库尚未确认，请到 Eagle 查看",true);
+      const track=()=>trackPendingSaveEntries([entry],data.status,excluded,resolved,timeout);
+      confirmAll([entry],data.status,excluded).then(()=>{if(entry.item)resolved([entry]);else if(entry.error)timeout();else track();}).catch(track);
+    }catch(error){finish("快照失败："+String(error?.message||"未知原因").slice(0,40),true);}
+  }
+  async function saveVisibleSnapshot(article) {
+    const selected=getStatusInfo(article);if(selected?.id&&(snapshotJobs.has(selected.id)||snapshotPending.has(selected.id)))return false;
+    let data;try{data=captureVisiblePost(article);}catch(error){collageTerminal(null,"快照失败："+String(error?.message||"无法读取可见内容").slice(0,40),true);return false;}
+    if(!data){collageTerminal(null,"请选择屏幕上的帖子再保存快照",true);return false;}
+    const key=data.status.id;
+    if(snapshotJobs.has(key)||snapshotPending.has(key))return false;
+    snapshotJobs.add(key);
+    const clickEpoch=library.epoch,askCategory=!!getCfg("askCategory"),valid=()=>sameCollagePost(article,key);
+    const extra={mediaSource:data.status,authorProfile:data.profile,publishedAt:data.published.value,libraryEpoch:clickEpoch,
+      authorFolderEnabled:!!getCfg("authorFolderEnabled"),authorGroupEnabled:!!getCfg("authorGroupEnabled"),authorQuarterEnabled:!!getCfg("authorQuarterEnabled"),authorRootId:String(getCfg("authorRootId")||""),
+      authorTagEnabled:!!getCfg("authorTag"),notification:officialNotice(),autoOpen:!!getCfg("autoOpen"),
+      annotation:[data.displayName+(data.profile.handle?" (@"+data.profile.handle+")":""),data.body,
+        "发布: "+(data.published.value||"未确认")+" · "+data.published.source+(data.published.display?" · 页面 "+data.published.display:""),
+        "捕获: "+data.capturedAt, "来源: "+data.status.url,
+        data.metrics.map(m=>[m.kind,m.visible,m.label,m.pressed==="true"?"已选":""].filter(Boolean).join(" ")).join("\n"),"可见内容快照 · 非原始像素截图"].filter(Boolean).join("\n\n")};
+    let preview=beginSavePreview(article,article,[],"",valid);
+    try{
+      await ensureCurrentLibrary();if(library.epoch!==clickEpoch)throw new Error("Eagle 库已切换，未提交快照");
+      const png=await renderVisibleSnapshot(data),target={type:"image",url:png,sourceStatus:data.status};
+      const name=snapshotFileName((data.profile.handle?"@"+data.profile.handle:"X")+" "+data.status.id,data.capturedAt);
+      if(askCategory){
+        if(preview.current())hideSavePreview(0);
+        openCategoryPanel([target],null,async choice=>{
+          const next=beginSavePreview(valid()?article:null,null,[target],"",valid);
+          await submitVisibleSnapshot(article,data,target,snapshotFileName(choice.name||name,data.capturedAt),{...extra,...choice},next);
+        },name,extra);
+      }else{
+        preview.replace([target],"");await submitVisibleSnapshot(article,data,target,name,extra,preview);
+      }
+      return true;
+    }catch(error){collageTerminal(preview,"快照失败："+String(error?.message||"未知原因").slice(0,40),true);return false;}
+    finally{snapshotJobs.delete(key);}
   }
 
   /* =========================== 9. Settings panel =========================== */
@@ -4530,6 +4927,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     panel.appendChild(head);
 
     const body = el("div", "eagle-panel-body");
+    const snapshotBtn=el("button","eagle-btn ghost eagle-snapshot-action",actionText("保存本帖可见内容快照","Save visible post snapshot"));snapshotBtn.type="button";snapshotBtn.disabled=!article||!getStatusInfo(article)?.id;body.appendChild(snapshotBtn);
 
     // Native disclosures support keyboard activation, find-in-page and narrow screens
     // without introducing a custom tab widget. Older hosts may open several at once.
@@ -4677,7 +5075,9 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
       "{full-text} 使用原文；Eagle 注释（备注）自动加上翻译后的文本（X 显示翻译时）。");
     addSwitch(cardFolders, "authorTag", "添加作者标签", "可选：保存时添加稳定的 @用户名 标签，不修改已有收藏。");
     addSwitch(cardFolders, "authorFolderEnabled", "按作者归档", "新收藏按作者分类；手动选择优先。", () => refreshAuthorRootChoices());
-    addChoice(cardFolders, "authorRootId", "归档根目录", "选择现有文件夹，不改变历史收藏。", [["", "请选择根目录"]], () => String(getCfg("authorRootId") || ""));
+    addSwitch(cardFolders, "authorGroupEnabled", "按作者首字母分组", "根目录下 A–Z / Others；重名用 @用户名 区分，不移动旧收藏。");
+    addSwitch(cardFolders, "authorQuarterEnabled", "按发布日期分季度", "作者目录内建 YYYY-Qn（UTC）；未知日期单列；不移动旧收藏。");
+    addChoice(cardFolders, "authorRootId", "归档根目录", "选择现有文件夹；A–Z / Others 和作者目录仅新建，Eagle 侧栏可用自身排序。", [["", "请选择根目录"]], () => String(getCfg("authorRootId") || ""));
     const rootSelect = choiceMap.authorRootId.select;
     let rootChoiceLoading = false;
     async function refreshAuthorRootChoices() {
@@ -4773,6 +5173,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     document.addEventListener("keydown", onKey, true);
     mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
     okBtn.addEventListener("click", close);
+    snapshotBtn.addEventListener("click",()=>{close();saveVisibleSnapshot(article).catch(e=>log("快照失败",e?.message));});
   }
 
   /* =========================== 10. Category panel =========================== */
@@ -4794,12 +5195,26 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
       return tagsCache;
     } catch (e) { return []; }
   }
-  function flattenFolders(list, depth) {
+  const folderCollator = new Intl.Collator("en",{sensitivity:"base",numeric:true,ignorePunctuation:true});
+  function compareFolderNames(a,b) {
+    if (a?.name==="Others"&&b?.name!=="Others")return 1;
+    if (b?.name==="Others"&&a?.name!=="Others")return -1;
+    const split = f => {
+      const full=String(f?.name||"").trim();
+      const m=full.match(/^(.*) \(@([A-Za-z0-9_]+)\)$/);
+      return m?[m[1],m[2]]:[full.replace(/^@/,""),full.replace(/^@/,"")];
+    };
+    const [an,ah]=split(a),[bn,bh]=split(b);
+    return folderCollator.compare(an,bn)||folderCollator.compare(ah,bh)||String(a?.id||"").localeCompare(String(b?.id||""),"en");
+  }
+  function flattenFolders(list, depth, sorted=false) {
     const out = [];
-    for (const f of list || []) {
+    const nodes=(list||[]).filter(Boolean).slice();
+    if (sorted) nodes.sort(compareFolderNames);
+    for (const f of nodes) {
       if (!f) continue;
       out.push({ id: f.id, name: (depth ? "　".repeat(depth) + "└ " : "") + (f.name || "未命名") });
-      if (f.children && f.children.length) out.push(...flattenFolders(f.children, depth + 1));
+      if (f.children && f.children.length) out.push(...flattenFolders(f.children, depth + 1, sorted || f.id===String(getCfg("authorRootId")||"")));
     }
     return out;
   }
@@ -4811,6 +5226,53 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     if (!handle) return "";
     const display = Array.from(String(profile.display || "").normalize("NFC").replace(/[<>:"/\\|?*\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g, "_").replace(/\s+/g, " ").trim().replace(/[ .]+$/, "")).slice(0, 64).join("");
     return !display || display.toLowerCase() === handle || display === "@" + handle ? "@" + handle : display + " (@" + handle + ")";
+  }
+  const ARCHIVE_OTHERS = "Others";
+  const PINYIN_BOUNDARY = Array.from("阿八擦搭蛾发噶哈击咖拉妈拿哦趴七然撒他挖昔压匝");
+  const PINYIN_INITIALS = Array.from("ABCDEFGHJKLMNOPQRSTWXYZ");
+  const PINYIN_AMBIGUOUS = new Set(Array.from("重行长長乐樂单單曾解查区區朴仇柏朝折沈翟秘繁盖蓋籍尉召隗种種任宿屈藏都贾賈"));
+  let pinyinCollator=null;
+  try {
+    const candidate=new Intl.Collator("zh-u-co-pinyin");
+    if (Intl.Collator.supportedLocalesOf(["zh-u-co-pinyin"]).length &&
+        PINYIN_BOUNDARY.every((x,i)=>i===0||candidate.compare(PINYIN_BOUNDARY[i-1],x)<0) &&
+        candidate.compare("李","拉")>=0&&candidate.compare("李","妈")<0) pinyinCollator=candidate;
+  }catch(e){}
+  const KANA_GROUPS=[
+    ["A","あぁいぃうぅえぇおぉ"],["K","かきくけこ"],["G","がぎぐげご"],["S","さしすせそ"],["Z","ざずぜぞづ"],["J","じぢ"],
+    ["T","たつてとっ"],["C","ち"],["D","だでど"],["N","なにぬねのん"],["H","はひへほ"],["F","ふ"],["B","ばびぶべぼ"],
+    ["P","ぱぴぷぺぽ"],["M","まみむめも"],["Y","やゃゆゅよょ"],["R","らりるれろ"],["W","わゎゐゑを"],["V","ゔ"]
+  ];
+  const CYRILLIC_GROUPS=[
+    ["A","А"],["B","Б"],["V","В"],["G","ГҐ"],["D","Д"],["E","ЕЭЄ"],["Y","ЁЫЙЮЯ"],["Z","ЖЗ"],["I","ИІЇ"],["K","КХ"],
+    ["L","Л"],["M","М"],["N","Н"],["O","О"],["P","П"],["R","Р"],["S","СШЩ"],["T","ТЦ"],["U","У"],["F","Ф"],["C","Ч"]
+  ];
+  function authorInitialGroup(profile) {
+    if(profile?.displayKnown===false || !profile?.display)return ARCHIVE_OTHERS;
+    const name=String(profile.display).normalize("NFKC").trim();
+    const first=Array.from(name).find(ch=>/\p{Letter}/u.test(ch));
+    if(!first)return ARCHIVE_OTHERS;
+    const special={ß:"S",Æ:"A",æ:"A",Ø:"O",ø:"O",Ł:"L",ł:"L",Đ:"D",đ:"D",Þ:"T",þ:"T"};
+    const latin=special[first] || first.normalize("NFKD").replace(/\p{Mark}/gu,"").toUpperCase();
+    if(/^[A-Z]$/.test(latin))return latin;
+    let kana=first;
+    if (/^[\u30a1-\u30f6]$/.test(kana)) kana=String.fromCodePoint(kana.codePointAt(0)-0x60);
+    for(const [initial,letters] of KANA_GROUPS)if(letters.includes(kana))return initial;
+    const code=first.codePointAt(0)-0xac00;
+    if(code>=0&&code<11172){
+      const leading=Math.floor(code/588),vowel=Math.floor((code%588)/28);
+      const initials=["G","K","N","D","T","R","M","B","P","S","S","","J","J","C","K","T","P","H"];
+      const vowels=["A","A","Y","Y","E","E","Y","Y","O","W","W","O","Y","U","W","W","W","Y","E","U","I"];
+      return initials[leading]||vowels[vowel]||ARCHIVE_OTHERS;
+    }
+    for(const [initial,letters] of CYRILLIC_GROUPS)if(letters.includes(first.toUpperCase()))return initial;
+    // Locale-defined pinyin *group*, not the person's actual transliteration.
+    // Kana elsewhere signals a Japanese name with unresolved initial kanji.
+    if(/\p{Script=Han}/u.test(first)&&!/[\u3040-\u30ff]/.test(name)&&pinyinCollator&&!PINYIN_AMBIGUOUS.has(first)){
+      let i=0;while(i<PINYIN_BOUNDARY.length&&pinyinCollator.compare(first,PINYIN_BOUNDARY[i])>=0)i++;
+      return PINYIN_INITIALS[i-1]||ARCHIVE_OTHERS;
+    }
+    return ARCHIVE_OTHERS;
   }
   function folderAtId(tree, id) {
     for (const f of tree || []) {
@@ -4869,13 +5331,78 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     authorFolderJobs.set(key, promise);
     return promise;
   }
+  const quarterFolderJobs=new Map();
+  async function ensureArchiveChild(parentId,quarter,expectedEpoch) {
+    if (!parentId || !/^(?:[A-Z]|Others|\d{4}-Q[1-4]|未知发布日期)$/.test(quarter)) throw new Error("无效的归档分组");
+    const key=parentId+":"+quarter+":"+expectedEpoch;
+    if (quarterFolderJobs.has(key)) return quarterFolderJobs.get(key);
+    const verify=async()=>{
+      await ensureCurrentLibrary();
+      if (library.epoch!==expectedEpoch) throw new Error("Eagle 库已切换，未创建归档目录");
+    };
+    const task=async()=>{
+      const findChild=root=>{
+        if (!root || !Array.isArray(root.children)) throw new Error("归档父目录不在当前 Eagle 库中");
+        const children=root.children.filter(f=>String(f?.name||"")===quarter);
+        if (children.length>1) throw new Error("存在多个同名归档目录，请手动选择");
+        return children[0]?.id || "";
+      };
+      await verify();
+      const existing=findChild(folderAtId(await currentFolderTree(),parentId));
+      if (existing) return existing;
+      await verify();
+      const created=await apiPost("/api/folder/create",{folderName:quarter,parent:parentId});
+      if (created?.status!=="success") throw new Error("Eagle 创建归档目录失败");
+      await verify();
+      const id=findChild(folderAtId(await currentFolderTree(),parentId));
+      if (!id) throw new Error("归档目录创建请求未确认，请检查后重试");
+      return id;
+    };
+    const work=typeof navigator!=="undefined" && navigator.locks?.request
+      ? navigator.locks.request("eagle-quarter-folder:"+key,task) : task();
+    const promise=Promise.resolve(work).finally(()=>quarterFolderJobs.delete(key));
+    quarterFolderJobs.set(key,promise);
+    return promise;
+  }
+  const groupedAuthorJobs=new Map();
+  async function ensureGroupedAuthorFolder(rootId,profile,epoch) {
+    const handle=validHandle(profile?.handle).toLowerCase();
+    if(!handle)throw new Error("当前帖作者身份未确认，请手动选择目录");
+    const key=rootId+":"+handle+":"+epoch;
+    if(groupedAuthorJobs.has(key))return groupedAuthorJobs.get(key);
+    const task=async()=>{
+      await ensureCurrentLibrary();
+      if(library.epoch!==epoch)throw new Error("Eagle 库已切换，未归档");
+      const root=folderAtId(await currentFolderTree(),rootId);
+      if(!root||!Array.isArray(root.children))throw new Error("选定根目录不在当前 Eagle 库中");
+      // Keep the first archive identity even if the author's display name
+      // later changes its initial. Never migrate old direct author folders.
+      const groups=root.children.filter(f=>/^(?:[A-Z]|Others)$/.test(String(f.name||""))&&Array.isArray(f.children));
+      const matches=groups.filter(f=>authorChild(f,handle));
+      if(matches.length>1)throw new Error("多个分组中已有同一作者，请手动选择");
+      const parent=matches[0]?.id || await ensureArchiveChild(rootId,authorInitialGroup(profile),epoch);
+      return ensureAuthorFolder(parent,profile,epoch);
+    };
+    const work=typeof navigator!=="undefined" && navigator.locks?.request ? navigator.locks.request("eagle-grouped-author:"+rootId+":"+handle,task) : Promise.resolve().then(task);
+    const promise=Promise.resolve(work).finally(()=>groupedAuthorJobs.delete(key));
+    groupedAuthorJobs.set(key,promise);return promise;
+  }
   async function prepareSaveExtra(extra, article) {
     if (extra?.folderPrepared || !(extra?.authorFolderEnabled ?? getCfg("authorFolderEnabled"))) return extra;
     if (extra && Object.prototype.hasOwnProperty.call(extra, "folderId") && !extra.autoAuthorFolder) return extra;
     if (extra?.derivedSources?.length > 1) throw new Error("多个原帖的拼图需手动选择归档目录");
     const rootId = String((extra?.authorRootId ?? getCfg("authorRootId")) || "");
-    const folderId = await ensureAuthorFolder(rootId, extra?.authorProfile || authorProfileFor(article, extra?.mediaSource || getStatusInfo(article)),extra?.collage ? extra.libraryEpoch : undefined);
-    return { ...extra, folderId, folderPrepared: true };
+    const withQuarter=extra?.authorQuarterEnabled ?? getCfg("authorQuarterEnabled");
+    const withGroup=extra?.authorGroupEnabled ?? getCfg("authorGroupEnabled");
+    if (!rootId) throw new Error("尚未选择归档根目录");
+    if ((withQuarter||withGroup)&&extra?.libraryEpoch===undefined) await ensureCurrentLibrary();
+    const epoch=extra?.libraryEpoch ?? library.epoch;
+    const profile=extra?.authorProfile||authorProfileFor(article,extra?.mediaSource||getStatusInfo(article));
+    const folderId=withGroup ? await ensureGroupedAuthorFolder(rootId,profile,epoch) : await ensureAuthorFolder(rootId,profile,withQuarter||extra?.collage||extra?.snapshot?epoch:undefined);
+    if (!withQuarter) return {...extra,folderId,folderPrepared:true};
+    const date=extra?.publishedAt ?? publishedDateFor(article,extra?.mediaSource || getStatusInfo(article)).value;
+    const childId=await ensureArchiveChild(folderId,publicationQuarter(date),epoch);
+    return {...extra,folderId:childId,folderPrepared:true};
   }
   function derivedSourcesNote(sources) {
     return sources?.length > 1 ? actionText("拼图素材来源：", "Collage media sources:") + "\n" + sources.join("\n") : "";
@@ -5462,7 +5989,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
   }
 
   function boot() {
-    log("脚本已加载 v3.7.3");
+    log("脚本已加载 v3.7.4");
     injectCSS();
     loadLibraryIndex();
     runMediaScan();
@@ -5496,6 +6023,9 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
       if (Date.now() - library.lastRefresh > 1200) tickLibraryAndButtons().catch(() => {});
     });
     document.addEventListener("keydown", handleCollageShortcut, true);
+    document.addEventListener("keydown",handleSnapshotShortcut,true);
+    document.addEventListener("pointerover",noteSnapshotSelection,true);
+    document.addEventListener("focusin",noteSnapshotSelection,true);
     document.addEventListener("pointerover", ev => {
       scheduleNativeTipSample(ev);
       if (collageFab && collageFab.contains(ev.target)) return;
@@ -5520,6 +6050,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
         const btn = w && w.querySelector(".eagle-bar-btn:not(.eagle-gear)");
         if (btn) btn.click();
       });
+      GM_registerMenuCommand("保存选中帖子可见内容快照（Alt+Shift+S）",()=>saveVisibleSnapshot(snapshotTarget()).catch(e=>log("快照失败",e?.message)));
       GM_registerMenuCommand("拼接当前帖子图片（Alt+Shift+G）", function () {
         const art = currentCollageTarget();
         if (art) openCollagePreview(art);
@@ -5580,6 +6111,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     getAsk: () => getCfg("askCategory"),
     cfg: () => Object.fromEntries(Object.keys(DEFAULTS).map((k) => [k, getCfg(k)])),
     openSettings: () => openSettingsPanel(document.querySelector("article")),
+    saveSnapshot: article=>saveVisibleSnapshot(article),quarter:publicationQuarter,authorGroup:authorInitialGroup,sortedFolders: list=>flattenFolders(list,0,true),
     openCollage: (a) => openCollagePreview(a || document.querySelector("article")),
     collageModels: (a) => collageModelsForArticle(a || document.querySelector("article")),
     openCategory: (a) => {

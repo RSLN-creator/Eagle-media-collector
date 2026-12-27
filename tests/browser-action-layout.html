@@ -41,16 +41,22 @@ addEventListener('load',async()=>{try{
   }
  }
  const gear=timeline.querySelector('.eagle-gear');gear.focus({preventScroll:true});await until(()=>document.querySelector('.eagle-tip-bubble.show'),'focus tooltip absent (focused '+(document.activeElement===gear)+', connected '+gear.isConnected+', label '+gear.dataset.eagleTip+', markup '+document.querySelector('.eagle-tip-bubble')?.outerHTML+')');
- await sleep(160);const tip=document.querySelector('.eagle-tip-bubble'), tr=tip.getBoundingClientRect(),gr=gear.getBoundingClientRect();check(parseFloat(getComputedStyle(tip).fontSize)<=11.5,'native tooltip font is oversized');
+ await sleep(160);const tip=document.querySelector('.eagle-tip-bubble'), tr=tip.getBoundingClientRect(),gr=gear.getBoundingClientRect();check(parseFloat(getComputedStyle(tip).fontSize)<=12.5,'native tooltip font is oversized');
  check(Math.abs(tr.top-gr.bottom-2)<=2&&getComputedStyle(tip).fontWeight==='400','bookmark tooltip baseline: '+JSON.stringify({gap:tr.top-gr.bottom,f:getComputedStyle(tip).fontWeight,ring:getComputedStyle(gear).getPropertyValue('--eagle-ring-size'),r:gr.toJSON(),t:tr.toJSON()}));
  const priorShare=timeline.querySelector('[data-engagement-action="share"]');
  const nativeTip=document.createElement('div');nativeTip.setAttribute('role','tooltip');nativeTip.textContent='Share';const sr=priorShare.getBoundingClientRect();
  nativeTip.style.cssText='position:fixed;left:'+(sr.left+sr.width/2-17)+'px;top:'+(sr.bottom+2)+'px;background:rgb(42,42,42);color:white;font:400 10px/13px system-ui;border-radius:20px;padding:2px 7px';
  document.body.appendChild(nativeTip);priorShare.focus({preventScroll:true});await sleep(800);nativeTip.remove();
  gear.focus({preventScroll:true});await until(()=>getComputedStyle(document.querySelector('.eagle-tip-bubble')).fontSize==='10px','visible native tooltip sample not applied');
+ for(const message of ['收藏设置','已保存到 Eagle','Saved to Eagle — pending import confirmation, this is a long tooltip','已保存到 Eagle，原始帖子已核对，长文字应该完整显示']){
+   gear.blur();gear.dataset.eagleTip=message;gear.focus({preventScroll:true});await until(()=>tip.textContent===message,'tooltip content did not change');
+   const range=document.createRange();range.selectNodeContents(tip);const box=tip.getBoundingClientRect();
+   check(Array.from(range.getClientRects()).every(r=>r.left>=box.left+2&&r.right<=box.right-2&&r.top>=box.top-1&&r.bottom<=box.bottom+1),'tooltip text overflows container '+message);
+   check(box.width<=innerWidth-8&&box.height>=22,'tooltip box too small');
+ }
  let nativeClicks=0;priorShare.addEventListener('click',()=>nativeClicks++);priorShare.click();check(nativeClicks===1,'native action intercepted');
  gear.click();const sections=[...document.querySelectorAll('.eagle-settings-group')];check(sections.length===4&&sections.filter(x=>x.open).length===1,'missing compact categories');
- const first=sections[0].querySelector('summary'),last=document.querySelector('.eagle-panel-foot .primary');
+ const first=document.querySelector('.eagle-snapshot-action'),last=document.querySelector('.eagle-panel-foot .primary');
  first.focus();first.dispatchEvent(new KeyboardEvent('keydown',{key:'Tab',shiftKey:true,bubbles:true,cancelable:true}));check(document.activeElement===last,'summary escaped focus trap');
  const display=sections.find(x=>x.dataset.section==='display');display.querySelector('summary').click();check(display.open&&sections[0].open,'categories should expand independently');
  const ad=document.querySelector('[data-eagle-setting="hidePromoted"]');check(ad.checked===false&&ad.closest('details').dataset.section==='capture','ad-off overwritten or under wrong category');

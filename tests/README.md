@@ -52,3 +52,11 @@ node tests/run-browser-fixtures.cjs "C:/Program Files (x86)/Microsoft/Edge/Appli
 - browser-action-layout.html: 小号提示文字、Edit image 框尺寸/内边距和底边、媒体区域悬浮、不覆盖收藏工具栏、设置独立展开。
 - browser-collage-flow.html: 点击保存即关闭、原图下载与 PNG 后台合成、失败无半成品、精确库回执、无自动拼图标签、规范原帖 URL。删除/复用 DOM 后继续合成并核验快照、晚到回执与禁止重复启动；原库切换时不提交；显式分类对话框也使用快照。
 - browser-polish-flow.html: 提交与导入待确认只有安静动效；滚动离屏立即自然消失，回执确认独立继续。
+
+### 3.7.4 追加回归
+
+- browser-snapshot-quarters.html: 白色 PNG、可见媒体像素和多行内容、真实计数/状态、快照与原素材独立回执、已显示缩略图读取、作者字母分组及季度 UTC 边界、手动目录优先、切库不发送。
+- author-folder.test.cjs: 多脚本姓名首字母、未知日期、同 handle 改名仍复用、新层级并发与不触碰旧目录。
+- browser-action-layout.html: 中英文长短提示框内容 Range 在背景框内；四分类独立、快照按钮焦点循环。
+
+- browser-tooltip-narrow.html: 真正 320px 浏览器视口的 4 个中英文短/长文本提示，文本边界不越黑色背景及视口。
